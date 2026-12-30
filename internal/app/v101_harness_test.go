@@ -567,6 +567,20 @@ func usageRevision(f sseFrame) int64 {
 	return payload.Revision
 }
 
+// firstUsageRevAbove 返回首个 rev 超过 above 的 usage_updated 帧的 revision
+// （没有则 0）。rev <= above 的旧帧（重连前遗留的合并槽帧等）被忽略。
+func firstUsageRevAbove(r *sseRecorder, above int64) int64 {
+	for _, f := range r.Frames() {
+		if f.Name != "usage_updated" {
+			continue
+		}
+		if rev := usageRevision(f); rev > above {
+			return rev
+		}
+	}
+	return 0
+}
+
 // ---------------------------------------------------------------------------
 // 原始 SQL 句柄与数据种子（独立于被测 storage.DB 连接）
 // ---------------------------------------------------------------------------

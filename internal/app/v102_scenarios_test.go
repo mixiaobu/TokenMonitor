@@ -510,17 +510,38 @@ func scenarioMissedRevisions(t *testing.T, rig *scenarioRig, dur time.Duration) 
 	if hp.UsageRevision != revGap {
 		t.Errorf("hello 基线=%d, 期望 %d", hp.UsageRevision, revGap)
 	}
-	// 重连后首个新事件：rev 必须恰好为 revGap+1（连续 +1 → 客户端增量路径）。
+	// 重连后首个**新**事件：rev > 基线的首帧必须恰好为 revGap+1（连续 +1 → 客户端
+	// 增量路径）。rev == 基线的旧帧可能先于它到达：直通排空合并槽会把重连前遗留的
+	// 槽帧广播给新客户端，其数据已被 hello 基线与 snapshot 覆盖，客户端按 rev 规则
+	// 忽略——无害，不作为失败。
 	rig.col.Tick(time.Now())
-	got := recB.WaitForFrames("usage_updated", 1, 5*time.Second)
-	if len(got) == 0 {
-		t.Fatal("漏失恢复后新事件未送达")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if firstUsageRevAbove(recB, revGap) != 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("漏失恢复后新事件未送达")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	if rev := usageRevision(got[0]); rev != revGap+1 {
-		t.Errorf("重连后首帧 rev=%d, 期望 %d（基线+1）", rev, revGap+1)
+	firstNew, staleBefore := int64(0), 0
+	for _, f := range recB.Frames() {
+		if f.Name != "usage_updated" {
+			continue
+		}
+		rev := usageRevision(f)
+		if rev > revGap {
+			firstNew = rev
+			break
+		}
+		staleBefore++
 	}
-	t.Logf("漏失恢复：已见 rev=%d, 漏失 %d 个后 hello 基线=%d, 恢复首帧 rev=%d（连续 +1, 缺口检测触发全量校准的输入正确）",
-		revSeen, revGap-revSeen, hp.UsageRevision, usageRevision(got[0]))
+	if firstNew != revGap+1 {
+		t.Errorf("重连后 rev>基线 的首帧 rev=%d, 期望 %d（基线+1）", firstNew, revGap+1)
+	}
+	t.Logf("漏失恢复：已见 rev=%d, 漏失 %d 个后 hello 基线=%d, 恢复首新帧 rev=%d（连续 +1）, 基线前旧帧 %d 个（已忽略）",
+		revSeen, revGap-revSeen, hp.UsageRevision, firstNew, staleBefore)
 }
 
 // ---------------------------------------------------------------------------
