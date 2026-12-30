@@ -163,6 +163,33 @@ type TodayStats struct {
 	AvgDecodeTokS *float64 `json:"avg_decode_tok_s"`
 }
 
+// UsageBucketKey identifies one usage_hourly bucket: a local calendar day
+// (YYYY-MM-DD) and local hour (0-23).
+type UsageBucketKey struct {
+	Day  string `json:"day"`
+	Hour int    `json:"hour"`
+}
+
+// UsageUpdatedEvent is the SSE usage_updated payload (v1.0.1 contract §2):
+// published after a statistics transaction commits, so clients can refresh
+// exactly what changed without re-polling.
+type UsageUpdatedEvent struct {
+	// Revision is a process-local monotonically increasing counter (from 1),
+	// atomically assigned by internal/usageevent. Clients apply an event only
+	// when revision exceeds the highest they applied; the SSE hello frame's
+	// usage_revision is the reconnect baseline.
+	Revision int64 `json:"revision"`
+	// UpdatedAt is the commit-completion instant in unix ms.
+	UpdatedAt             int64            `json:"updated_at"`
+	AffectedDates         []string         `json:"affected_dates"`
+	Today                 *TodayStats      `json:"today"` // nil = unavailable
+	ChangedBuckets        []UsageBucketKey `json:"changed_buckets"`
+	RequestHistoryChanged bool             `json:"request_history_changed"`
+	// Completeness is today's daily_usage completeness (complete | partial |
+	// estimated_time); omitted when unavailable.
+	Completeness string `json:"completeness,omitempty"`
+}
+
 // LiveState mirrors contract §0 LiveState.
 type LiveState struct {
 	State       Phase    `json:"state"`

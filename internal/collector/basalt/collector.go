@@ -31,6 +31,7 @@ import (
 	"tokenmonitor/internal/config"
 	"tokenmonitor/internal/model"
 	"tokenmonitor/internal/storage"
+	"tokenmonitor/internal/usageevent"
 )
 
 // errNoBaseURL: NewBasaltCollector wiring guard — an engine collector without
@@ -265,6 +266,12 @@ type BasaltCollector struct {
 	pendingRows []storage.RequestLogRow
 	dirtyDates  map[string]struct{}
 	todayDate   string
+
+	// usageevent 发布器（v1.0.1 契约 §2）：统计事务提交后排队的
+	// usage_updated 事变经它发布；nil（未接线）→ 不发布。
+	// guarded by c.mu，见 polling.go 的 queue/drain。
+	usageNotifier *usageevent.Notifier
+	pendingUsage  []usageEmission
 
 	// Phase 3 accounting (accounting.go): the last engine-instance anchor
 	// registered/reconciled with the DB. "" until the first successful

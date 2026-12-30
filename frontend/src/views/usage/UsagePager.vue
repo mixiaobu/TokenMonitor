@@ -2,7 +2,7 @@
 // 明细分页器:桌面 30px 紧凑控件;移动按钮 ≥44px(触控目标)、控件 flex-wrap 可换行、
 // 信息文字居中独立一行。禁用/加载态统一置灰。
 import { computed } from 'vue'
-import { fmtInt } from '@/utils/format'
+import { formatExactInteger } from '@/utils/format'
 
 const props = defineProps<{
   page: number
@@ -18,7 +18,7 @@ const rangeText = computed(() => {
   if (props.total === 0) return '暂无数据'
   const start = (props.page - 1) * props.pageSize + 1
   const end = Math.min(props.page * props.pageSize, props.total)
-  return `第 ${fmtInt(start)}–${fmtInt(end)} 条,共 ${fmtInt(props.total)} 条`
+  return `第 ${formatExactInteger(start)}–${formatExactInteger(end)} 条,共 ${formatExactInteger(props.total)} 条`
 })
 
 function go(p: number): void {

@@ -1,19 +1,18 @@
 <script setup lang="ts">
-// 关键数据摘要 — Phase 6 任务书 §5 / design-system §5(2):横向五列,列间 1px 竖细分割线,padding 16px 0。
-// 五列:今日 Token 总量 / 输入 / 输出 / 当前生成速度 / 今日请求数;每列 StatLine(ui 契约,不改组件)。
-// 生成速度 tone:生成中 ok;空闲(completed/unavailable)显示 0.0 + 副标「空闲」;
+// 关键数据摘要 — design-system §5(2):横向五列,列间 1px 竖细分割线,padding 16px 0。
+// 五列:今日 Token 总量 / 输入 / 输出 / 当前生成速度 / 今日请求数;每列 StatLine。
+// 今日 Token 五件套由 store.today 响应式驱动,usage_updated 事件到达即更新(契约 v1.0.1 §2)。
+// 生成速度 tone:生成中 ok;空闲(completed/unavailable)显示 0 + 副标「空闲」;
 // 引擎离线→「— 引擎离线」;统计未就绪→「— 统计未就绪」;SSE 断开→「— 已断开」;等待/预填充→「—」+对应副标。
-// 移动(<768):2×2+1,最后一列(今日请求数)占满整行(design-system §5)。
-// 数字:Token 走 fmtTokenCompact(≥1e6 紧凑 K/M/B)+ title 完整千分位值(≥1e3 即紧凑,小值回退千分位);
-// 请求次数走 fmtInt(千分位整数,计数语义不用 K/M);绝不出 undefined/NaN。
-// 「部分统计」徽标(Phase 3.5 §九)保留于摘要头部;今日统计加载中/离线 → 数字「—」,不虚构。
+// 移动(<768):2×2+1,最后一列(今日请求数)占满整行。
+// 数字:Token 紧凑档 + title 完整千分位值;请求次数千分位整数;绝不出 undefined/NaN。
 import { computed } from 'vue'
 import StatLine from '@/components/StatLine.vue'
-import { fmtInt, fmtNum1, fmtTokenCompact } from '@/utils/format'
+import { formatExactInteger, formatThroughput, formatTokenUsage } from '@/utils/format'
 import { useOverviewData } from './useOverviewData'
 import CompletenessBadge from './CompletenessBadge.vue'
 
-const { today, live, engineOnline, statsIncomplete } = useOverviewData()
+const { today, live, engineOnline, streamConnected, statsIncomplete } = useOverviewData()
 
 /** 统计未就绪(加载中/离线/未流式):Token 数字一律「—」。 */
 const notReady = computed(() => !engineOnline.value || !live.value || !today.value)
@@ -22,33 +21,31 @@ function tok(value: number | null | undefined): { value: string; title: string }
   if (notReady.value || value === null || value === undefined) {
     return { value: '—', title: '' }
   }
-  return { value: fmtTokenCompact(value), title: fmtInt(value) }
+  return { value: formatTokenUsage(value), title: formatExactInteger(value) }
 }
 
 const totalTok = computed(() => tok(today.value?.total_tokens))
 const inputTok = computed(() => tok(today.value?.input_tokens))
 const outputTok = computed(() => tok(today.value?.output_tokens))
-/** 今日请求数:计数语义 → 千分位整数(fmtInt),不走 Token 紧凑档。 */
-const requestCount = computed(() => (notReady.value ? '—' : fmtInt(today.value?.request_count)))
+/** 今日请求数:计数语义 → 千分位整数,不走 Token 紧凑档。 */
+const requestCount = computed(() => (notReady.value ? '—' : formatExactInteger(today.value?.request_count)))
 
-/** 当前生成速度:生成中 ok 色;空闲 0.0+副标「空闲」;离线/未就绪/断开/等待/预填充 → 「—」+副标说明。 */
+/** 当前生成速度:生成中 ok 色;空闲 0+副标「空闲」;
+ *  SSE 断开/离线/未就绪/等待/预填充 → 「—」+副标说明(断线时实时值不可用,历史 Token 保留)。 */
 const speed = computed<{ value: string; tone: 'default' | 'ok'; sub: string }>(() => {
+  if (!streamConnected.value) return { value: '—', tone: 'default', sub: '已断开' }
   if (!engineOnline.value) return { value: '—', tone: 'default', sub: '引擎离线' }
   if (!live.value || !today.value) return { value: '—', tone: 'default', sub: '统计未就绪' }
   const state = live.value.state
   if (state === 'decoding') {
     const v = live.value.decode_tok_s
-    return {
-      value: typeof v === 'number' && Number.isFinite(v) ? fmtNum1(v) : '—',
-      tone: 'ok',
-      sub: '',
-    }
+    return { value: formatThroughput(v), tone: 'ok', sub: '' }
   }
   if (state === 'waiting') return { value: '—', tone: 'default', sub: '排队中' }
   if (state === 'prefill') return { value: '—', tone: 'default', sub: '预填充中' }
-  if (state === 'disconnected') return { value: '—', tone: 'default', sub: '已断开' }
+  if (state === 'disconnected') return { value: '—', tone: 'default', sub: '引擎已断开' }
   if (state === 'completed' || state === 'unavailable') {
-    return { value: '0.0', tone: 'default', sub: '空闲' }
+    return { value: formatThroughput(0), tone: 'default', sub: '空闲' }
   }
   return { value: '—', tone: 'default', sub: '' }
 })
@@ -70,7 +67,7 @@ const speed = computed<{ value: string; tone: 'default' | 'ok'; sub: string }>((
         <StatLine label="输出" :value="outputTok.value" unit="Token" />
       </div>
       <div class="ts-cell">
-        <StatLine label="当前生成速度" :value="speed.value" unit="tok/s" :tone="speed.tone" :sub="speed.sub || undefined" />
+        <StatLine label="当前生成速度" :value="speed.value" :tone="speed.tone" :sub="speed.sub || undefined" />
       </div>
       <div class="ts-cell ts-cell-last">
         <StatLine label="今日请求数" :value="requestCount" />

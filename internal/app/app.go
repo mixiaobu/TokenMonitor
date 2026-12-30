@@ -46,6 +46,7 @@ import (
 	"tokenmonitor/internal/model"
 	"tokenmonitor/internal/server"
 	"tokenmonitor/internal/storage"
+	"tokenmonitor/internal/usageevent"
 )
 
 // mockSeed makes the generated demo history deterministic per install (the
@@ -193,21 +194,27 @@ func buildStack(opts Options) (st *stack, err error) {
 	}
 	st.monitorDB = monitorDB
 
-	// Collector selection + hot rebuild (contract §1 PUT /settings): the data
-	// source follows demo_mode — the mock generator in demo, the Basalt
-	// adapter (D's metrics.Engine behind C's collector, monitor.db for
-	// request history) in real mode. ReloadCollector rebuilds when the data
-	// source or engine connection changes; each rebuild gets a fresh
-	// metrics.Engine (engine identity resets with the connection).
+	// 用量事件发布器：统计事务成功提交后发布 usage_updated（契约 §2）。
+	// 同一实例服务 Basalt 采集器（通道A/B 提交点）与清理 API（提交后），
+	// SSE hub 是唯一监听者。
+	usageNotifier := usageevent.NewNotifier()
+
+	// 采集器选择 + 热重建：数据源跟随 demo_mode——demo 用 mock 生成器
+	// （不发布 usage_updated），真实模式用 Basalt 适配器（monitor.db 存
+	// 请求历史）。数据源或引擎连接变化时重建；每次重建得到全新的
+	// metrics.Engine（引擎身份随连接重置）。
 	newCollector := func(s model.Settings) collector.Collector {
 		if s.DemoMode {
 			return mock.New(mockDB, mockSeed)
 		}
-		return basalt.New(monitorDB, metrics.NewEngine(), basalt.Options{
+		col := basalt.New(monitorDB, metrics.NewEngine(), basalt.Options{
 			BaseURL:         s.Engine.BaseURL,
 			APIKey:          opts.Store.APIKey(),
 			SlotsIntervalMS: s.Collection.SlotsIntervalMS,
 		})
+		// 每次重建都重新接线：新采集器实例继续发布 usage_updated。
+		col.SetUsageNotifier(usageNotifier)
+		return col
 	}
 	col := newCollector(settings)
 	hub := collector.NewCollectorHub(col)
@@ -303,6 +310,10 @@ func buildStack(opts Options) (st *stack, err error) {
 		return snap
 	})
 	hub.AddListener(sseHub)
+	// 用量事件发布器接线：SSE hub 为唯一监听者；hello 帧携带当前 revision
+	// 作为客户端基线（服务重启 revision 归 1 时，客户端基线随 hello 重置）。
+	usageNotifier.SetListener(sseHub)
+	sseHub.SetUsageRevisionProvider(usageNotifier.CurrentRevision)
 	st.sse = sseHub
 
 	// Desktop-proxy target: the Wails window reverse-proxies to the built-in
@@ -327,6 +338,8 @@ func buildStack(opts Options) (st *stack, err error) {
 			Hub:             hub,
 			SSE:             sseHub,
 			ReloadCollector: reloadCollector,
+			// 清理发布点：POST /api/v1/usage/cleanup 提交成功后经此发布 usage_updated。
+			UsageNotifier: usageNotifier,
 			// PHASE3.5 §八: loopback latency probe target — the built-in
 			// service itself. Phase 5 task 4: this URL is NOT frozen —
 			// server.New installs an internal hook that re-points the probe

@@ -254,7 +254,7 @@ func (ws *windowSession) Restore() {
 		Right:  int(mi.RcWork.Right),
 		Bottom: int(mi.RcWork.Bottom),
 	}
-	cx, cy := st.X, st.Y
+	var cx, cy int
 	if precise {
 		cx, cy = clampWindowToWorkArea(st.X, st.Y, physW, physH, wa)
 	} else {

@@ -88,6 +88,14 @@ func (c *BasaltCollector) chATick(now time.Time) {
 		reqs := res.Delta.Requests
 		c.chALastDeltaReqs = &reqs
 		c.chALastDeltaAt = now.UnixMilli()
+		// 通道A 有实际增量落库（daily_usage/usage_hourly 已提交）→
+		// usage_updated：changed_buckets=本次落库的小时桶，
+		// affected_dates=涉及日，request_history_changed=false。
+		// first_observation/no_change 无聚合变化，不发布。
+		c.queueUsageEmission(usageEmission{
+			days:    res.Days,
+			buckets: res.ChangedBuckets,
+		})
 	case storage.OutcomeCounterReset:
 		// storage recorded a usage_gaps(counter_reset) and re-baselined; the
 		// checkpoint advanced, so this is a meaningful continuity event.
@@ -99,6 +107,47 @@ func (c *BasaltCollector) chATick(now time.Time) {
 	case storage.OutcomeNoChange:
 		// Idempotent replay — nothing moved; leave the anchors untouched.
 	}
+}
+
+// CleanupBaseline 实现清理基线扩展（v1.0.1 契约 §3，形状即
+// api.CleanupBaselineProvider）：返回清理时刻的引擎现状——实例锚、六计数器
+// 累计 totals、已见最大请求序号——供 all 清理做基线重基与请求去重水位推进。
+//
+// ok=false（引擎累计不可得，绝不伪造）：引擎离线、引擎 seam 缺通道A/accounting
+// 面（测试桩）、totals.since 未观测（无实例锚）、或四个核心计数器从未报告。
+// 计时计数器（prompt_ms/decode_ms）与通道A 提交路径同一转换（nil→0），
+// 保证清理后首轮通道A 提交的 delta 口径与重基基线一致。
+func (c *BasaltCollector) CleanupBaseline() (string, storage.ChannelATotals, int64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.conn.state.Online() {
+		return "", storage.ChannelATotals{}, 0, false
+	}
+	cae, ok := c.eng.(channelAEngine)
+	if !ok {
+		return "", storage.ChannelATotals{}, 0, false
+	}
+	ae, ok := c.eng.(accountingEngine)
+	if !ok {
+		return "", storage.ChannelATotals{}, 0, false
+	}
+	instanceID := ae.InstanceID()
+	if instanceID == "" {
+		return "", storage.ChannelATotals{}, 0, false // totals.since 未观测
+	}
+	req, prompt, reused, written, promptMS, decodeMS := cae.CounterTotals6()
+	if req == nil || prompt == nil || reused == nil || written == nil {
+		return "", storage.ChannelATotals{}, 0, false // 核心计数器从未报告
+	}
+	totals := storage.ChannelATotals{
+		Requests: int64Of(req),
+		Prompt:   int64Of(prompt),
+		Cached:   int64Of(reused),
+		Written:  int64Of(written),
+		PromptMS: int64Of(promptMS),
+		DecodeMS: int64Of(decodeMS),
+	}
+	return instanceID, totals, ae.LastRequestSeq(), true
 }
 
 // channelATotalsOf converts the engine's six nullable cumulative counters into

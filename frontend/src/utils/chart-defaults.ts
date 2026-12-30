@@ -1,6 +1,6 @@
-// 图表默认 option 工具 — Phase 1.5 spec §1/§3 图表规范。
+// 图表默认 option 工具 — 图表规范见 v1.0.1 契约 §5。
 // 颜色在调用时从 CSS 变量实时读取(换肤后重算 option 即自动取新色),禁止硬编码色值。
-import { fmtCompact, fmtGiBAxis, fmtHourMin } from './format'
+import { fmtHourMin, formatMemAxis, formatTokenUsageAxis } from './format'
 
 export interface ChartColors {
   decode: string
@@ -108,7 +108,7 @@ function baseOption(isBar: boolean): Record<string, any> {
       axisLabel: {
         color: c.text3,
         fontSize: 11,
-        formatter: (val: number) => fmtCompact(val),
+        formatter: (val: number) => formatTokenUsageAxis(val),
       },
       splitLine: { show: true, lineStyle: { color: c.grid, width: 1, type: 'solid' } },
     },
@@ -140,12 +140,12 @@ export function minuteLabelStep(windowMs: number): number {
 }
 
 /**
- * 内存/GiB 类图表 Y 轴 formatter(spec §1:GiB 保留 1 位小数,禁止 MB 轴)。
- * 输入单位 MB(与 KV 指标口径一致),输出 "x.x GiB";null/NaN 由 fmtGiBAxis 统一处理为「—」。
- * 用法:option.yAxis.axisLabel.formatter = gibAxisFormatter()。
+ * 内存/GiB 类图表 Y 轴 formatter(禁止 MB 轴)。
+ * 输入单位 MB(与 *_mb 指标口径一致,按 MiB 处理),输出如 "32 GiB"(≤2 位小数向下截断);
+ * null/NaN 统一处理为「—」。用法:option.yAxis.axisLabel.formatter = gibAxisFormatter()。
  */
 export function gibAxisFormatter(): (val: number) => string {
-  return (val: number) => fmtGiBAxis(val / 1024)
+  return (val: number) => formatMemAxis(val)
 }
 
 /**

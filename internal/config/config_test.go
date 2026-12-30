@@ -14,7 +14,7 @@ import (
 func TestDefaults(t *testing.T) {
 	s := Default()
 	if s.DemoMode {
-		t.Error("phase 2: demo_mode should default to false (real Basalt is the production default)")
+		t.Error("demo_mode should default to false (正式版始终真实采集)")
 	}
 	if s.Engine.Type != "basalt" {
 		t.Errorf("engine.type = %q, want basalt", s.Engine.Type)
@@ -38,7 +38,7 @@ func TestDefaults(t *testing.T) {
 	if len(s.Network.LocalURLs) == 0 || s.Network.LocalURLs[0] != "http://127.0.0.1:9191" {
 		t.Errorf("local_urls = %v", s.Network.LocalURLs)
 	}
-	if s.About.Name != "TokenMonitor" || s.About.Version != "1.0.0" {
+	if s.About.Name != "TokenMonitor" || s.About.Version != "1.0.1" {
 		t.Errorf("about = %+v", s.About)
 	}
 }
@@ -59,17 +59,19 @@ func TestMaskAPIKey(t *testing.T) {
 	}
 }
 
-func TestDemoModePatch(t *testing.T) {
+// TestDemoModePatchCompat 验证 demo_mode 字段的兼容语义(正式版已移除演示模式):
+// PUT 补丁仍可写 demo_mode(进程内生效,供旧客户端与测试使用),但加载时归一化为
+// false——升级后旧配置的演示数据源回到真实采集。
+func TestDemoModePatchCompat(t *testing.T) {
 	dir := t.TempDir()
 	st := NewStore(dir)
 	if _, err := st.Load(); err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	// Phase 2 default: a fresh store runs in real (Basalt) mode.
 	if s := st.Get(); s.DemoMode {
 		t.Error("fresh store should default to demo_mode=false")
 	}
-	// Switch to demo, verify, switch back.
+	// 补丁仍可写 demo_mode=true(兼容保留)。
 	tr := true
 	s, _, err := st.ApplyPatch(model.SettingsPatch{DemoMode: &tr})
 	if err != nil {
@@ -86,14 +88,14 @@ func TestDemoModePatch(t *testing.T) {
 	if !s.DemoMode {
 		t.Error("nil demo_mode patch must not change the value")
 	}
-	// The choice persists across a reload.
+	// 重载归一化:演示模式不再跨重启存活。
 	st2 := NewStore(dir)
 	s2, err := st2.Load()
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}
-	if !s2.DemoMode {
-		t.Error("demo_mode=true must persist across reload")
+	if s2.DemoMode {
+		t.Error("demo_mode=true must be normalized to false on reload")
 	}
 	fa := false
 	if _, _, err := st2.ApplyPatch(model.SettingsPatch{DemoMode: &fa}); err != nil {
@@ -101,6 +103,54 @@ func TestDemoModePatch(t *testing.T) {
 	}
 	if s := st2.Get(); s.DemoMode {
 		t.Error("demo_mode=false patch not applied")
+	}
+}
+
+// TestLoadNormalizesLegacyDemoMode 验证升级路径:旧版本写下的 demo_mode=true
+// 配置在加载时归一化为 false 并立即写回磁盘;归一化幂等,其余字段不受影响。
+func TestLoadNormalizesLegacyDemoMode(t *testing.T) {
+	dir := t.TempDir()
+	legacy := `{
+  "demo_mode": true,
+  "engine": { "type": "basalt", "base_url": "http://127.0.0.1:9091" },
+  "collection": { "engine_interval_ms": 1000, "hardware_interval_ms": 2000 },
+  "network": { "lan_enabled": true, "port": 9191, "bind_address": "0.0.0.0" },
+  "appearance": { "theme": "dark" }
+}`
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(legacy), 0o644); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	st := NewStore(dir)
+	s, err := st.Load()
+	if err != nil {
+		t.Fatalf("load legacy config: %v", err)
+	}
+	if s.DemoMode {
+		t.Error("legacy demo_mode=true must be normalized to false in memory")
+	}
+	if s.Appearance.Theme != "dark" || s.Network.Port != 9191 {
+		t.Errorf("normalization must not touch other fields: %+v", s)
+	}
+	// 归一化立即持久化:磁盘上的 demo_mode 也必须是 false。
+	raw, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("read config.json: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("config.json not valid JSON: %v", err)
+	}
+	if v, ok := m["demo_mode"].(bool); !ok || v {
+		t.Errorf("demo_mode on disk = %v, want false", m["demo_mode"])
+	}
+	// 幂等:再次加载不报错且仍为 false。
+	st2 := NewStore(dir)
+	s2, err := st2.Load()
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if s2.DemoMode {
+		t.Error("demo_mode must stay false after a second load")
 	}
 }
 
@@ -274,7 +324,7 @@ func strP(s string) *string { return &s }
 func intrP(v int) *int      { return &v }
 
 // ---------------------------------------------------------------------------
-// Phase 1.5 §8: structured network address enumeration
+// 结构化网络地址枚举
 // ---------------------------------------------------------------------------
 
 func TestClassifyKind(t *testing.T) {

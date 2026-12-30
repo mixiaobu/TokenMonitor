@@ -1,8 +1,7 @@
 <script setup lang="ts">
-// 数据采集分区 — Phase 1.5 §8:采集间隔以秒为主显示(0.5/1/2/3/5/10 秒预设
-// SegmentedControl + 自定义输入);后端仍存毫秒(250–60000),硬件间隔/保留天数同风格。
-// 保存走全页统一 SaveBar;校验错误内联(范围 250–60000ms / 1–3650 天)。
-// Phase 2(契约 §1/§5):新增槽位采集间隔(slots_interval_ms,250–60000),控件同引擎/硬件间隔。
+// 数据采集分区:采集间隔以秒为主显示(0.5/1/2/3/5/10 秒预设分段 + 自定义输入);
+// 后端存毫秒(250–60000)。保存走全页统一操作条;校验错误内联(间隔 250–60000ms /
+// 保留天数 1–3650 天)。槽位采集间隔控件与引擎/硬件间隔一致。
 import { computed, ref, watch } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
@@ -155,12 +154,7 @@ const historyRetentionText = computed({
 
 <template>
   <Panel title="数据采集">
-    <SettingRow
-      label="引擎采集间隔"
-      hint="轮询引擎用量的间隔;范围 0.25–60 秒(后端存 250–60000 毫秒)"
-      :error="errors.engineInterval"
-      width="wide"
-    >
+    <SettingRow label="引擎采集间隔" hint="轮询引擎用量数据的间隔" :error="errors.engineInterval" width="wide">
       <div class="interval-control">
         <SegmentedControl
           :options="segOptions"
@@ -185,12 +179,7 @@ const historyRetentionText = computed({
       </div>
     </SettingRow>
 
-    <SettingRow
-      label="硬件采集间隔"
-      hint="CPU/内存/显卡采样间隔;范围 0.25–60 秒(后端存 250–60000 毫秒)"
-      :error="errors.hardwareInterval"
-      width="wide"
-    >
+    <SettingRow label="硬件采集间隔" hint="CPU/内存/显卡采样间隔" :error="errors.hardwareInterval" width="wide">
       <div class="interval-control">
         <SegmentedControl
           :options="segOptions"
@@ -215,12 +204,7 @@ const historyRetentionText = computed({
       </div>
     </SettingRow>
 
-    <SettingRow
-      label="槽位采集间隔"
-      hint="推理槽位明细的轮询间隔;范围 0.25–60 秒(后端存 250–60000 毫秒)"
-      :error="errors.slotsInterval"
-      width="wide"
-    >
+    <SettingRow label="槽位采集间隔" hint="推理槽位明细的轮询间隔" :error="errors.slotsInterval" width="wide">
       <div class="interval-control">
         <SegmentedControl
           :options="segOptions"
@@ -245,12 +229,7 @@ const historyRetentionText = computed({
       </div>
     </SettingRow>
 
-    <SettingRow
-      label="请求记录保留天数"
-      hint="请求明细在库中保留的天数;范围 1–3650 天"
-      :error="errors.requestRetention"
-      width="narrow"
-    >
+    <SettingRow label="请求记录保留天数" hint="请求明细的保留天数" :error="errors.requestRetention" width="narrow">
       <input
         v-model="requestRetentionText"
         class="input"
@@ -263,12 +242,7 @@ const historyRetentionText = computed({
       />
     </SettingRow>
 
-    <SettingRow
-      label="历史统计保留天数"
-      hint="每日汇总统计保留的天数;范围 1–3650 天"
-      :error="errors.historyRetention"
-      width="narrow"
-    >
+    <SettingRow label="历史统计保留天数" hint="每日汇总统计的保留天数" :error="errors.historyRetention" width="narrow">
       <input
         v-model="historyRetentionText"
         class="input"
@@ -288,7 +262,7 @@ const historyRetentionText = computed({
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  flex-wrap: wrap; /* 移动端分段+自定义输入可换行(spec §4) */
+  flex-wrap: wrap; /* 移动端分段+自定义输入可换行 */
   min-width: 0;
 }
 .interval-custom {

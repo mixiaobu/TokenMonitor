@@ -3,7 +3,7 @@
 // min/max、时间轴格式、对比双 Y 轴与 series。颜色一律来自 useChartTheme 的 CSS 变量 palette。
 import type { ThroughputPoint } from '@/api/types'
 import { baseLineOption, minuteBoundaryFormatter, minuteLabelStep } from '@/utils/chart-defaults'
-import { fmtCompact } from '@/utils/format'
+import { formatThroughput, formatTokenUsageAxis } from '@/utils/format'
 
 export type ThroughputMode = 'decode' | 'prefill' | 'compare'
 
@@ -62,7 +62,7 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
     axisLabel: {
       fontSize: 11,
       color: palette.text3,
-      formatter: (v: number) => fmtCompact(v),
+      formatter: (v: number) => formatTokenUsageAxis(v),
     },
   }
 
@@ -121,8 +121,7 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
     tooltip: {
       ...(typeof base.tooltip === 'object' && base.tooltip !== null ? base.tooltip : {}),
       trigger: 'axis',
-      valueFormatter: (v: unknown) =>
-        typeof v === 'number' ? `${v.toFixed(1)} tok/s` : '—',
+      valueFormatter: (v: unknown) => (typeof v === 'number' ? formatThroughput(v) : '—'),
     },
     legend:
       mode === 'compare'

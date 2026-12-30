@@ -1,8 +1,7 @@
 <script setup lang="ts">
-// 关于分区 — Phase 1.5 §8:名称/版本/数据目录(只读);数据目录 CopyRow 可复制。
-// 全部为契约 Settings.about 字段,只读展示,不可编辑,不入统一保存。
-// Phase 6(任务书 §8):版本显示加 v 前缀(API 返回裸 semver,如 "1.0.0"→"v1.0.0";
-// 已带 v 前缀则原样;版本值从 settings.about 读取,绝不硬编码——后端 bump 即生效)。
+// 关于分区:版本 / 数据目录(只读,来自 Settings.about;数据目录 CopyRow 可复制)。
+// 版本显示加 v 前缀(API 返回裸 semver,如 "1.0.0"→"v1.0.0";已带 v 前缀则原样);
+// 版本值从 settings.about 读取,绝不硬编码——后端 bump 即生效。
 import { computed } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
 import CopyRow from '@/components/ui/CopyRow.vue'
@@ -24,9 +23,6 @@ const versionText = computed(() => {
 <template>
   <Panel title="关于">
     <template v-if="about">
-      <SettingRow label="名称" width="auto">
-        <span class="about-value">{{ about.name }}</span>
-      </SettingRow>
       <SettingRow label="版本" width="auto">
         <span class="about-value tnum">{{ versionText }}</span>
       </SettingRow>

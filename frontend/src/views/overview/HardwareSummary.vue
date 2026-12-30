@@ -1,18 +1,17 @@
 <script setup lang="ts">
-// 硬件摘要 — Phase 6 任务书 §5(4)/ design-system §5(4):每块明确命名与标签。
-// 每 GPU:「GPU 0 · Tesla V100-PCIE-32GB」名称行(13px/600)+ 利用率 ProgressBar + 显存
-// ProgressBar(「24.1 / 32.0 GiB」,fmtGiBRatio)+ 温度(12px text-3 文本,fmtTempC);GPU 间 1px 分割。
-// CPU(名称 ellipsis+title / 核心线程 / 利用率条)、内存(名称 + 已用 GiB 条)。
+// 硬件摘要 — design-system §5(4):每块明确命名与标签。
+// 每 GPU:名称行 + 利用率 ProgressBar + 显存 ProgressBar(成对统一单位)+ 温度;GPU 间 1px 分割。
+// CPU(名称 ellipsis+title / 核心线程 / 利用率条)、内存(名称 + 已用成对条)。
 // null → 「—」(不可得字段不显示伪值;风扇等详情在系统页)。
-// 单位:显存/内存 GiB 1 位小数、温度 °C 整数(format.ts 唯一来源)。
-// Phase 4(冻结 §4/§D12):头部 actions 加硬件采集状态点(StatusDot,随 SSE system 事件
-// 的 system.status 更新;硬件采集独立于 Basalt 引擎——引擎离线时本卡片照常更新)。
-// 显存条占比优先后端 mem_percent(容量口径,§D5),缺失→used/total 派生。
+// 头部 actions 硬件采集状态点随 SSE system 事件的 system.status 更新;
+// 硬件采集独立于 Basalt 引擎——引擎离线时本卡片照常更新。
+// 显存条占比优先后端 mem_percent(容量口径),缺失→used/total 派生。
+// 全部字段由 store.system 响应式驱动(SSE system/snapshot 事件)。
 import { computed } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
 import StatusDot from '@/components/StatusDot.vue'
-import { fmtGiBRatio, fmtPct, fmtTempC } from '@/utils/format'
+import { formatMemRatio, formatPercent, fmtTempC } from '@/utils/format'
 import { useOverviewData } from './useOverviewData'
 
 const { system, status } = useOverviewData()
@@ -49,10 +48,6 @@ function ratioPercent(used: number | null | undefined, total: number | null | un
 function utilPercent(v: number | null | undefined): number | null {
   if (v === null || v === undefined || !Number.isFinite(v)) return null
   return Math.max(0, Math.min(100, v))
-}
-
-function pctText(v: number | null | undefined): string {
-  return fmtPct(v)
 }
 
 const cpuName = computed(() => {
@@ -115,13 +110,13 @@ const loadingSkeleton = computed(() => status.value === 'loading' && !system.val
         <div class="hw-name" :title="gpuTitle(gpu)">{{ gpuTitle(gpu) }}</div>
         <ProgressBar
           label="利用率"
-          :value-text="pctText(gpu.util)"
+          :value-text="formatPercent(gpu.util)"
           :percent="utilPercent(gpu.util)"
           tone="auto"
         />
         <ProgressBar
           label="显存"
-          :value-text="fmtGiBRatio(gpu.mem_used_mb, gpu.mem_total_mb)"
+          :value-text="formatMemRatio(gpu.mem_used_mb, gpu.mem_total_mb)"
           :percent="gpuMemPercent(gpu)"
           tone="auto"
         />
@@ -136,7 +131,7 @@ const loadingSkeleton = computed(() => status.value === 'loading' && !system.val
         <div class="hw-sub tnum">{{ cpuSub }}</div>
         <ProgressBar
           label="利用率"
-          :value-text="pctText(system.cpu.percent)"
+          :value-text="formatPercent(system.cpu.percent)"
           :percent="utilPercent(system.cpu.percent)"
           tone="auto"
         />
@@ -147,7 +142,7 @@ const loadingSkeleton = computed(() => status.value === 'loading' && !system.val
         <div class="hw-name">内存</div>
         <ProgressBar
           label="已用"
-          :value-text="fmtGiBRatio(system.mem.used_mb, system.mem.total_mb)"
+          :value-text="formatMemRatio(system.mem.used_mb, system.mem.total_mb)"
           :percent="ratioPercent(system.mem.used_mb, system.mem.total_mb)"
           tone="auto"
         />

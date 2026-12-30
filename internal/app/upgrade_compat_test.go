@@ -112,11 +112,13 @@ func TestUpgradeCompatOldDataToV100(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load old config: %v", err)
 	}
-	if settings.About.Version != "1.0.0" {
-		t.Errorf("About.Version = %q, want 1.0.0(必须随二进制,不被旧配置覆盖)", settings.About.Version)
+	if settings.About.Version != "1.0.1" {
+		t.Errorf("About.Version = %q, want 1.0.1(必须随二进制,不被旧配置覆盖)", settings.About.Version)
 	}
-	if settings.DemoMode != true {
-		t.Error("demo_mode 丢失")
+	// 旧配置 demo_mode=true 升级后回到真实采集模式:config.Load 归一化为
+	// false 并写回磁盘(正式版已移除演示模式,字段仅为兼容保留)。
+	if settings.DemoMode {
+		t.Error("demo_mode=true 应在加载时归一化为 false(真实采集)")
 	}
 	if settings.Engine.BaseURL != "http://127.0.0.1:8080" {
 		t.Errorf("engine.base_url = %q, 旧值丢失", settings.Engine.BaseURL)
@@ -216,8 +218,8 @@ func TestUpgradeCompatNoWindowStateFallsBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load fresh dir: %v", err)
 	}
-	if settings.About.Version != "1.0.0" {
-		t.Errorf("fresh install About.Version = %q, want 1.0.0", settings.About.Version)
+	if settings.About.Version != "1.0.1" {
+		t.Errorf("fresh install About.Version = %q, want 1.0.1", settings.About.Version)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "config.json")); err != nil {
 		t.Errorf("fresh install should create config.json: %v", err)

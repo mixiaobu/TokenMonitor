@@ -1,21 +1,18 @@
 <script setup lang="ts">
-// 设置页 — Phase 1.5 §8 全量重设计:
-// - 桌面主体 max-width 960px 居中(spec §8);
-// - 分组:推理引擎/数据采集/网络访问/外观/关于,各组 Panel 细边框+组间留白;
-// - 统一保存:底部 sticky 操作条(SaveBar),全页一致单入口;
-// - 主题即时生效(外观分区),测试连接独立(引擎分区);
-// - 权限:非回环客户端仅外观可改(remoteLimited → 其余分区与保存条禁用)。
-// - Phase 6(任务书 §8):演示模式明确标识——PageHeader 右侧 Badge「演示数据」
-//   (读 store.settings.demo_mode=已生效数据源,与概览/用量页徽章一致)。
-import { computed, onMounted, watch } from 'vue'
+// 设置页:分组(推理引擎/数据采集/网络访问/外观/数据管理/关于),各组 Panel 细边框+组间留白;
+// 桌面主体 max-width 960px 居中。统一保存走底部 sticky 操作条;主题即时生效(外观分区);
+// 测试连接独立(引擎分区);清理数据由 CleanupDialog 承担(数据管理分区低调入口)。
+// 权限:非回环客户端仅外观可改(remoteLimited → 其余分区、保存条与清理入口禁用)。
+import { computed, onMounted, ref, watch } from 'vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
-import Badge from '@/components/Badge.vue'
 import SaveBar from '@/components/settings/SaveBar.vue'
 import { useSettingsStore } from '@/stores/settings'
 import EngineSection from './settings/EngineSection.vue'
 import CollectionSection from './settings/CollectionSection.vue'
 import NetworkSection from './settings/NetworkSection.vue'
 import AppearanceSection from './settings/AppearanceSection.vue'
+import DataSection from './settings/DataSection.vue'
+import CleanupDialog from './settings/CleanupDialog.vue'
 import AboutSection from './settings/AboutSection.vue'
 import { remoteLimited } from './settings/remote-state'
 import {
@@ -29,8 +26,8 @@ import {
 
 const store = useSettingsStore()
 
-/** 演示数据标识:以服务端已生效设置为准(草稿未保存的切换不提前点亮徽章)。 */
-const demoMode = computed(() => store.settings?.demo_mode ?? false)
+/** 清理数据对话框开关。 */
+const cleanupOpen = ref(false)
 
 onMounted(() => {
   void store.load()
@@ -60,9 +57,7 @@ watch(
 
 <template>
   <div class="settings-page">
-    <PageHeader title="设置">
-      <Badge v-if="demoMode" tone="demo" text="演示数据" />
-    </PageHeader>
+    <PageHeader title="设置" />
 
     <p v-if="!ready && store.loading" class="load-hint">正在加载设置…</p>
     <p v-else-if="!ready && store.error" class="load-error">
@@ -79,16 +74,18 @@ watch(
         <CollectionSection :disabled="remoteLimited" />
         <NetworkSection :disabled="remoteLimited" />
         <AppearanceSection />
+        <DataSection :disabled="remoteLimited" @open="cleanupOpen = true" />
         <AboutSection />
       </div>
       <SaveBar :disabled="remoteLimited" />
     </template>
+    <CleanupDialog :open="cleanupOpen" @close="cleanupOpen = false" />
   </div>
 </template>
 
 <style scoped>
 .settings-page {
-  max-width: 960px; /* spec §8:桌面设置主体居中 */
+  max-width: 960px; /* 桌面设置主体居中 */
   margin: 0 auto;
   min-width: 0;
 }
@@ -117,17 +114,15 @@ watch(
 .settings-groups {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-5); /* 组间留白(spec §8) */
+  gap: var(--sp-5); /* 组间留白 */
   min-width: 0;
 }
 @media (max-width: 767px) {
   .settings-groups {
     gap: var(--sp-4);
   }
-  /* 组件级根因(已报告 A 协调):SettingRow.vue 的 .setting-row{align-items:flex-start}
-   * 在移动 column 布局下未覆盖 → .row-control 收缩为内容宽,组件内 width:100%
-   * 失去参照(地址/Key/端口等控件仅内容宽)。规范修复应在 SettingRow.vue ≤767 块内加
-   * .row-control{width:100%};此处先行页内 :deep 覆盖,保证两页移动呈现正确。 */
+  /* SettingRow 移动 column 布局下 .row-control 会收缩为内容宽,
+   * 此处覆盖保证地址/Key/端口等控件占满一行。 */
   .settings-page :deep(.setting-row .row-control) {
     width: 100%;
   }

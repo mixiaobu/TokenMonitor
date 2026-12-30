@@ -1,18 +1,11 @@
 <script setup lang="ts">
-// 系统页 — Phase 4(冻结 §4/§D3/§D11/§D13/§20)+ Phase 6 精修(§5.2–§5.4):
-// N 个 GPU Section(v-for,key 优先 UUID——不硬编码卡数,§D13;标题「GPU N · 真实
-// 名称」,参数网格 + 内嵌双图表)+ CPU/内存 Section(桌面宽屏 ≥1024 左右并排、
-// 移动上下堆叠,§20;各含使用率 ProgressBar + 180px 内嵌趋势图)+ 硬件采集状态条
-// (HwStatusBar:三子系统点 + 「重新检测」→ reinitSystem,§D11 不清曲线)。
-// 各分区图表缓冲为组件本地,统一挂 .blocks 的 :key 下——demo↔real 切换整体重建
-// (两源历史曲线绝不混,缓冲自然清零,§D3)。
-// 数据流:engine store 的 system(SSE system/snapshot 驱动,全应用唯一连接);
+// 系统页:N 个 GPU Section(v-for,key 优先 UUID,不硬编码卡数;参数网格 + 内嵌双图表)
+// + CPU/内存 Section(桌面宽屏左右并排、移动上下堆叠;使用率条 + 180px 内嵌趋势图)
+// + 硬件采集状态条(HwStatusBar:三子系统点 + 「重新检测」→ reinitSystem,不清曲线)。
+// 数据流:engine store 的 system(SSE system/snapshot 驱动,全应用唯一连接,响应式);
 // store 未就绪时本页 REST 种子拉取一次兜底(不重复建连)。
-// 演示徽章仅 demo_mode=true 显示(§D3);demo↔real 切换后 HistoryPanel 以 :key
-// 重建(两源历史曲线绝不混,缓冲自然清零)。
 import { computed, onMounted, ref } from 'vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
-import Badge from '@/components/Badge.vue'
 import { ApiError, getSystem, reinitSystem } from '@/api/client'
 import { useEngineStore } from '@/stores/engine'
 import { useToast } from '@/composables/useToast'
@@ -25,9 +18,6 @@ import HwStatusBar from './system/HwStatusBar.vue'
 
 const engineStore = useEngineStore()
 const toast = useToast()
-
-/** 演示徽章开关:settings.demo_mode 权威(hello 兜底),与概览页一致。 */
-const demoMode = computed(() => engineStore.demoMode)
 
 const seed = ref<SystemStatus | null>(null)
 const seedError = ref<string | null>(null)
@@ -81,12 +71,7 @@ async function onReinit(): Promise<void> {
 
 <template>
   <div class="system-page">
-    <PageHeader
-      title="系统"
-      subtitle="硬件信息为尽力而为采集,不可得项以 — 显示,不代表数据错误。"
-    >
-      <Badge v-if="demoMode" tone="demo" text="演示数据" />
-    </PageHeader>
+    <PageHeader title="系统" subtitle="不可得项以 — 显示" />
 
     <p v-if="seedError" class="load-error">
       {{ seedError }}
@@ -104,20 +89,19 @@ async function onReinit(): Promise<void> {
         @reinit="onReinit"
       />
 
-      <p v-if="system.gpus.length === 0" class="gpu-empty">
-        暂未采集到 GPU 数据(硬件采集未接入、NVML 不可用或当前主机无可用 GPU)。
+      <p v-if="system.gpus.length === 0" class="gpu-empty" title="硬件采集未接入、NVML 不可用或当前主机无可用 GPU">
+        暂未采集到 GPU 数据
       </p>
 
-      <!-- demo↔real 切换:key 变化 → 整块重建,各分区内嵌图表缓冲清零,两源曲线不混(§D3) -->
-      <div :key="demoMode ? 'demo' : 'real'" class="blocks">
-        <!-- N 个 GPU Section:key 优先 UUID(§D4 身份主键),旧后端缺 UUID 时以 index 兜底 -->
+      <div class="blocks">
+        <!-- N 个 GPU Section:key 优先 UUID(身份主键),旧后端缺 UUID 时以 index 兜底 -->
         <GpuSection
           v-for="g in system.gpus"
           :key="g.uuid ?? `idx-${g.index}`"
           :gpu="g"
           :system="system"
         />
-        <!-- CPU + 内存:桌面宽屏(≥1024)左右并排,移动/中宽上下(§20) -->
+        <!-- CPU + 内存:桌面宽屏(≥1024)左右并排,移动/中宽上下 -->
         <div class="cpu-mem-row">
           <CpuSection :system="system" />
           <MemSection :system="system" />

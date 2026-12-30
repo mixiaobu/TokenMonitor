@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"tokenmonitor/internal/model"
+	"tokenmonitor/internal/storage"
 )
 
 // Event is one unit of collected state pushed towards the SSE hub.
@@ -103,6 +104,16 @@ type ChannelAStatusProvider interface {
 type ChannelBStatusProvider interface {
 	// ChannelBStatus returns the collector-side channel-B recording state.
 	ChannelBStatus() model.ChannelBStatusInfo
+}
+
+// CleanupBaselineProvider 是 v1.0.1 清理重基的可选扩展（契约 §3，
+// 接口形状与 api.CleanupBaselineProvider 一致——结构等价即可被断言）：
+// Basalt 采集器实现，hub 转发；未实现（mock/测试桩）时处理器回退
+// EngineCumulative（四计数器，无序号水位）。
+type CleanupBaselineProvider interface {
+	// CleanupBaseline 返回清理时刻的引擎现状：实例锚、六计数器累计 totals、
+	// 已见最大请求序号。ok=false = 引擎累计不可得（离线/从未报告 totals）。
+	CleanupBaseline() (instanceID string, totals storage.ChannelATotals, seqWatermark int64, ok bool)
 }
 
 // HardwareSource is the Phase 4 hardware-collector extension (freeze §D2/§D10,
@@ -532,4 +543,16 @@ func (h *CollectorHub) ChannelBStatus() (st model.ChannelBStatusInfo, ok bool) {
 		return model.ChannelBStatusInfo{}, false
 	}
 	return p.ChannelBStatus(), true
+}
+
+// CleanupBaseline forwards to the collector when it implements
+// CleanupBaselineProvider (v1.0.1 契约 §3：all 清理的基线重基与去重水位)。
+// ok=false 当采集器未实现（mock）或引擎累计不可得——处理器据此回退
+// EngineCumulative。
+func (h *CollectorHub) CleanupBaseline() (instanceID string, totals storage.ChannelATotals, seqWatermark int64, ok bool) {
+	p, is := h.col().(CleanupBaselineProvider)
+	if !is {
+		return "", storage.ChannelATotals{}, 0, false
+	}
+	return p.CleanupBaseline()
 }

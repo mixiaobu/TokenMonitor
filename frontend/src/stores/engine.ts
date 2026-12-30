@@ -1,8 +1,8 @@
-// 引擎 store — 应用级单例 SSE 连接 + 实时状态持有(design-system §6 / 架构 §5)。
+// 引擎 store — 应用级单例 SSE 连接 + 实时状态持有。
 // 全应用只有这一条 SSE 连接;视图组件订阅本 store,不得自行 connectStream。
-// 规则(契约 §2):收到 snapshot 只对齐「当前状态」,不清空本地吞吐历史累计。
-// Phase 2(契约 §5):数据源切换(demo_mode 变化)时重置吞吐环与请求列表,
-// 避免演示数据混入真实曲线;SSE 单例/重连/快照恢复逻辑不变。
+// snapshot 只对齐「当前状态」,不清空本地吞吐历史累计。
+// usage_updated 事件按 revision 守卫应用(乱序/重复/服务重启后旧帧一律丢弃),
+// REST 响应到达时若期间已收到更新的事件,统计字段不得覆盖事件数据(契约 v1.0.1 §2)。
 import { computed, markRaw, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
@@ -23,6 +23,7 @@ import type {
   ThroughputPoint,
   UsageCompleteness,
   UsageGap,
+  UsageUpdatedEvent,
 } from '@/api/types'
 import { useSettingsStore } from './settings'
 
@@ -45,6 +46,14 @@ export const useEngineStore = defineStore('engine', () => {
   const usageCompleteness = ref<UsageCompleteness | null>(null)
   /** 今日缺口列表(gapKindText 展示用;旧后端→[])。 */
   const todayGaps = ref<UsageGap[]>([])
+  // ---- 用量事件流(契约 v1.0.1 §2)----
+  /** 已应用的最大 usage_updated revision;hello 的 usage_revision 作为基线
+   *  (服务重启计数归 1 时基线随 hello 重置,避免旧高 revision 阻止新实例事件)。 */
+  const usageRevision = ref(0)
+  /** 最近一次应用的事件(未收到→null;用量页据此做增量刷新)。 */
+  const lastUsageEvent = ref<UsageUpdatedEvent | null>(null)
+  /** 最近一次事件的应用时刻(unix ms;未收到→0)。 */
+  const usageUpdatedAt = ref(0)
   /** 近 1h 吞吐(旧→新,≤3600 点;断线时段不补点,图表画缺口)。 */
   const throughput = ref<ThroughputPoint[]>([])
   /**
@@ -124,10 +133,9 @@ export const useEngineStore = defineStore('engine', () => {
   }
 
   /**
-   * 数据源切换(demo_mode 变化)后的重置(契约 §5):吞吐环与请求列表立即清空
-   * (旧数据源数据不得混入新曲线),再以 REST 重拉当前状态对齐新数据源。
-   * SSE 连接不重建(单例/重连/快照恢复逻辑不变);新客户端趋势缓存由服务端
-   * ThroughputWindow 提供(mergeThroughput 语义不变)。
+   * 数据源切换后的重置:清空吞吐环与请求列表,再以 REST 重拉当前状态。
+   * @deprecated 演示模式已移除(契约 v1.0.1 §6):demo_mode 恒为 false,
+   * 生产路径无调用方;仅为兼容既有测试保留。
    */
   async function resetForDataSourceSwitch() {
     throughput.value = []
@@ -153,17 +161,22 @@ export const useEngineStore = defineStore('engine', () => {
     if (tp.status === 'fulfilled') mergeThroughput(tp.value.points)
   }
 
-  /** 首屏 REST 拉取:SSE 未确认前写入对应字段,避免旧数据覆盖新事件。 */
+  /** 首屏 REST 拉取:SSE 未确认且请求期间无更新事件到达时写入,避免旧数据覆盖新事件。 */
   async function seed() {
     status.value = 'loading'
     errorMessage.value = null
+    // 请求发出时刻的 revision:响应到达前若已收到 usage_updated,响应即过期,
+    // 统计类字段(today/engine/live/完整性等)不得覆盖更新的事件数据;
+    // throughput 按 ts 去重合并,幂等,不受影响。
+    const revisionAtIssue = usageRevision.value
     const results = await Promise.allSettled([
       getOverview(),
       getSystem(),
       getEngineRequests(),
       getThroughput('1h'),
     ])
-    if (!streamReady.value) {
+    const staleByEvents = usageRevision.value > revisionAtIssue
+    if (!streamReady.value && !staleByEvents) {
       const [ov, sys, reqs] = results
       if (ov.status === 'fulfilled') {
         demoModeRaw.value = ov.value.demo_mode
@@ -176,9 +189,9 @@ export const useEngineStore = defineStore('engine', () => {
         requests.value = reqs.value.items
       }
     }
-    // Phase 3.5 §九:REST-only 字段(SSE snapshot 不含)——REST 成功即写入,不受 streamReady 守卫。
+    // REST-only 字段(SSE snapshot 不含)——同样受事件守卫:事件更新时不覆盖。
     const ovRes = results[0]
-    if (ovRes.status === 'fulfilled') {
+    if (ovRes.status === 'fulfilled' && !staleByEvents) {
       usageStartedAt.value = ovRes.value.usage_started_at ?? null
       usageCompleteness.value = ovRes.value.usage_completeness ?? null
       todayGaps.value = ovRes.value.today_gaps ?? []
@@ -214,6 +227,10 @@ export const useEngineStore = defineStore('engine', () => {
       onHello(d) {
         streamReady.value = true
         demoModeRaw.value = d.demo_mode
+        // revision 基线:服务重启计数归 1 时基线随 hello 重置,
+        // 否则旧进程的高 revision 会永久阻止新实例的事件。
+        usageRevision.value = d.usage_revision ?? 0
+        lastUsageEvent.value = null
         if (status.value === 'loading') status.value = 'ready'
       },
       onSnapshot(d) {
@@ -241,11 +258,23 @@ export const useEngineStore = defineStore('engine', () => {
         system.value = d
       },
       onSettingsChanged(d: { settings: Settings }) {
-        const prevDemo = demoMode.value // 应用前的有效值
-        const nextDemo = d.settings.demo_mode
         useSettingsStore().applyFromServer(d.settings)
-        // 数据源切换:重置吞吐环与请求列表,避免演示数据混入真实曲线(契约 §5)
-        if (nextDemo !== prevDemo) void resetForDataSourceSwitch()
+      },
+      onUsageUpdated(d) {
+        // 仅当 revision 大于已应用最大值才应用(乱序/重复/重启后旧帧丢弃)。
+        if (d.revision <= usageRevision.value) return
+        usageRevision.value = d.revision
+        lastUsageEvent.value = d
+        usageUpdatedAt.value = d.updated_at || Date.now()
+        if (d.today) {
+          // 事件 today 优先;其 avg_decode_tok_s 可能缺省(Go 可空字段省略序列化),
+          // 回退本地既有值,避免覆盖后变 undefined。
+          today.value = {
+            ...d.today,
+            avg_decode_tok_s: d.today.avg_decode_tok_s ?? today.value?.avg_decode_tok_s ?? null,
+          }
+        }
+        if (d.completeness) usageCompleteness.value = d.completeness
       },
     })
     void seed()
@@ -275,6 +304,9 @@ export const useEngineStore = defineStore('engine', () => {
     today.value = null
     live.value = null
     throughput.value = []
+    usageRevision.value = 0
+    lastUsageEvent.value = null
+    usageUpdatedAt.value = 0
   }
 
   return {
@@ -286,6 +318,9 @@ export const useEngineStore = defineStore('engine', () => {
     usageStartedAt,
     usageCompleteness,
     todayGaps,
+    usageRevision,
+    lastUsageEvent,
+    usageUpdatedAt,
     throughput,
     demoMode,
     streamConnected,
@@ -295,5 +330,7 @@ export const useEngineStore = defineStore('engine', () => {
     init,
     retry,
     teardown,
+    // 数据源切换重置(已无生产调用方;导出仅为兼容既有测试,勿在新代码使用)。
+    resetForDataSourceSwitch,
   }
 })

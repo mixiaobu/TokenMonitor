@@ -10,7 +10,7 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import { useMobile } from '@/composables/useMobile'
 import { baseBarOption } from '@/utils/chart-defaults'
 import { useChartTheme } from '@/composables/useChartTheme'
-import { fmtCompact, fmtInt } from '@/utils/format'
+import { formatExactInteger, formatTokenUsageAxis } from '@/utils/format'
 import { fmtHourLabel } from './format'
 import type { HourlyBucket } from '@/api/types'
 
@@ -63,7 +63,7 @@ const option = computed<Record<string, any>>(() => {
       type: 'value',
       axisLabel: {
         ...(base.yAxis?.axisLabel ?? {}),
-        formatter: (v: number) => fmtCompact(v),
+        formatter: (v: number) => formatTokenUsageAxis(v),
       },
     },
     tooltip: {
@@ -84,7 +84,7 @@ const option = computed<Record<string, any>>(() => {
               '<div style="display:flex;align-items:center;gap:6px;min-width:150px;">' +
               `<span>${row.marker ?? ''}</span>` +
               `<span style="flex:1;color:${p.text2};">${row.seriesName ?? ''}</span>` +
-              `<span style="font-variant-numeric:tabular-nums;">${fmtInt(row.value)}</span>` +
+              `<span style="font-variant-numeric:tabular-nums;">${formatExactInteger(row.value)}</span>` +
               '</div>'
             )
           })
@@ -95,18 +95,18 @@ const option = computed<Record<string, any>>(() => {
             ? ''
             : '<div style="display:flex;align-items:center;gap:6px;min-width:150px;margin-top:4px;">' +
               `<span style="flex:1;color:${p.text2};">缓存(含于输入)</span>` +
-              `<span style="font-variant-numeric:tabular-nums;">${fmtInt(b.cached_tokens)}</span>` +
+              `<span style="font-variant-numeric:tabular-nums;">${formatExactInteger(b.cached_tokens)}</span>` +
               '</div>' +
               '<div style="display:flex;align-items:center;gap:6px;min-width:150px;">' +
               `<span style="flex:1;color:${p.text2};">请求数</span>` +
-              `<span style="font-variant-numeric:tabular-nums;">${fmtInt(b.requests)}</span>` +
+              `<span style="font-variant-numeric:tabular-nums;">${formatExactInteger(b.requests)}</span>` +
               '</div>'
         const total =
           '<div style="display:flex;align-items:center;gap:6px;min-width:150px;margin-top:4px;padding-top:4px;border-top:1px solid ' +
           p.border +
           ';">' +
           `<span style="flex:1;">合计</span>` +
-          `<span style="font-variant-numeric:tabular-nums;font-weight:600;">${fmtInt(totals[idx] ?? 0)}</span>` +
+          `<span style="font-variant-numeric:tabular-nums;font-weight:600;">${formatExactInteger(totals[idx] ?? 0)}</span>` +
           '</div>'
         return `<div style="font-weight:600;margin-bottom:4px;">${first.axisValue ?? ''}</div>` + rows + extra + total
       },

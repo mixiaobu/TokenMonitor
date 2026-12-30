@@ -1,21 +1,18 @@
 <script setup lang="ts">
-// GPU Section — Phase 6 精修(design-system §5.2):
-// 每 GPU 一个 Section(父级 v-for 渲染 N 张,key 优先 UUID,§D13 不硬编码卡数)。
-// 标题「GPU N · 真实名称」(从数据读,长名单行截断 + title 完整值)+ TCC/WDDM Badge。
-// 参数网格:桌面 6 列 KV 网格(非卡片),12 项 = §5.2 九项 + 带宽活动/显存空闲/性能状态
-// (恰 6×2 整除);平板 3 列 / 移动 2 列,全断点无孤行。
-// null → 「—」+ 原因小字(TCC 无风扇 / 无功率传感器 / 传感器不可得,§D6);
-// 单卡 error → 红字错误行承载原因,格子不再重复(T400 无功率传感器 → error=null,
-// 仅显「—」+「无功率传感器」,不显示错误,§D7)。
-// 双图表并排:利用率 % | 显存使用率 %(180px 直折线,共用窗口分段 5m/15m/1h,
-// 缺口断线不补 0,§D9)。UUID/PCI 总线 KVRow(长值截断 + title)。
+// GPU Section — design-system §5.2:每 GPU 一个 Section(父级 v-for 渲染 N 张,
+// key 优先 UUID,不硬编码卡数)。标题「GPU N · 真实名称」(长名单行截断 + title)+ 驱动模式 Badge。
+// 参数网格:桌面 6 列 / 平板 3 列 / 移动 2 列,全断点无孤行;
+// null → 「—」+ 原因小字(TCC 无风扇 / 无功率传感器 / 传感器不可得);
+// 单卡 error → 红字错误行承载原因,格子不再重复。
+// 双图表并排:利用率 % | 显存使用率 %(180px 直折线,共用窗口分段 5m/15m/1h,缺口断线不补 0)。
+// UUID/PCI 总线 KVRow(长值截断 + title)。字段由父级 store.system 响应式驱动。
 import { computed, ref } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
 import Badge from '@/components/Badge.vue'
 import KVRow from '@/components/KVRow.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import MiniTrend from './MiniTrend.vue'
-import { fmtGiB, fmtMHz, fmtPct, fmtTempC, fmtWatt, NA } from './na-format'
+import { formatFrequency, formatMemFromMB, formatPercent, formatPower, fmtTempC, NA } from './na-format'
 import { WINDOW_OPTIONS, type TrendWindow } from './trend-utils'
 import type { GPUStatus, SystemStatus } from '@/api/types'
 
@@ -30,7 +27,7 @@ function onWin(v: string | number): void {
 /** 标题:GPU N · 真实名称(从数据读,不写死,§5.2)。 */
 const fullTitle = computed(() => `GPU ${props.gpu.index} · ${props.gpu.name ?? NA}`)
 
-/** 显存容量占比(§D5,与带宽活动 mem_util 相异):后端 mem_percent 优先,
+/** 显存容量占比(与带宽活动 mem_util 相异):后端 mem_percent 优先,
  *  缺失→used/total 派生;任一不可得→null。 */
 const memPercent = computed<number | null>(() => {
   const g = props.gpu
@@ -47,8 +44,8 @@ interface Param {
   note?: string
 }
 
-/** 参数格:值已是格式化字符串;null(「—」)→ 附原因小字(§D6:不伪造数值)。
- *  单卡 error 时错误行已承载完整原因,格子不重复 note(§D7)。 */
+/** 参数格:值已是格式化字符串;null(「—」)→ 附原因小字(不伪造数值);
+ *  单卡 error 时错误行已承载完整原因,格子不重复 note。 */
 function p(label: string, value: string, kind: 'fan' | 'power' | 'generic' = 'generic'): Param {
   if (value !== NA || props.gpu.error) return { label, value }
   if (kind === 'fan' && props.gpu.driver_mode === 'TCC') return { label, value, note: 'TCC 模式无风扇传感器' }
@@ -60,17 +57,17 @@ function p(label: string, value: string, kind: 'fan' | 'power' | 'generic' = 'ge
 const params = computed<Param[]>(() => {
   const g = props.gpu
   return [
-    p('利用率', fmtPct(g.util)),
-    p('显存已用', fmtGiB(g.mem_used_mb)),
-    p('显存总量', fmtGiB(g.mem_total_mb)),
-    p('显存率', fmtPct(memPercent.value)),
+    p('利用率', formatPercent(g.util)),
+    p('显存已用', formatMemFromMB(g.mem_used_mb)),
+    p('显存总量', formatMemFromMB(g.mem_total_mb)),
+    p('显存率', formatPercent(memPercent.value)),
     p('核心温度', fmtTempC(g.temp_c)),
-    p('核心频率', fmtMHz(g.core_clock_mhz)),
-    p('显存频率', fmtMHz(g.mem_clock_mhz)),
-    p('带宽活动', fmtPct(g.mem_util)),
-    p('风扇', fmtPct(g.fan_percent), 'fan'),
-    p('功耗', fmtWatt(g.power_w), 'power'),
-    p('显存空闲', fmtGiB(g.mem_free_mb)),
+    p('核心频率', formatFrequency(g.core_clock_mhz)),
+    p('显存频率', formatFrequency(g.mem_clock_mhz)),
+    p('带宽活动', formatPercent(g.mem_util)),
+    p('风扇', formatPercent(g.fan_percent), 'fan'),
+    p('功耗', formatPower(g.power_w), 'power'),
+    p('显存空闲', formatMemFromMB(g.mem_free_mb)),
     p('性能状态', g.perf_state ?? NA),
   ]
 })

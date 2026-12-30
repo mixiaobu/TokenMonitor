@@ -372,6 +372,7 @@ func TestApplyPatchEx_ValidationFailureCommitsNothing(t *testing.T) {
 // TestApplyPatchEx_PersistsAllEleven round-trips every one of the 11 settings
 // through a patch and verifies a FRESH store reloads them all — the
 // "config corruption / reload" invariant under real patch traffic.
+// 例外:demo_mode 补丁值(⑤)在加载时归一化为 false(正式版始终真实采集)。
 func TestApplyPatchEx_PersistsAllEleven(t *testing.T) {
 	dir := t.TempDir()
 	st := NewStore(dir)
@@ -415,7 +416,7 @@ func TestApplyPatchEx_PersistsAllEleven(t *testing.T) {
 		{"② api_key (masked+set)", got.Engine.APIKeySet && got.Engine.BaseURL != ""},
 		{"③ engine interval", got.Collection.EngineIntervalMS == 1500},
 		{"④ hardware interval", got.Collection.HardwareIntervalMS == 3000},
-		{"⑤ demo_mode", got.DemoMode},
+		{"⑤ demo_mode (加载归一化为 false)", !got.DemoMode},
 		{"⑥ lan_enabled", got.Network.LANEnabled},
 		{"⑦ port", got.Network.Port == 9292},
 		{"⑧ bind_address", got.Network.BindAddress == "0.0.0.0"},

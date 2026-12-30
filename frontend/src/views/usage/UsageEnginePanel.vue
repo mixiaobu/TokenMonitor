@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 引擎累计 vs 监控记录(Phase 3 冻结文档 §4.3/§6.2/§10 行 106):
+// 引擎累计 vs 监控记录(冻结文档 §4.3/§6.2/§10):
 // 数据源 GET /api/v1/usage/status 的 engine 字段 + first_recorded_at。
 // 两个口径并排 + 诚实解释(不夸大覆盖范围):
 // - 引擎累计:引擎实例启动以来的自身总数,含引擎重启前归档,不受 12 条环形缓冲限制;
@@ -8,7 +8,7 @@
 // 容错(任务验收):端点未上线(404)→ 占位文案;engine 字段缺失 → 「暂不可得」。
 import { computed } from 'vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
-import { fmtInt, fmtTokenCompact, fmtTokenFull } from '@/utils/format'
+import { formatExactInteger, formatTokenUsage } from '@/utils/format'
 import { fmtFullDateTime } from './format'
 import type { UsageStatusResponse } from '@/api/types'
 
@@ -25,9 +25,9 @@ const props = defineProps<{
 
 const engine = computed(() => props.status?.engine ?? null)
 
-/** Token 大数字:紧凑值 + title 完整千分位值(任务项 7)。 */
+/** Token 大数字:紧凑值 + title 完整千分位值。 */
 function tok(v: number | null | undefined): { value: string; title: string } {
-  return { value: fmtTokenCompact(v ?? null), title: fmtTokenFull(v ?? null) }
+  return { value: formatTokenUsage(v ?? null), title: formatExactInteger(v ?? null) }
 }
 
 const engineSinceText = computed(() => {
@@ -86,7 +86,7 @@ const meta = computed(() => {
           <div class="caliber-rows">
             <div class="kv">
               <i>请求数</i>
-              <b :title="fmtInt(engine?.totals_requests ?? null)">{{ fmtInt(engine?.totals_requests ?? null) }}</b>
+              <b :title="formatExactInteger(engine?.totals_requests ?? null)">{{ formatExactInteger(engine?.totals_requests ?? null) }}</b>
             </div>
             <div class="kv">
               <i>输入 Prompt</i>
@@ -113,17 +113,15 @@ const meta = computed(() => {
           <div class="caliber-rows">
             <div class="kv">
               <i>已记录请求数</i>
-              <b :title="fmtInt(engine?.recorded_requests ?? null)">{{ fmtInt(engine?.recorded_requests ?? null) }}</b>
+              <b :title="formatExactInteger(engine?.recorded_requests ?? null)">{{ formatExactInteger(engine?.recorded_requests ?? null) }}</b>
             </div>
           </div>
           <p class="caliber-note">明细受 12 条环形缓冲窗口限制,窗口外的历史请求无法恢复</p>
         </section>
       </div>
 
-      <p class="explain">
-        两个口径不一致是正常现象,本页不混用:引擎累计是引擎自身的总数,含引擎重启前归档的请求,
-        不受监控环形缓冲限制,且引擎重启后计数归零;监控记录只包含监控启动后采集到的请求明细,
-        监控启动前已完成、或已被环形窗口挤出的请求不在其中。
+      <p class="explain" title="两口径不一致属正常:引擎累计含引擎重启前归档、重启后归零;监控记录仅含监控启动后采集的明细,环形窗口外的请求无法恢复。">
+        两口径不一致属正常现象,本页不混用
       </p>
 
       <dl v-if="meta.length > 0" class="meta-row">

@@ -1,14 +1,10 @@
 <script setup lang="ts">
-// 推理引擎分区 — Phase 1.5 §8:统一设置行;保存走全页统一 SaveBar(本区无保存按钮)。
-// 「测试连接」独立于保存:结果区内联 + toast 双通道,逐字显示契约 message
-// (未接入真实采集时后端 message 必含「真实采集未接入」,前端绝不改写,§8)。
-// 地址/Key 输入 320–440px(spec §8 参考宽度),移动占满。
-// Phase 2(契约 §5/§6):数据来源单选(真实[默认]/演示)→ PUT settings {demo_mode};
-// 测试结果在 message 之外渲染 detail.capabilities 列表(服务端已分类失败原因,前端逐字显示)。
+// 推理引擎分区:引擎地址 / API Key;保存走全页统一操作条(本区无保存按钮)。
+// 「测试连接」独立于保存:结果内联 + toast 双通道,message 逐字显示服务端文案。
+// 地址/Key 输入 320–440px,移动占满。
 import { computed, ref } from 'vue'
 import { Eye, EyeOff } from 'lucide-vue-next'
 import Panel from '@/components/ui/Panel.vue'
-import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import StatusDot from '@/components/StatusDot.vue'
 import SettingRow from '@/components/settings/SettingRow.vue'
 import { ApiError, testEngine } from '@/api/client'
@@ -17,7 +13,7 @@ import { useToast } from '@/composables/useToast'
 import type { TestResult } from '@/api/types'
 import { engineDraft, errors } from './draft'
 
-const props = defineProps<{ disabled: boolean }>()
+defineProps<{ disabled: boolean }>()
 
 const store = useSettingsStore()
 
@@ -42,8 +38,8 @@ async function runTest(): Promise<void> {
   try {
     const r = await testEngine(engineDraft.value.baseUrl.trim())
     testResult.value = r
-    // 结果内联 + toast 双通道(任务书 §8):message 逐字(契约保证演示/未接入时含
-    // 「真实采集未接入」);ok=可达且接口兼容(实测:不兼容地址 reachable=true/ok=false)。
+    // 结果内联 + toast 双通道:message 逐字;ok=可达且接口兼容
+    // (实测:不兼容地址 reachable=true/ok=false)。
     if (r.ok) useToast().success(r.message)
     else useToast().error(r.message)
   } catch (e) {
@@ -68,7 +64,7 @@ const detailLine = computed(() => {
   return [d.status, d.model, d.version].filter(Boolean).join(' · ')
 })
 
-/** 探测到的能力列表(契约 §6 detail.capabilities);服务端消息已含失败分类,此处仅列出已识别能力。 */
+/** 探测到的能力列表(detail.capabilities);服务端消息已含失败分类,此处仅列出已识别能力。 */
 const CAP_LABELS: Record<string, string> = {
   health: '健康检查',
   models: '模型列表',
@@ -82,17 +78,6 @@ const capabilityLabels = computed(() => {
   if (!caps || caps.length === 0) return []
   return caps.map((c) => CAP_LABELS[c] ?? c)
 })
-
-/** 数据来源单选:仅改草稿,保存走统一 SaveBar(PUT settings {demo_mode})。 */
-// SegmentedControl 值为 string|number(组件契约),故用 'real'/'demo' 映射布尔。
-const demoSourceOptions = computed(() => [
-  { label: 'Basalt 真实', value: 'real', disabled: props.disabled },
-  { label: 'Basalt 演示', value: 'demo', disabled: props.disabled },
-])
-const demoSourceValue = computed(() => (engineDraft.value.demoMode ? 'demo' : 'real'))
-function onDemoSource(v: string | number): void {
-  engineDraft.value.demoMode = v === 'demo'
-}
 </script>
 
 <template>
@@ -108,32 +93,7 @@ function onDemoSource(v: string | number): void {
       </button>
     </template>
 
-    <SettingRow
-      label="数据来源"
-      hint="真实:轮询 Basalt 引擎采集实测数据(默认);演示:使用内置模拟数据浏览,真实与演示数据严格分离"
-      width="wide"
-    >
-      <SegmentedControl
-        :options="demoSourceOptions"
-        :model-value="demoSourceValue"
-        :aria-label="`数据来源`"
-        :block="false"
-        @update:model-value="onDemoSource"
-      />
-    </SettingRow>
-
-    <SettingRow label="引擎类型" hint="当前版本仅支持 Basalt 引擎(llama.cpp Basalt/Lapilli fork)" width="wide">
-      <select class="select" disabled>
-        <option value="basalt" selected>Basalt</option>
-      </select>
-    </SettingRow>
-
-    <SettingRow
-      label="地址"
-      hint="Basalt 推理引擎 HTTP 地址"
-      :error="errors.baseUrl"
-      width="wide"
-    >
+    <SettingRow label="引擎地址" :error="errors.baseUrl" width="wide">
       <input
         v-model="engineDraft.baseUrl"
         class="input input-mono"

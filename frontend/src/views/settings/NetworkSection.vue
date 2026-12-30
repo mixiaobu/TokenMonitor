@@ -1,13 +1,13 @@
 <script setup lang="ts">
-// 网络访问分区 — Phase 1.5 §8:
+// 网络访问分区:局域网访问开关 / 监听地址 / 服务端口 / 访问地址。
 // - 推荐 LAN IPv4(服务端从实际网卡+监听地址+默认路由选出)CopyRow 展示;
 // - 其余地址折叠「其他网络地址(N)」,按 本机/局域网IPv4/IPv6/虚拟网卡/VPN 分类;
 // - 无 URL 的条目(监听地址族不支持/虚拟/VPN)只展示地址,不给链接;
 // - 旧版服务无 addresses 字段时回落 local_urls/lan_urls 兼容展示。
-// 端口/监听地址修改需重启生效(行内提示 + 服务端 restart_required 由 SaveBar 展示)。
-// Phase 3.5 §八:网卡地址/延迟异步化——本分区挂载后调 GET /api/v1/settings/network
-// (服务端网卡缓存,普通配置不等枚举);net_latency(P50/P95)后台探测,首次落地前「测量中…」;
-// 「刷新」按钮 → ?refresh=1 手动刷新(服务端有界等待 ≤3s)。不阻塞概览/用量/采集器。
+// 端口/监听地址热生效(服务端 restart_required/note 由操作条展示)。
+// 网卡地址/延迟异步化:本分区挂载后调 GET /api/v1/settings/network(服务端网卡
+// 缓存,普通配置不等枚举);net_latency(P50/P95)后台探测,首次落地前「测量中…」;
+// 「刷新」按钮 → ?refresh=1 手动刷新(服务端有界等待 ≤3s),不阻塞其他页面。
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
 import CopyRow from '@/components/ui/CopyRow.vue'
@@ -28,7 +28,7 @@ const showOthers = ref(false)
 const ext = computed(() => networkExt(store.settings))
 
 // ---------------------------------------------------------------------------
-// Phase 3.5 §八:异步网卡信息(/api/v1/settings/network)
+// 异步网卡信息(/api/v1/settings/network)
 // ---------------------------------------------------------------------------
 const netInfo = ref<SettingsNetworkResponse | null>(null)
 const netLoading = ref(false)
@@ -92,7 +92,7 @@ const recommended = computed<NetAddress | null>(() => {
   return r ? toLocalNetAddress(r) : null
 })
 
-/** 网卡延迟展示文本(Phase 3.5 §八:异步,首次落地前「测量中…」。 */
+/** 网卡延迟展示文本(异步探测,首次落地前「测量中…」。 */
 const latencyText = computed(() => {
   const l = netInfo.value?.net_latency
   if (l && l.samples > 0) {
@@ -146,7 +146,7 @@ const bindOptions = computed(() => {
 
 <template>
   <Panel title="网络访问">
-    <SettingRow label="局域网访问" hint="开启后局域网内设备可访问本应用" width="fill">
+    <SettingRow label="局域网访问" width="fill">
       <label class="switch">
         <input v-model="networkDraft.lanEnabled" type="checkbox" :disabled="disabled" />
         <span class="track" aria-hidden="true" />
@@ -154,9 +154,15 @@ const bindOptions = computed(() => {
       </label>
     </SettingRow>
 
+    <SettingRow label="监听地址" width="wide">
+      <select v-model="networkDraft.bindAddress" class="select" :disabled="disabled">
+        <option v-for="o in bindOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
+      </select>
+    </SettingRow>
+
     <SettingRow
-      label="端口"
-      hint="1024–65535;修改后需重启应用生效"
+      label="服务端口"
+      hint="1024–65535"
       :error="errors.port"
       width="narrow"
     >
@@ -170,12 +176,6 @@ const bindOptions = computed(() => {
         step="1"
         :disabled="disabled"
       />
-    </SettingRow>
-
-    <SettingRow label="监听地址" hint="修改后需重启应用生效" width="wide">
-      <select v-model="networkDraft.bindAddress" class="select" :disabled="disabled">
-        <option v-for="o in bindOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
-      </select>
     </SettingRow>
 
     <!-- 推荐访问地址(新服务:结构化 recommended) -->
@@ -232,7 +232,7 @@ const bindOptions = computed(() => {
       </div>
     </template>
 
-    <!-- Phase 3.5 §八:网卡延迟(异步探测;手动刷新;不阻塞其他页面) -->
+    <!-- 网卡延迟(异步探测;手动刷新;不阻塞其他页面) -->
     <div class="addr-block">
       <div class="addr-block-label">网卡延迟(本机接口探测)</div>
       <div class="latency-row">
@@ -259,7 +259,7 @@ const bindOptions = computed(() => {
   cursor: pointer;
   min-height: 34px;
 }
-/* 移动:开关触控目标 ≥44px(任务书 §9;轨道本身 20px 高,以 label 区域补足) */
+/* 移动:开关触控目标 ≥44px(轨道本身 20px 高,以 label 区域补足) */
 @media (max-width: 767px) {
   .switch {
     min-height: var(--touch-min);
@@ -386,11 +386,11 @@ const bindOptions = computed(() => {
   font-family: var(--font-mono);
   font-size: 12.5px;
   color: var(--text-2);
-  overflow-wrap: anywhere; /* 长地址完整可见(spec §8) */
+  overflow-wrap: anywhere; /* 长地址完整可见 */
 }
 @media (max-width: 767px) {
   .others-toggle {
-    min-height: var(--touch-min); /* 触控目标(spec §1) */
+    min-height: var(--touch-min); /* 触控目标 */
   }
 }
 .latency-row {
@@ -415,7 +415,7 @@ const bindOptions = computed(() => {
 }
 @media (max-width: 767px) {
   .latency-refresh {
-    height: var(--touch-min); /* 触控目标 ≥44px(任务书 §9) */
+    height: var(--touch-min); /* 触控目标 ≥44px */
     padding: 0 14px;
     font-size: 13px;
   }

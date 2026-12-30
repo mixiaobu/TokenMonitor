@@ -1,9 +1,7 @@
 <script setup lang="ts">
-// CPU Section — Phase 6 精修(design-system §5.3):
-// 名称(ellipsis+title,长名不撑破布局;双路 Xeon 8168 的 sockets/cores/threads
-// 一律从数据读,不写死)+ 处理器/核心/线程磁贴 + 使用率 ProgressBar
-// + 180px 趋势图(直折线,窗口分段 5m/15m/1h,缺口断线不补 0,§D9)。
-// 使用率首采样无前值→null→「—」+ 原因小字(§D6:绝不补 0)。
+// CPU Section — design-system §5.3:名称(ellipsis+title;sockets/cores/threads 一律从数据读)
+// + 处理器/核心/线程磁贴 + 使用率 ProgressBar + 180px 趋势图(缺口断线不补 0)。
+// 使用率首采样无前值→null→「—」+ 原因小字(绝不补 0)。字段由父级 store.system 响应式驱动。
 import { computed, ref } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
@@ -11,7 +9,7 @@ import MetricGrid from '@/components/ui/MetricGrid.vue'
 import MetricTile from '@/components/ui/MetricTile.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import MiniTrend from './MiniTrend.vue'
-import { fmtInt, fmtPct, NA } from './na-format'
+import { formatExactInteger, formatPercent, NA } from './na-format'
 import { WINDOW_OPTIONS, type TrendWindow } from './trend-utils'
 import type { SystemStatus } from '@/api/types'
 
@@ -19,21 +17,21 @@ const props = defineProps<{ system: SystemStatus }>()
 
 const cpu = computed(() => props.system.cpu)
 
-// ---- 窗口分段(任务书 §7)----
+// ---- 窗口分段 ----
 const win = ref<TrendWindow>('15m')
 function onWin(v: string | number): void {
   if (v === '5m' || v === '15m' || v === '1h') win.value = v
 }
 
 const tiles = computed(() => [
-  { label: '处理器', value: fmtInt(cpu.value.sockets), note: cpu.value.sockets == null ? '不可得' : undefined },
-  { label: '核心数', value: fmtInt(cpu.value.cores), note: cpu.value.cores == null ? '不可得' : undefined },
-  { label: '线程数', value: fmtInt(cpu.value.threads), note: cpu.value.threads == null ? '不可得' : undefined },
+  { label: '处理器', value: formatExactInteger(cpu.value.sockets), note: cpu.value.sockets == null ? '不可得' : undefined },
+  { label: '核心数', value: formatExactInteger(cpu.value.cores), note: cpu.value.cores == null ? '不可得' : undefined },
+  { label: '线程数', value: formatExactInteger(cpu.value.threads), note: cpu.value.threads == null ? '不可得' : undefined },
 ])
 
-/** 使用率 null 原因:首采样无前值(§D6)→ 小字说明,不伪造 0。 */
+/** 使用率 null 原因:首采样无前值→ 小字说明,不伪造 0。 */
 const percentNote = computed(() =>
-  cpu.value.percent == null ? '首采样无前值,下一采样起显示' : undefined,
+  cpu.value.percent == null ? '首采样无前值' : undefined,
 )
 </script>
 
@@ -49,7 +47,7 @@ const percentNote = computed(() =>
       </MetricGrid>
 
       <div class="bar-wrap">
-        <ProgressBar label="使用率" :value-text="fmtPct(cpu.percent)" :percent="cpu.percent" />
+        <ProgressBar label="使用率" :value-text="formatPercent(cpu.percent)" :percent="cpu.percent" />
         <div v-if="percentNote" class="tile-note">{{ percentNote }}</div>
       </div>
 
@@ -106,7 +104,7 @@ const percentNote = computed(() =>
   font-size: var(--fs-aux);
   color: var(--text-2);
 }
-/* null 原因小字(12px text-3;首采样无前值等,§D6) */
+/* null 原因小字(12px text-3;首采样无前值等) */
 .tile-note {
   font-size: var(--fs-aux);
   line-height: 1.3;

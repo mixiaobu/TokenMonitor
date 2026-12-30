@@ -12,7 +12,7 @@ import Badge from '@/components/Badge.vue'
 import { useMobile } from '@/composables/useMobile'
 import { useToast } from '@/composables/useToast'
 import { ApiError, getUsageDaily } from '@/api/client'
-import { fmtInt, fmtNum1, fmtRate } from '@/utils/format'
+import { formatExactInteger, formatPercentFromRatio, formatThroughput } from '@/utils/format'
 import { completenessText, completenessTone, fmtFullDateTime, gapKindText } from './format'
 import type { DailyStat, UsageGap } from '@/api/types'
 import UsagePager from './UsagePager.vue'
@@ -24,6 +24,8 @@ const props = defineProps<{
   gaps?: UsageGap[]
   /** usage/status 是否可用(false=端点未上线/404,gap 明细不可得)。 */
   gapsAvailable?: boolean
+  /** usage_updated 增量刷新信号:仅「第一页 + 按日期最新排序」时自动刷新,其余保持视口。 */
+  refreshToken?: number
 }>()
 
 const PAGE_SIZE = 14
@@ -51,7 +53,7 @@ const columns = [
   { key: 'cache_hit_rate', title: '命中率', align: 'right' as const, numeric: true },
   { key: 'total_tokens', title: '总 Token', align: 'right' as const, numeric: true },
   { key: 'requests', title: '请求数', align: 'right' as const, numeric: true },
-  { key: 'avg_decode_tok_s', title: '平均生成速度(tok/s)', align: 'right' as const, numeric: true },
+  { key: 'avg_decode_tok_s', title: '平均生成速度', align: 'right' as const, numeric: true },
   { key: 'completeness', title: '完整性', align: 'left' as const, width: '96px' },
 ]
 
@@ -105,6 +107,17 @@ watch([() => props.from, () => props.to], () => {
 })
 watch([page, sortKey, sortOrder], () => void load())
 
+// 事件驱动增量刷新:仅第一页按日期最新排序时自动刷新(保持展开行与分页);
+// 翻页/阅读旧数据时保持视口(不跳页、不重置分页、不滚顶)。
+watch(
+  () => props.refreshToken,
+  () => {
+    if (page.value !== 1) return
+    if (sortKey.value !== 'date' || sortOrder.value !== 'desc') return
+    void load()
+  },
+)
+
 // partial 行点击 → 切换展开;其他完整性不可展开。
 function toggleDay(date: string, completeness: string | null | undefined): void {
   if (completeness !== 'partial') return
@@ -147,20 +160,20 @@ void load()
         row-key="date"
         @sort="onSort"
       >
-        <template #cell-input_tokens="{ row }">{{ fmtInt(row.input_tokens) }}</template>
-        <template #cell-output_tokens="{ row }">{{ fmtInt(row.output_tokens) }}</template>
+        <template #cell-input_tokens="{ row }">{{ formatExactInteger(row.input_tokens) }}</template>
+        <template #cell-output_tokens="{ row }">{{ formatExactInteger(row.output_tokens) }}</template>
         <template #cell-cached_tokens="{ row }">
-          <span :title="fmtInt(row.cached_tokens)">{{ fmtInt(row.cached_tokens) }}</span>
+          <span :title="formatExactInteger(row.cached_tokens)">{{ formatExactInteger(row.cached_tokens) }}</span>
         </template>
         <template #cell-cache_hit_rate="{ row }">
-          {{ fmtRate(row.cache_hit_rate) }}
+          {{ formatPercentFromRatio(row.cache_hit_rate) }}
         </template>
         <template #cell-total_tokens="{ row }">
-          <span :title="fmtInt(row.total_tokens)">{{ fmtInt(row.total_tokens) }}</span>
+          <span :title="formatExactInteger(row.total_tokens)">{{ formatExactInteger(row.total_tokens) }}</span>
         </template>
-        <template #cell-requests="{ row }">{{ fmtInt(row.requests) }}</template>
+        <template #cell-requests="{ row }">{{ formatExactInteger(row.requests) }}</template>
         <template #cell-avg_decode_tok_s="{ row }">
-          {{ row.avg_decode_tok_s === null || row.avg_decode_tok_s === undefined ? '—' : fmtNum1(row.avg_decode_tok_s) }}
+          {{ formatThroughput(row.avg_decode_tok_s) }}
         </template>
         <template #cell-completeness="{ row }">
           <button
@@ -168,7 +181,7 @@ void load()
             type="button"
             class="completeness-toggle"
             :aria-expanded="expandedDay === row.date"
-            :title="`该日存在时间缺口(${fmtInt(row.gap_count)} 处),点击${expandedDay === row.date ? '收起' : '查看'}明细`"
+            :title="`该日存在时间缺口(${formatExactInteger(row.gap_count)} 处),点击${expandedDay === row.date ? '收起' : '查看'}明细`"
             @click="toggleDay(row.date, row.completeness)"
           >
             <Badge tone="warn" text="部分" />
@@ -200,7 +213,7 @@ void load()
             <Badge tone="warn" :text="gapKindText(g.kind)" :title="`缺口类型:${g.kind}`" />
             <span class="gap-range">{{ gapRange(g) }}</span>
             <span class="gap-affected" :title="'受影响请求数为估算值,缺口期间的请求无法精确恢复'">
-              影响约 {{ fmtInt(g.affected_estimate) }} 请求(估算)
+              影响约 {{ formatExactInteger(g.affected_estimate) }} 请求(估算)
             </span>
             <span v-if="g.note" class="gap-note-text" :title="g.note">{{ g.note }}</span>
           </li>
@@ -215,35 +228,35 @@ void load()
         <article v-for="r in rows" :key="r.date" class="day-card">
           <div class="row row-1">
             <span class="day-date">{{ r.date }}</span>
-            <span class="day-total" :title="fmtInt(r.total_tokens)">总 {{ fmtInt(r.total_tokens) }}</span>
+            <span class="day-total" :title="formatExactInteger(r.total_tokens)">总 {{ formatExactInteger(r.total_tokens) }}</span>
           </div>
           <div class="row">
             <span class="kv">
               <i>输入</i>
-              <b :title="fmtInt(r.input_tokens)">{{ fmtInt(r.input_tokens) }}</b>
+              <b :title="formatExactInteger(r.input_tokens)">{{ formatExactInteger(r.input_tokens) }}</b>
             </span>
             <span class="kv">
               <i>输出</i>
-              <b :title="fmtInt(r.output_tokens)">{{ fmtInt(r.output_tokens) }}</b>
+              <b :title="formatExactInteger(r.output_tokens)">{{ formatExactInteger(r.output_tokens) }}</b>
             </span>
             <span class="kv">
               <i>缓存</i>
-              <b :title="fmtInt(r.cached_tokens)">{{ fmtInt(r.cached_tokens) }}</b>
+              <b :title="formatExactInteger(r.cached_tokens)">{{ formatExactInteger(r.cached_tokens) }}</b>
             </span>
           </div>
           <div class="row">
             <span class="kv">
               <i>命中率</i>
-              <b>{{ fmtRate(r.cache_hit_rate) }}</b>
+              <b>{{ formatPercentFromRatio(r.cache_hit_rate) }}</b>
             </span>
             <span class="kv">
               <i>请求数</i>
-              <b :title="fmtInt(r.requests)">{{ fmtInt(r.requests) }}</b>
+              <b :title="formatExactInteger(r.requests)">{{ formatExactInteger(r.requests) }}</b>
             </span>
             <span class="kv">
               <i>平均速度</i>
-              <b :title="r.avg_decode_tok_s === null || r.avg_decode_tok_s === undefined ? '—' : `${fmtNum1(r.avg_decode_tok_s)} tok/s`">
-                {{ r.avg_decode_tok_s === null || r.avg_decode_tok_s === undefined ? '—' : `${fmtNum1(r.avg_decode_tok_s)} tok/s` }}
+              <b :title="formatThroughput(r.avg_decode_tok_s)">
+                {{ formatThroughput(r.avg_decode_tok_s) }}
               </b>
             </span>
             <button
@@ -253,7 +266,7 @@ void load()
               :aria-expanded="expandedDay === r.date"
               @click="toggleDay(r.date, r.completeness)"
             >
-              <Badge tone="warn" :text="`部分·${fmtInt(r.gap_count)}缺口`" />
+              <Badge tone="warn" :text="`部分·${formatExactInteger(r.gap_count)}缺口`" />
               <span class="chevron" :class="{ open: expandedDay === r.date }">▾</span>
             </button>
             <Badge
@@ -270,7 +283,7 @@ void load()
               <li v-for="g in expandedGaps" :key="g.id" class="gap-item">
                 <Badge tone="warn" :text="gapKindText(g.kind)" :title="`缺口类型:${g.kind}`" />
                 <span class="gap-range">{{ gapRange(g) }}</span>
-                <span class="gap-affected">影响约 {{ fmtInt(g.affected_estimate) }} 请求(估算)</span>
+                <span class="gap-affected">影响约 {{ formatExactInteger(g.affected_estimate) }} 请求(估算)</span>
                 <span v-if="g.note" class="gap-note-text" :title="g.note">{{ g.note }}</span>
               </li>
             </ul>

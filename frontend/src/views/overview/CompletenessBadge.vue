@@ -1,14 +1,14 @@
 <script setup lang="ts">
-// Phase 3.5 §九:低干扰「部分统计」标识 — 仅在今日用量统计不完整时渲染
+// 低干扰「部分统计」标识 — 仅在今日用量统计不完整时渲染
 // (partial/estimated_time/unknown;complete/empty/旧后端无字段 → 不渲染,向后兼容)。
-// 悬停或点击展示:统计开始时间 / 数据来源 / 缺口时间 / 受影响指标。
-// 不重设计 UI:复用 Badge(design-system §3),弹出层为绝对定位小卡,不占布局空间。
+// 悬停或点击展示:统计开始时间 / 缺口时间 / 受影响指标。
+// 不重设计 UI:复用 Badge,弹出层为绝对定位小卡,不占布局空间。
 import { computed, ref } from 'vue'
 import Badge from '@/components/Badge.vue'
 import { completenessText, fmtFullDateTime, gapKindText } from '../usage/format'
 import { useOverviewData } from './useOverviewData'
 
-const { usageCompleteness, usageStartedAt, todayGaps, demoMode } = useOverviewData()
+const { usageCompleteness, usageStartedAt, todayGaps } = useOverviewData()
 
 /** 点击固定弹出(再点收起);悬停临时展示由 CSS :hover 处理。 */
 const pinned = ref(false)
@@ -18,8 +18,6 @@ const startedText = computed(() => {
   if (!t || t <= 0) return '暂无记录(尚无请求被统计)'
   return fmtFullDateTime(t)
 })
-
-const sourceText = computed(() => (demoMode.value ? '演示数据(demo)' : '真实引擎(live)'))
 
 const gapLines = computed<string[]>(() => {
   const gaps = todayGaps.value
@@ -61,10 +59,6 @@ const affectedText = computed(() => {
       <div class="cb-row">
         <i>统计开始时间</i>
         <b>{{ startedText }}</b>
-      </div>
-      <div class="cb-row">
-        <i>数据来源</i>
-        <b>{{ sourceText }}</b>
       </div>
       <div class="cb-row cb-gaps">
         <i>缺口时间</i>

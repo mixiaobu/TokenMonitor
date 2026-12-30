@@ -2,17 +2,17 @@
 // 用量摘要条 — Phase 6 任务书 §6 / design-system §6:横向六列,列间 1px 竖细分割线,padding 16px 0;每列 StatLine。
 // 六列:总 Token / 输入 / 输出 / 缓存命中 / 请求次数 / 日均(单日范围→平均每次请求)。
 // 口径诚实(冻结文档 §3.3/§11):
-// - 缓存命中 = 输入的子集,不重复堆叠/相加;副标显示命中率 = Σcached/Σinput(fmtRatePrecise,2 位小数),
+// - 缓存命中 = 输入的子集,不重复堆叠/相加;副标显示命中率 = Σcached/Σinput(原始值 ×100,2 位小数),
 //   Σinput=0 → null → 不显示副标;
-// - 请求次数/日均 = 计数语义 → fmtInt 千分位整数(不走 K/M 紧凑档);0 → 「0」;
-// - Token 大数字 = fmtTokenCompact(≥1e3 紧凑 K/M/B)+ title 完整千分位值(冻结文档 §10);
+// - 请求次数/日均 = 计数语义 → 千分位整数(不走 K/M 紧凑档);0 → 「0」;
+// - Token 大数字 = 紧凑档(≥1e3 K/M/B)+ title 完整千分位值;
 // - summary=null(加载中/失败)→ 全部「—」,不虚构。
 // 可解释性保留:完整性徽标(complete/partial/empty)+「用量统计自 {first_recorded_at} 开始记录」+ 实际预填充辅助位。
 // 移动(<768):2 列×3 行整除,行间 1px 横分割线,列间竖分割线保留。
 import { computed } from 'vue'
 import StatLine from '@/components/StatLine.vue'
 import Badge from '@/components/Badge.vue'
-import { fmtInt, fmtRatePrecise, fmtTokenCompact, fmtTokenFull } from '@/utils/format'
+import { formatExactInteger, formatPercentFromRatio, formatTokenUsage } from '@/utils/format'
 import { completenessText, completenessTone, fmtFullDateTime } from './format'
 import type { UsageSummary } from '@/api/types'
 
@@ -25,11 +25,11 @@ const props = defineProps<{
 
 defineEmits<{ (e: 'retry'): void }>()
 
-/** Token 大数字:紧凑值(K/M/B)+ title 完整千分位值(冻结文档 §10/任务项 7);null → 「—」。 */
+/** Token 大数字:紧凑值(K/M/B)+ title 完整千分位值;null → 「—」。 */
 function tok(v: number | null | undefined): { value: string; title: string } {
   return {
-    value: fmtTokenCompact(v ?? null),
-    title: fmtTokenFull(v ?? null),
+    value: formatTokenUsage(v ?? null),
+    title: formatExactInteger(v ?? null),
   }
 }
 
@@ -41,17 +41,17 @@ const cachedTok = computed(() => tok(props.summary?.cached_tokens))
 /** 缓存命中 title:强调「输入的子集」口径(不重复堆叠/相加)。 */
 const cachedTitle = computed(() => {
   const v = props.summary?.cached_tokens
-  return v === null || v === undefined ? '' : `缓存命中 Token(输入的子集):${fmtTokenFull(v)}`
+  return v === null || v === undefined ? '' : `缓存命中 Token(输入的子集):${formatExactInteger(v)}`
 })
 
-/** 缓存命中副标:命中率 = Σcached/Σinput(后端 cache_hit_rate,0-1 分数);不可得 → 不显示。 */
+/** 缓存命中副标:命中率 = Σcached/Σinput(后端 cache_hit_rate,0-1 分数,原始值 ×100);不可得 → 不显示。 */
 const cachedSub = computed(() => {
   const r = props.summary?.cache_hit_rate
-  return r === null || r === undefined ? undefined : `命中率 ${fmtRatePrecise(r)}`
+  return r === null || r === undefined ? undefined : `命中率 ${formatPercentFromRatio(r)}`
 })
 
 /** 请求次数:计数语义 → 千分位整数;0 → 「0」(不是「—」);summary=null → 「—」。 */
-const requestCount = computed(() => fmtInt(props.summary?.request_count))
+const requestCount = computed(() => formatExactInteger(props.summary?.request_count))
 
 /** 单日范围的平均每次请求 = 总 Token / 请求数(请求数 0 → null → 「—」)。 */
 const avgPerReq = computed(() => {
@@ -70,7 +70,7 @@ const completenessHint = computed(
 const prefillText = computed<string | null>(() => {
   const v = props.summary?.prefill_tokens
   if (v === null || v === undefined) return null
-  return fmtTokenFull(v)
+  return formatExactInteger(v)
 })
 
 // 统计开始时间提示(任务项 2;冻结文档 §6.4 first_recorded_at):0 → 暂无记录。
@@ -104,19 +104,19 @@ const firstRecordedText = computed<string>(() => {
         <StatLine
           v-if="props.singleDay"
           label="平均每次请求"
-          :value="fmtInt(avgPerReq)"
+          :value="formatExactInteger(avgPerReq)"
           unit="Token/次"
-          :title="avgPerReq === null ? undefined : `平均每次请求 ${fmtInt(avgPerReq)} Token(总 Token / 请求数)`"
+          :title="avgPerReq === null ? undefined : `平均每次请求 ${formatExactInteger(avgPerReq)} Token(总 Token / 请求数)`"
         />
         <StatLine
           v-else
           label="日均"
-          :value="fmtInt(props.summary?.daily_avg_tokens)"
+          :value="formatExactInteger(props.summary?.daily_avg_tokens)"
           unit="Token/天"
           :title="
             props.summary?.daily_avg_tokens === null || props.summary?.daily_avg_tokens === undefined
               ? undefined
-              : `日均 ${fmtInt(props.summary.daily_avg_tokens)} Token(总 Token / 天数)`
+              : `日均 ${formatExactInteger(props.summary.daily_avg_tokens)} Token(总 Token / 天数)`
           "
         />
       </div>

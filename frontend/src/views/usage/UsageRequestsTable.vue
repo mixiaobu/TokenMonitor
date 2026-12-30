@@ -16,12 +16,17 @@ import { useMobile } from '@/composables/useMobile'
 import { useToast } from '@/composables/useToast'
 import { useEngineStore } from '@/stores/engine'
 import { ApiError, getUsageRequests } from '@/api/client'
-import { fmtInt, fmtNum1 } from '@/utils/format'
+import { formatDuration, formatExactInteger, formatThroughput } from '@/utils/format'
 import { fmtDateTime, fmtMsHuman, REQUEST_STATUS_TEXT } from './format'
 import type { RequestLogItem } from '@/api/types'
 import UsagePager from './UsagePager.vue'
 
-const props = defineProps<{ from: string; to: string }>()
+const props = defineProps<{
+  from: string
+  to: string
+  /** usage_updated 增量刷新信号:仅「第一页 + 最新排序」时自动刷新,其余保持视口。 */
+  refreshToken?: number
+}>()
 
 const PAGE_SIZE = 20
 /** 后端可排序白名单(internal/api/handlers.go requestSorts);白名单外点击→提示。 */
@@ -46,10 +51,10 @@ const recorded = ref<number | null>(null)
 const confirmable = ref<number | null>(null)
 const recordHint = computed(() => {
   if (recorded.value === null) return ''
-  const base = `已记录 ${fmtInt(recorded.value)}`
+  const base = `已记录 ${formatExactInteger(recorded.value)}`
   return confirmable.value === null
     ? base
-    : `${base} / 可确认 ${fmtInt(confirmable.value)}`
+    : `${base} / 可确认 ${formatExactInteger(confirmable.value)}`
 })
 const recordHintTitle = computed(() =>
   confirmable.value === null
@@ -69,7 +74,7 @@ const columns = [
   { key: 'output_tokens', title: '输出', align: 'right' as const, numeric: true },
   { key: 'cached_tokens', title: '缓存', align: 'right' as const, numeric: true },
   { key: 'total_tokens', title: '总 Token', align: 'right' as const, numeric: true },
-  { key: 'decode_tok_s', title: '生成速度(tok/s)', align: 'right' as const, numeric: true },
+  { key: 'decode_tok_s', title: '生成速度', align: 'right' as const, numeric: true },
   { key: 'duration_ms', title: '时长', align: 'right' as const, numeric: true },
   { key: 'ttft_ms', title: 'TTFT', align: 'right' as const, numeric: true },
   { key: 'status', title: '状态', align: 'left' as const, width: '80px' },
@@ -161,6 +166,17 @@ watch([() => props.from, () => props.to, modelFilter, statusFilter], () => {
 })
 watch([page, sortKey, sortOrder], () => void load())
 
+// 事件驱动增量刷新:仅第一页按最新排序时允许自动插入/刷新最新记录;
+// 翻页/筛选/阅读旧记录时保持视口(不跳页、不清筛选、不滚顶、不重置分页)。
+watch(
+  () => props.refreshToken,
+  () => {
+    if (page.value !== 1) return
+    if (sortKey.value !== 'started_at' || sortOrder.value !== 'desc') return
+    void load()
+  },
+)
+
 void load()
 </script>
 
@@ -224,32 +240,32 @@ void load()
             <Badge :tone="statusTone(row.status)" :text="statusText(row.status)" />
           </template>
           <template #cell-input_tokens="{ row }">
-            <span :title="fmtInt(row.input_tokens)">{{ fmtInt(row.input_tokens) }}</span>
+            <span :title="formatExactInteger(row.input_tokens)">{{ formatExactInteger(row.input_tokens) }}</span>
           </template>
           <template #cell-output_tokens="{ row }">
-            <span :title="fmtInt(row.output_tokens)">{{ fmtInt(row.output_tokens) }}</span>
+            <span :title="formatExactInteger(row.output_tokens)">{{ formatExactInteger(row.output_tokens) }}</span>
           </template>
           <template #cell-cached_tokens="{ row }">
-            <span :title="fmtInt(row.cached_tokens)">{{ fmtInt(row.cached_tokens) }}</span>
+            <span :title="formatExactInteger(row.cached_tokens)">{{ formatExactInteger(row.cached_tokens) }}</span>
           </template>
           <template #cell-total_tokens="{ row }">
-            <span :title="fmtInt(row.total_tokens)">{{ fmtInt(row.total_tokens) }}</span>
+            <span :title="formatExactInteger(row.total_tokens)">{{ formatExactInteger(row.total_tokens) }}</span>
           </template>
           <template #cell-duration_ms="{ row }">
-            <span :title="row.duration_ms === null || row.duration_ms === undefined ? '—' : `${fmtInt(row.duration_ms)} ms`">
-              {{ row.duration_ms === null || row.duration_ms === undefined ? '—' : `${fmtNum1(row.duration_ms / 1000)} s` }}
+            <span :title="row.duration_ms === null || row.duration_ms === undefined ? '—' : `${formatExactInteger(row.duration_ms)} ms`">
+              {{ formatDuration(row.duration_ms) }}
             </span>
           </template>
           <template #cell-ttft_ms="{ row }">
             <span
               class="ttft-cell"
-              :title="row.ttft_ms === null || row.ttft_ms === undefined ? '首 Token 时间不可得' : `首 Token 时间:${fmtInt(row.ttft_ms)} ms`"
+              :title="row.ttft_ms === null || row.ttft_ms === undefined ? '首 Token 时间不可得' : `首 Token 时间:${formatExactInteger(row.ttft_ms)} ms`"
             >
               {{ fmtMsHuman(row.ttft_ms) }}
             </span>
           </template>
           <template #cell-decode_tok_s="{ row }">
-            {{ row.decode_tok_s === null || row.decode_tok_s === undefined ? '—' : fmtNum1(row.decode_tok_s) }}
+            {{ formatThroughput(row.decode_tok_s) }}
           </template>
         </DataTable>
       </template>
@@ -270,27 +286,27 @@ void load()
               <span class="model-name" :title="r.model">{{ r.model }}</span>
             </div>
             <div class="row">
-              <span class="kv"><i>输入</i><b :title="fmtInt(r.input_tokens)">{{ fmtInt(r.input_tokens) }}</b></span>
-              <span class="kv"><i>输出</i><b :title="fmtInt(r.output_tokens)">{{ fmtInt(r.output_tokens) }}</b></span>
-              <span class="kv"><i>缓存</i><b :title="fmtInt(r.cached_tokens)">{{ fmtInt(r.cached_tokens) }}</b></span>
-              <span class="kv"><i>总计</i><b :title="fmtInt(r.total_tokens)">{{ fmtInt(r.total_tokens) }}</b></span>
+              <span class="kv"><i>输入</i><b :title="formatExactInteger(r.input_tokens)">{{ formatExactInteger(r.input_tokens) }}</b></span>
+              <span class="kv"><i>输出</i><b :title="formatExactInteger(r.output_tokens)">{{ formatExactInteger(r.output_tokens) }}</b></span>
+              <span class="kv"><i>缓存</i><b :title="formatExactInteger(r.cached_tokens)">{{ formatExactInteger(r.cached_tokens) }}</b></span>
+              <span class="kv"><i>总计</i><b :title="formatExactInteger(r.total_tokens)">{{ formatExactInteger(r.total_tokens) }}</b></span>
             </div>
             <div class="row">
               <span class="kv">
                 <i>速度</i>
-                <b :title="r.decode_tok_s === null || r.decode_tok_s === undefined ? '—' : `${fmtNum1(r.decode_tok_s)} tok/s`">
-                  {{ r.decode_tok_s === null || r.decode_tok_s === undefined ? '—' : `${fmtNum1(r.decode_tok_s)} tok/s` }}
+                <b :title="r.decode_tok_s === null || r.decode_tok_s === undefined ? '—' : formatThroughput(r.decode_tok_s)">
+                  {{ formatThroughput(r.decode_tok_s) }}
                 </b>
               </span>
               <span class="kv">
                 <i>耗时</i>
-                <b :title="r.duration_ms === null || r.duration_ms === undefined ? '—' : `${fmtInt(r.duration_ms)} ms`">
-                  {{ r.duration_ms === null || r.duration_ms === undefined ? '—' : `${fmtNum1(r.duration_ms / 1000)} s` }}
+                <b :title="r.duration_ms === null || r.duration_ms === undefined ? '—' : `${formatExactInteger(r.duration_ms)} ms`">
+                  {{ formatDuration(r.duration_ms) }}
                 </b>
               </span>
               <span class="kv">
                 <i>TTFT</i>
-                <b :title="r.ttft_ms === null || r.ttft_ms === undefined ? '首 Token 时间不可得' : `首 Token 时间:${fmtInt(r.ttft_ms)} ms`">
+                <b :title="r.ttft_ms === null || r.ttft_ms === undefined ? '首 Token 时间不可得' : `首 Token 时间:${formatExactInteger(r.ttft_ms)} ms`">
                   {{ fmtMsHuman(r.ttft_ms) }}
                 </b>
               </span>

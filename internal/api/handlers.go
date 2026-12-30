@@ -38,6 +38,10 @@ type Deps struct {
 	Hub    *collector.CollectorHub
 	// SSE may be nil in unit tests.
 	SSE SettingsNotifier
+	// UsageNotifier 发布 usage_updated（契约 §2）：清理事务提交成功后调用。
+	// 由 internal/usageevent.Notifier 实现，app 启动时接线；
+	// nil = 不发布（单元测试）。
+	UsageNotifier UsageNotifier
 	// ReloadCollector rebuilds the active collector after a data-source or
 	// engine-connection change (demo_mode / engine.base_url / engine.api_key
 	// in PUT /settings). May be nil in unit tests.
@@ -132,6 +136,10 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/usage/requests", h.usageRequests)
 	mux.HandleFunc("GET /api/v1/usage/status", h.usageStatus)
 	mux.HandleFunc("GET /api/v1/usage/hourly", h.usageHourly)
+	// 数据清理（仅 loopback 可执行，后端强制；局域网客户端只读）：
+	// 预览 + 执行。type=requests|history|all，scope=7d|30d|90d|all。
+	mux.HandleFunc("GET /api/v1/usage/cleanup/preview", h.usageCleanupPreview)
+	mux.HandleFunc("POST /api/v1/usage/cleanup", h.usageCleanup)
 	mux.HandleFunc("GET /api/v1/system", h.system)
 	mux.HandleFunc("GET /api/v1/system/history", h.systemHistory)
 	mux.HandleFunc("POST /api/v1/system/reinit", h.systemReinit)

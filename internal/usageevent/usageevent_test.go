@@ -1,0 +1,202 @@
+package usageevent
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"tokenmonitor/internal/api"
+	"tokenmonitor/internal/collector"
+	"tokenmonitor/internal/model"
+)
+
+// recordingListener 捕获发布的 usage_updated 事件。
+type recordingListener struct {
+	events []model.UsageUpdatedEvent
+	types  []string
+}
+
+func (l *recordingListener) OnCollectorEvent(ev collector.Event) {
+	l.types = append(l.types, ev.Type)
+	if data, ok := ev.Data.(model.UsageUpdatedEvent); ok {
+		l.events = append(l.events, data)
+	}
+}
+
+// TestRevisionMonotonicFromOne：revision 从 1 起单调递增，
+// CurrentRevision 与已发布事件的最大 revision 一致。
+func TestRevisionMonotonicFromOne(t *testing.T) {
+	n := NewNotifier()
+	if got := n.CurrentRevision(); got != 0 {
+		t.Fatalf("发布前 CurrentRevision = %d，want 0", got)
+	}
+	l := &recordingListener{}
+	n.SetListener(l)
+	for want := int64(1); want <= 3; want++ {
+		n.Emit(UsageUpdatedFields{})
+		if got := n.CurrentRevision(); got != want {
+			t.Fatalf("第 %d 次发布后 CurrentRevision = %d，want %d", want, got, want)
+		}
+	}
+	if len(l.events) != 3 {
+		t.Fatalf("事件数 = %d，want 3", len(l.events))
+	}
+	for i, ev := range l.events {
+		if l.types[i] != EventType {
+			t.Errorf("事件 %d 类型 = %q，want %q", i, l.types[i], EventType)
+		}
+		if ev.Revision != int64(i+1) {
+			t.Errorf("事件 %d revision = %d，want %d", i, ev.Revision, i+1)
+		}
+	}
+}
+
+// TestEmitWithoutListenerKeepsRevision：未接监听器时发布为空操作，
+// 不消耗 revision（hello 基线与事件序列保持一致）。
+func TestEmitWithoutListenerKeepsRevision(t *testing.T) {
+	n := NewNotifier()
+	n.Emit(UsageUpdatedFields{})
+	n.Emit(UsageUpdatedFields{})
+	if got := n.CurrentRevision(); got != 0 {
+		t.Errorf("未接线时 CurrentRevision = %d，want 0", got)
+	}
+	l := &recordingListener{}
+	n.SetListener(l)
+	n.Emit(UsageUpdatedFields{})
+	if got := n.CurrentRevision(); got != 1 {
+		t.Errorf("接线后发布 CurrentRevision = %d，want 1", got)
+	}
+	// 解除接线后恢复空操作语义。
+	n.SetListener(nil)
+	n.Emit(UsageUpdatedFields{})
+	if got := n.CurrentRevision(); got != 1 {
+		t.Errorf("解除接线后 CurrentRevision = %d，want 1", got)
+	}
+	if len(l.events) != 1 {
+		t.Errorf("事件数 = %d，want 1", len(l.events))
+	}
+}
+
+// TestEmitFillsFields：Emit 自动填 revision/updated_at（提交完成时刻），
+// 其余字段原样透传；nil 切片规范化为空数组（JSON 侧不出现 null）。
+func TestEmitFillsFields(t *testing.T) {
+	n := NewNotifier()
+	l := &recordingListener{}
+	n.SetListener(l)
+
+	today := model.TodayStats{TotalTokens: 42, RequestCount: 1}
+	before := time.Now().UnixMilli()
+	n.Emit(UsageUpdatedFields{
+		AffectedDates:         []string{"2026-12-30"},
+		Today:                 &today,
+		ChangedBuckets:        []model.UsageBucketKey{{Day: "2026-12-30", Hour: 14}},
+		RequestHistoryChanged: true,
+		Completeness:          "complete",
+	})
+	after := time.Now().UnixMilli()
+
+	if len(l.events) != 1 {
+		t.Fatalf("事件数 = %d，want 1", len(l.events))
+	}
+	ev := l.events[0]
+	if ev.Revision != 1 {
+		t.Errorf("revision = %d，want 1", ev.Revision)
+	}
+	if ev.UpdatedAt < before || ev.UpdatedAt > after {
+		t.Errorf("updated_at = %d，不在 [%d, %d] 内", ev.UpdatedAt, before, after)
+	}
+	if len(ev.AffectedDates) != 1 || ev.AffectedDates[0] != "2026-12-30" {
+		t.Errorf("affected_dates = %v", ev.AffectedDates)
+	}
+	if ev.Today == nil || ev.Today.TotalTokens != 42 {
+		t.Errorf("today = %+v", ev.Today)
+	}
+	if len(ev.ChangedBuckets) != 1 || ev.ChangedBuckets[0].Hour != 14 {
+		t.Errorf("changed_buckets = %v", ev.ChangedBuckets)
+	}
+	if !ev.RequestHistoryChanged {
+		t.Error("request_history_changed = false，want true")
+	}
+	if ev.Completeness != "complete" {
+		t.Errorf("completeness = %q，want complete", ev.Completeness)
+	}
+}
+
+// TestNotifyUsageUpdatedAdaptsAPIFields：清理发布点走 api.UsageNotifier
+// 适配入口——字段转换（含小时桶键）与 revision 返回。
+func TestNotifyUsageUpdatedAdaptsAPIFields(t *testing.T) {
+	n := NewNotifier()
+	l := &recordingListener{}
+	n.SetListener(l)
+	rev := n.NotifyUsageUpdated(api.UsageUpdateFields{
+		AffectedDates:         []string{"2026-12-30"},
+		ChangedBuckets:        []api.UsageBucketKey{{Day: "2026-12-30", Hour: 9}},
+		RequestHistoryChanged: true,
+		Completeness:          "partial",
+	})
+	if rev != 1 {
+		t.Fatalf("NotifyUsageUpdated 返回 revision = %d，want 1", rev)
+	}
+	if len(l.events) != 1 {
+		t.Fatalf("事件数 = %d，want 1", len(l.events))
+	}
+	ev := l.events[0]
+	if ev.Revision != 1 || ev.Revision != rev {
+		t.Errorf("事件 revision = %d，want %d", ev.Revision, rev)
+	}
+	if len(ev.AffectedDates) != 1 || ev.AffectedDates[0] != "2026-12-30" {
+		t.Errorf("affected_dates = %v", ev.AffectedDates)
+	}
+	if len(ev.ChangedBuckets) != 1 || ev.ChangedBuckets[0] != (model.UsageBucketKey{Day: "2026-12-30", Hour: 9}) {
+		t.Errorf("changed_buckets = %v（桶键转换失败）", ev.ChangedBuckets)
+	}
+	if !ev.RequestHistoryChanged || ev.Completeness != "partial" {
+		t.Errorf("request_history_changed/completeness = %v/%q", ev.RequestHistoryChanged, ev.Completeness)
+	}
+
+	// 未接线 → 返回 0 且不消耗 revision。
+	offline := NewNotifier()
+	if got := offline.NotifyUsageUpdated(api.UsageUpdateFields{}); got != 0 {
+		t.Errorf("未接线时返回 = %d，want 0", got)
+	}
+	if got := offline.CurrentRevision(); got != 0 {
+		t.Errorf("未接线时 CurrentRevision = %d，want 0", got)
+	}
+}
+
+// TestJSONShape：事件 JSON 与契约 §2 完全一致——snake_case 字段、
+// 数组永不为 null、completeness 为空时省略、today 不可得时为 null。
+func TestJSONShape(t *testing.T) {
+	n := NewNotifier()
+	l := &recordingListener{}
+	n.SetListener(l)
+	n.Emit(UsageUpdatedFields{})
+
+	raw, err := json.Marshal(l.events[0])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	for _, key := range []string{
+		"revision", "updated_at", "affected_dates", "today",
+		"changed_buckets", "request_history_changed",
+	} {
+		if _, ok := doc[key]; !ok {
+			t.Errorf("JSON 缺少字段 %q: %s", key, raw)
+		}
+	}
+	if _, ok := doc["completeness"]; ok {
+		t.Errorf("completeness 为空时应省略: %s", raw)
+	}
+	for _, key := range []string{"affected_dates", "changed_buckets"} {
+		if string(doc[key]) != "[]" {
+			t.Errorf("%s = %s，want []（数组不得为 null）", key, doc[key])
+		}
+	}
+	if string(doc["today"]) != "null" {
+		t.Errorf("today = %s，want null（不可得）", doc["today"])
+	}
+}

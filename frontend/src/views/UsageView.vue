@@ -1,18 +1,15 @@
 <script setup lang="ts">
-// 用量页(Phase 1.5 spec §6 + Phase 3 冻结文档):日期范围筛选 → 汇总卡(含完整性/统计开始时间)
-// → 今日小时趋势 → Token 趋势(堆叠柱)→ 明细(每日统计[含 gap 展开]/请求记录[含筛选])
-// → 引擎累计 vs 监控记录口径面板。
-// 数据全部来自契约 usage 端点;范围切换后摘要/图表/明细同步;一致性由后端保证,前端只渲染不重算(契约 §3)。
-// 单日时摘要「日均」替换为「平均每次请求 Token」(总/请求数)。
-// Phase 2(契约 §5):演示徽章仅 demo_mode=true 显示;真实模式无历史时各组件按既有
-// 「暂无数据」空态渲染(数据全部来自 DB 端点,前端不伪造)。
-// Phase 3 容错(任务验收):usage/hourly 与 usage/status 为新端点,后端可能尚未上线——
-// 404/失败 → 占位文案(不白屏不报错);5s 轮询汇总/趋势/小时/口径(SSE 无 usage 事件→纯轮询)。
+// 用量页:日期范围筛选 → 汇总卡 → 今日小时趋势 → Token 趋势 → 明细(每日统计/请求记录)
+// → 引擎累计 vs 监控记录口径面板。数据全部来自契约 usage 端点,前端只渲染不重算。
+// 实时刷新(契约 v1.0.1 §4):SSE usage_updated 事件驱动——affected_dates 与当前查询
+// 范围有交集时合并重取摘要/趋势/小时图/口径;无交集(看历史日期)不重取。
+// 60s 低频校准仅兜底(页面可见时);回前台立即校准一次。明细表按「第一页最新排序」
+// 条件自动刷新,翻页/筛选/阅读旧记录时视口稳定。
+// usage/hourly 与 usage/status 端点未上线(404)→ 占位文案,不白屏不报错。
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import Panel from '@/components/ui/Panel.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
-import Badge from '@/components/Badge.vue'
 import { useMobile } from '@/composables/useMobile'
 import {
   ApiError,
@@ -23,7 +20,14 @@ import {
   normalizeHourly,
 } from '@/api/client'
 import { useEngineStore } from '@/stores/engine'
-import type { HourlyBucket, TrendPoint, UsageQuery, UsageStatusResponse, UsageSummary } from '@/api/types'
+import type {
+  HourlyBucket,
+  TrendPoint,
+  UsageQuery,
+  UsageStatusResponse,
+  UsageSummary,
+  UsageUpdatedEvent,
+} from '@/api/types'
 import UsageRangeControl from './usage/UsageRangeControl.vue'
 import UsageSummaryBar from './usage/UsageSummaryBar.vue'
 import UsageTrendChart from './usage/UsageTrendChart.vue'
@@ -35,9 +39,7 @@ import { presetRangeDates, todayStr, type PresetRange, type RangeKey } from './u
 
 const isMobile = useMobile()
 
-/** 演示徽章开关:engine store 的 demoMode(settings.demo_mode 权威,hello 兜底)。 */
 const engineStore = useEngineStore()
-const demoMode = computed(() => engineStore.demoMode)
 
 const rangeKey = ref<RangeKey>('today')
 const query = ref<UsageQuery>({ range: 'today' })
@@ -124,11 +126,11 @@ async function loadHourly(): Promise<void> {
     if (my !== hourlySeq) return
     hourlyBuckets.value = []
     hourlyUnavailable.value = true
-    // 404=端点未上线(用组件默认占位文案);其他错误→带信息的占位(下一轮轮询自动恢复)。
+    // 404=端点未上线(用组件默认占位文案);其他错误→带信息的占位(事件/校准刷新自动恢复)。
     hourlyUnavailableText.value =
       e instanceof ApiError && e.status === 404
         ? undefined
-        : `小时趋势加载失败:${e instanceof ApiError ? e.message : '网络请求失败'},将自动重试`
+        : `小时趋势加载失败:${e instanceof ApiError ? e.message : '网络请求失败'}`
   } finally {
     if (my === hourlySeq) hourlyLoading.value = false
   }
@@ -159,41 +161,106 @@ async function loadStatus(): Promise<void> {
     statusUnavailableText.value =
       e instanceof ApiError && e.status === 404
         ? undefined
-        : `口径面板加载失败:${e instanceof ApiError ? e.message : '网络请求失败'},将自动重试`
+        : `口径面板加载失败:${e instanceof ApiError ? e.message : '网络请求失败'}`
   } finally {
     if (my === statusSeq) statusLoading.value = false
   }
 }
 
 // ---------------------------------------------------------------------------
-// 轮询(任务项 10):汇总/趋势/小时/口径每 5s;SSE client 无 usage 事件→纯轮询,
-// 不新增 SSE 事件依赖。页面隐藏时跳过本轮(回前台后下一 tick 自动恢复)。
-// 明细表不轮询(范围/筛选变化与手动重试时刷新,避免打断翻页阅读)。
+// 事件驱动增量刷新(契约 v1.0.1 §4):usage_revision 变化 → 合并窗口内的事件
+// 一次性应用(affected_dates 取并集、request_history_changed 取或);
+// 与查询范围有交集才重取,避免看历史日期时被无关事件打断。
+// 明细表通过 refreshToken 通知:组件内仅「第一页 + 最新排序」时自动刷新,
+// 翻页/筛选/阅读旧记录时保持视口(不跳页、不清筛选、不滚顶、不重置分页)。
 // ---------------------------------------------------------------------------
-const POLL_MS = 5000
-let pollTimer: number | undefined
+/** 合并窗口:同轮多事件(如通道A+B 同轮)合并为一次刷新。 */
+const MERGE_WINDOW_MS = 250
+/** 低频校准间隔:仅兜底,不是主刷新手段;页面可见时才执行。 */
+const CALIBRATION_MS = 60_000
 
-function pollTick(): void {
+const dailyRefreshToken = ref(0)
+const requestsRefreshToken = ref(0)
+
+/** 待合并事件状态:同窗口内 affected_dates 取并集、request_history_changed 取或。 */
+let pendingAffectedDates: Set<string> | null = null
+let pendingHistoryChanged = false
+let refreshTimer: number | undefined
+let calibrationTimer: number | undefined
+
+function scheduleIncrementalRefresh(event: UsageUpdatedEvent): void {
+  if (document.hidden) return // 隐藏时跳过;回前台立即校准兜底
+  pendingAffectedDates = pendingAffectedDates
+    ? new Set([...pendingAffectedDates, ...event.affected_dates])
+    : new Set(event.affected_dates)
+  pendingHistoryChanged = pendingHistoryChanged || event.request_history_changed
+  if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
+  refreshTimer = window.setTimeout(flushIncrementalRefresh, MERGE_WINDOW_MS)
+}
+
+function flushIncrementalRefresh(): void {
+  refreshTimer = undefined
+  const affected = pendingAffectedDates ?? new Set<string>()
+  const historyChanged = pendingHistoryChanged
+  pendingAffectedDates = null
+  pendingHistoryChanged = false
   if (document.hidden) return
+  const { from, to } = effectiveDates.value
+  // 日期字符串为 YYYY-MM-DD,字典序即时间序,可直接比较交集;
+  // affected_dates 为空 = 全部日期受影响(清理 type=all 的契约语义,契约 v1.0.1 §3)。
+  const intersects =
+    affected.size === 0 || [...affected].some((day) => day >= from && day <= to)
+  if (intersects) {
+    void loadSummary()
+    void loadTrend()
+    void loadHourly()
+    void loadStatus()
+    dailyRefreshToken.value += 1
+  }
+  if (historyChanged && detailTab.value === 'requests') {
+    requestsRefreshToken.value += 1
+  }
+}
+
+function fullRefresh(): void {
   void loadSummary()
   void loadTrend()
   void loadHourly()
   void loadStatus()
 }
 
-// 恢复可见时立即刷新(不等下一个 5s tick),与 SSE 回前台重连语义一致
+// revision 变化(含 hello 基线重置:服务重启/断线重连)→ 增量刷新;
+// 基线重置时无事件可依据(lastUsageEvent=null),直接全量校准。
+// 隐藏时跳过(回前台的 visibilitychange 校准兜底)。
+watch(
+  () => engineStore.usageRevision,
+  () => {
+    if (document.hidden) return
+    const event = engineStore.lastUsageEvent
+    if (event) scheduleIncrementalRefresh(event)
+    else fullRefresh()
+  },
+)
+
+// 回前台立即校准一次(不等 60s 兜底),与 SSE 回前台重连语义一致。
 function onVisibilityChange(): void {
-  if (!document.hidden) pollTick()
+  if (!document.hidden) fullRefresh()
 }
 
 onMounted(() => {
-  pollTimer = window.setInterval(pollTick, POLL_MS)
+  calibrationTimer = window.setInterval(() => {
+    if (!document.hidden) fullRefresh()
+  }, CALIBRATION_MS)
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onUnmounted(() => {
-  if (pollTimer !== undefined) window.clearInterval(pollTimer)
-  pollTimer = undefined
+  if (calibrationTimer !== undefined) window.clearInterval(calibrationTimer)
+  calibrationTimer = undefined
+  if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
+  refreshTimer = undefined
+  pendingAffectedDates = null
+  pendingHistoryChanged = false
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 
@@ -243,9 +310,7 @@ void loadStatus()
 
 <template>
   <div class="usage-view">
-    <PageHeader title="用量">
-      <Badge v-if="demoMode" tone="demo" text="演示数据" />
-    </PageHeader>
+    <PageHeader title="用量" />
 
     <div class="range-row">
       <UsageRangeControl v-model="rangeKey" @apply="onRangeApply" />
@@ -261,7 +326,7 @@ void loadStatus()
 
     <Panel title="今日小时趋势" class="block-panel">
       <template #actions>
-        <span class="head-hint">输入/输出堆叠 · 缓存含于输入</span>
+        <span class="head-hint" title="输入/输出堆叠柱;缓存为输入的子集,不重复计数">缓存含于输入</span>
       </template>
       <UsageHourlyChart
         :buckets="hourlyBuckets"
@@ -303,11 +368,13 @@ void loadStatus()
         :to="effectiveDates.to"
         :gaps="usageStatus?.recent_gaps ?? []"
         :gaps-available="!statusUnavailable"
+        :refresh-token="dailyRefreshToken"
       />
       <UsageRequestsTable
         v-else
         :from="effectiveDates.from"
         :to="effectiveDates.to"
+        :refresh-token="requestsRefreshToken"
       />
     </Panel>
 

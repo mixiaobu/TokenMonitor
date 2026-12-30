@@ -8,10 +8,17 @@ import type {
   TodayStats,
   LiveState,
   ThroughputPoint,
+  UsageUpdatedEvent,
 } from './types'
 
 export interface StreamHandlers {
-  onHello?: (d: { demo_mode: boolean; engine_interval_ms: number; hardware_interval_ms: number }) => void
+  /** usage_revision:服务端当前 revision 基线(契约 v1.0.1 §2);旧后端缺省 → 0。 */
+  onHello?: (d: {
+    demo_mode: boolean
+    engine_interval_ms: number
+    hardware_interval_ms: number
+    usage_revision?: number
+  }) => void
   onSnapshot?: (d: {
     engine: EngineStatus
     requests: RequestInfo[]
@@ -25,6 +32,8 @@ export interface StreamHandlers {
   onThroughput?: (d: ThroughputPoint) => void
   onSystem?: (d: SystemStatus) => void
   onSettingsChanged?: (d: { settings: Settings }) => void
+  /** 统计事务提交后的用量更新事件(契约 v1.0.1 §2);驱动用量页增量刷新。 */
+  onUsageUpdated?: (d: UsageUpdatedEvent) => void
   /** 扩展(可选):服务热切换监听地址(relisten)时回调。sse.ts 内部已据此更新
    *  __TM_BASE_URL__ 并重连,处理器仅供 store 做附加响应(如重置探测状态)。 */
   onRelisten?: (d: { addr?: string; base_url?: string }) => void
@@ -192,6 +201,7 @@ export function connectStream(h: StreamHandlers): StreamConnection {
     bind<ThroughputPoint>('throughput', h.onThroughput)
     bind<SystemStatus>('system', h.onSystem)
     bind<{ settings: Settings }>('settings_changed', h.onSettingsChanged)
+    bind<UsageUpdatedEvent>('usage_updated', h.onUsageUpdated)
     // relisten: the built-in service is moving to a new origin (port/bind
     // change). This stream is on the address being drained — handled here
     // (not via bind()) because it must mutate connection state

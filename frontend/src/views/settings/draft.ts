@@ -1,5 +1,5 @@
-// 设置页统一草稿状态 — Phase 1.5 §8:全页一致的单入口保存(底部 sticky 操作条)。
-// 引擎/采集/网络三组控件都绑定到这里的草稿;主题走 store.setTheme 即时生效,不入草稿。
+// 设置页统一草稿状态:引擎/采集/网络三组控件绑定到这里的草稿,底部操作条单入口保存;
+// 主题走 store.setTheme 即时生效,不入草稿。
 // 规则:未修改 → 保存禁用;修改后 → 「存在未保存内容」;校验失败 → 保存禁用并内联报错。
 // 远程受限(remoteLimited)时除外观外全部禁用,保存条同样禁用。
 import { computed, ref } from 'vue'
@@ -12,15 +12,13 @@ export interface EngineDraft {
   baseUrl: string
   /** "" = 保持不变(契约缺省语义);非空才下发 api_key */
   apiKey: string
-  /** 数据源:false=Basalt 真实(默认)/true=Basalt 演示(契约 §1/§5;PUT settings demo_mode) */
-  demoMode: boolean
 }
 
 export interface CollectionDraft {
   /** 后端仍存毫秒(250–60000);UI 以秒为主显示 */
   engineIntervalMs: number
   hardwareIntervalMs: number
-  /** 槽位采集间隔(ms,250–60000;契约 §1/§5) */
+  /** 槽位采集间隔(ms,250–60000) */
   slotsIntervalMs: number
   requestRetentionDays: number
   historyRetentionDays: number
@@ -37,7 +35,7 @@ export interface NetworkDraft {
   bindAddress: string
 }
 
-export const engineDraft = ref<EngineDraft>({ baseUrl: '', apiKey: '', demoMode: false })
+export const engineDraft = ref<EngineDraft>({ baseUrl: '', apiKey: '' })
 export const collectionDraft = ref<CollectionDraft>({
   engineIntervalMs: 1000,
   hardwareIntervalMs: 2000,
@@ -63,7 +61,7 @@ export const errors = ref<Record<string, string>>({})
 // ---------------------------------------------------------------------------
 
 export function syncDraftFromSettings(s: Settings): void {
-  engineDraft.value = { baseUrl: s.engine.base_url, apiKey: '', demoMode: s.demo_mode }
+  engineDraft.value = { baseUrl: s.engine.base_url, apiKey: '' }
   collectionDraft.value = {
     engineIntervalMs: s.collection.engine_interval_ms,
     hardwareIntervalMs: s.collection.hardware_interval_ms,
@@ -98,7 +96,6 @@ export const isDirty = computed((): boolean => {
   if (!s || !draftInited.value) return false
   if (engineDraft.value.baseUrl !== s.engine.base_url) return true
   if (engineDraft.value.apiKey !== '') return true
-  if (engineDraft.value.demoMode !== s.demo_mode) return true
   const c = collectionDraft.value
   if (c.engineIntervalMs !== s.collection.engine_interval_ms) return true
   if (c.hardwareIntervalMs !== s.collection.hardware_interval_ms) return true
@@ -180,8 +177,6 @@ export async function saveAll(): Promise<void> {
     base_url: engineDraft.value.baseUrl.trim(),
   }
   if (engineDraft.value.apiKey !== '') enginePatch.api_key = engineDraft.value.apiKey
-  // demo_mode 仅在实际变化时下发:handlers.go putSettings 以 patch.DemoMode != nil
-  // 判定采集器重建,无条件下发会让每次保存都触发重建(契约 §1 可选字段语义)。
   const patch: SettingsPatch = {
     collection: {
       engine_interval_ms: collectionDraft.value.engineIntervalMs,
@@ -196,24 +191,20 @@ export async function saveAll(): Promise<void> {
       bind_address: networkDraft.value.bindAddress,
     },
   }
-  const curDemo = store.settings?.demo_mode
-  if (curDemo !== undefined && engineDraft.value.demoMode !== curDemo) {
-    patch.demo_mode = engineDraft.value.demoMode
-  }
   patch.engine = enginePatch
   const res = await store.patch(patch)
   saving.value = false
   if (res.ok) {
     useToast().success('设置已保存')
     engineDraft.value.apiKey = '' // 已持久化,清空输入
-    if (res.restart_required) restartNote.value = res.note || '端口/监听地址修改需重启应用生效'
+    if (res.restart_required) restartNote.value = res.note || '部分设置将在下次启动时生效'
     else if (res.note) restartNote.value = res.note // 如「采集器已按新设置重建」
     // 用服务端回写值重置草稿(消除舍入/规范化差异)
     if (store.settings) syncDraftFromSettings(store.settings)
   } else {
     markRemoteLimited(res.code)
     saveError.value = res.message
-    // 失败恢复(任务书 §8):内联 saveError(SaveBar)+ toast 双通道;
+    // 失败恢复:内联 saveError(SaveBar)+ toast 双通道;
     // 403 forbidden_remote 已由 store.patch toast,不重复弹。
     if (res.code !== 'forbidden_remote') useToast().error(res.message)
   }

@@ -1,8 +1,7 @@
 <script setup lang="ts">
-// 内存 Section — Phase 6 精修(design-system §5.4):
-// 总量/已用/可用/使用率四磁贴,一律 GiB(MB→GiB 经 fmtGiB,256GB 机 → 256.0 GiB
-// 正确显示)+ 使用率 ProgressBar + 180px 趋势图(直折线,窗口分段 5m/15m/1h,
-// 缺口断线不补 0,§D9)。null → 「—」(§D6);契约 MemStatus 无 swap 字段 → 不渲染 swap。
+// 内存 Section — design-system §5.4:总量/已用/可用/使用率四磁贴(*_mb 按 MiB 处理,
+// 1024 进位)+ 使用率 ProgressBar + 180px 趋势图(缺口断线不补 0)。null → 「—」;
+// 契约 MemStatus 无 swap 字段 → 不渲染 swap。字段由父级 store.system 响应式驱动。
 import { computed, ref } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
@@ -10,7 +9,7 @@ import MetricGrid from '@/components/ui/MetricGrid.vue'
 import MetricTile from '@/components/ui/MetricTile.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import MiniTrend from './MiniTrend.vue'
-import { fmtGiB, fmtPct } from './na-format'
+import { formatMemFromMB, formatPercent } from './na-format'
 import { WINDOW_OPTIONS, type TrendWindow } from './trend-utils'
 import type { SystemStatus } from '@/api/types'
 
@@ -18,17 +17,17 @@ const props = defineProps<{ system: SystemStatus }>()
 
 const mem = computed(() => props.system.mem)
 
-// ---- 窗口分段(任务书 §7)----
+// ---- 窗口分段 ----
 const win = ref<TrendWindow>('15m')
 function onWin(v: string | number): void {
   if (v === '5m' || v === '15m' || v === '1h') win.value = v
 }
 
 const tiles = computed(() => [
-  { label: '总量', value: fmtGiB(mem.value.total_mb) },
-  { label: '已用', value: fmtGiB(mem.value.used_mb) },
-  { label: '可用', value: fmtGiB(mem.value.available_mb) },
-  { label: '使用率', value: fmtPct(mem.value.percent) },
+  { label: '总量', value: formatMemFromMB(mem.value.total_mb) },
+  { label: '已用', value: formatMemFromMB(mem.value.used_mb) },
+  { label: '可用', value: formatMemFromMB(mem.value.available_mb) },
+  { label: '使用率', value: formatPercent(mem.value.percent) },
 ])
 </script>
 
@@ -39,7 +38,7 @@ const tiles = computed(() => [
         <MetricTile v-for="t in tiles" :key="t.label" :label="t.label" :value="t.value" />
       </MetricGrid>
 
-      <ProgressBar label="使用率" :value-text="fmtPct(mem.percent)" :percent="mem.percent" />
+      <ProgressBar label="使用率" :value-text="formatPercent(mem.percent)" :percent="mem.percent" />
 
       <!-- 趋势图:180px 直折线(缺口断线不补 0);窗口分段 5m/15m/1h -->
       <div class="charts">

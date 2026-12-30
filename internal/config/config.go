@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/url"
 	"os"
@@ -24,10 +25,10 @@ import (
 const AppName = "TokenMonitor"
 
 // Version is the application version reported by /api/v1/health and Settings.about.
-// 统一版本来源:1.0.0 正式版。构建资源(build/windows/info.json / wails.json info)
-// 与前端 package.json 的版本值与此保持一致;applyDefaults 每次加载都会用本常量
-// 覆盖 About.Version,确保旧配置文件不会把旧版本号带进「关于」页。
-const Version = "1.0.0"
+// 统一版本来源:构建资源(build/windows/info.json / wails.json info)与前端
+// package.json 的版本值与此保持一致;applyDefaults 每次加载都会用本常量覆盖
+// About.Version,确保旧配置文件不会把旧版本号带进「关于」页。
+const Version = "1.0.1"
 
 // Default values (contract §0 Settings).
 const (
@@ -75,9 +76,6 @@ func ConfigPath(dir string) string { return filepath.Join(dir, "config.json") }
 // filled in (local/lan URLs, interfaces).
 func Default() model.Settings {
 	s := model.Settings{
-		// Phase 2: production default is the real Basalt engine. Demo mode
-		// is only active when the user explicitly selects it (settings).
-		DemoMode: false,
 		Engine: model.EngineSettings{
 			Type:    "basalt",
 			BaseURL: DefaultBaseURL,
@@ -147,6 +145,16 @@ func (s *Store) Load() (model.Settings, error) {
 		s.apiKey = p.APIKey
 		s.set.About.DataDir = s.dir
 		s.applyDefaults()
+		// 正式版始终真实采集:demo_mode 字段仅为旧配置与 Settings API 兼容保留。
+		// 旧配置遗留的 demo_mode=true 在加载时归一化为 false 并立即写回,
+		// 保证磁盘与内存一致;归一化幂等(demo_mode 已为 false 时不再写盘)。
+		if s.set.DemoMode {
+			s.set.DemoMode = false
+			log.Printf("config: 旧配置 demo_mode=true 已归一化为真实采集模式(%s)", s.path)
+			if err := s.writeLocked(); err != nil {
+				return model.Settings{}, err
+			}
+		}
 	} else if errors.Is(err, os.ErrNotExist) {
 		s.set = Default()
 		s.set.About.DataDir = s.dir
@@ -298,15 +306,15 @@ func (s *Store) writeLocked() error {
 }
 
 // PatchEffect classifies how a validated settings patch takes effect at
-// runtime (PHASE5 task 1 — settings hot-update). The HTTP layer acts on the
-// effect instead of guessing from patch pointers:
+// runtime (settings hot-update). The HTTP layer acts on the effect instead
+// of guessing from patch pointers:
 //
 //   - RListen: the effective listen address (port/bind) changed → the HTTP
 //     server should re-listen on ListenAddr (hot; no restart needed).
 //   - Rebuild: the active collector's inputs actually changed → rebuild the
-//     collector (any demo↔real switch; in real mode additionally engine base
-//     URL / API key / slots interval, which the basalt collector binds at
-//     build time). Same-value patches never trigger a rebuild.
+//     collector (a data-source switch; engine base URL / API key / slots
+//     interval, which the basalt collector binds at build time). Same-value
+//     patches never trigger a rebuild.
 //   - RestartRequired: a change that cannot take effect at runtime. Currently
 //     none — every setting is hot-updatable; RestartFields names the offenders
 //     should that ever change.
@@ -338,12 +346,12 @@ type PatchEffect struct {
 // network refresh — plus the PatchEffect classification for the hot-reload
 // coordinator (internal/server putSettings → Server.Relisten / reload).
 //
-// PHASE3.5 §八: OS-adapter enumeration (RefreshNetwork, ~700ms cold on
-// Windows) must NEVER run under the store lock — it would stall every
-// Get()/CollectionIntervals/DemoMode reader for its duration. The work is
-// split: (1) locked validate+mutate+persist, (2) unlocked enumeration on a
-// private copy, (3) short locked write-back of the computed fields into the
-// in-memory snapshot (which is never persisted — see writeLocked).
+// OS-adapter enumeration (RefreshNetwork, ~700ms cold on Windows) must NEVER
+// run under the store lock — it would stall every Get()/CollectionIntervals/
+// DemoMode reader for its duration. The work is split: (1) locked
+// validate+mutate+persist, (2) unlocked enumeration on a private copy,
+// (3) short locked write-back of the computed fields into the in-memory
+// snapshot (which is never persisted — see writeLocked).
 func (s *Store) ApplyPatchEx(p model.SettingsPatch) (model.Settings, PatchEffect, error) {
 	_, eff, err := s.applyPatchExLocked(p)
 	if err != nil {
@@ -352,11 +360,10 @@ func (s *Store) ApplyPatchEx(p model.SettingsPatch) (model.Settings, PatchEffect
 	// Re-enumerate OS adapters ONLY when a network input actually changed.
 	// Otherwise the in-memory block (from Load / the last network-affecting
 	// patch) is still valid for the unchanged port/bind/lan, and re-running
-	// ~1.4s of GetAdaptersAddresses syscalls per patch is pure waste — the
-	// PHASE5 hot-reload stress (theme×100 / interval×50 / demo×20) and rapid
-	// production edits both hammer this path. The returned snapshot still
-	// carries the correct URLs because they are derived from the very inputs
-	// that did not change.
+	// ~1.4s of GetAdaptersAddresses syscalls per patch is pure waste — rapid
+	// settings edits hammer this path. The returned snapshot still carries the
+	// correct URLs because they are derived from the very inputs that did not
+	// change.
 	if !eff.NetEnum {
 		s.mu.RLock()
 		out := s.masked()
@@ -393,9 +400,8 @@ func (s *Store) ApplyPatch(p model.SettingsPatch) (model.Settings, bool, error) 
 // applyPatchExLocked is the locked half of ApplyPatchEx: validation,
 // mutation, effect classification, persistence. On any validation or
 // persistence error the store is left untouched — the settings snapshot AND
-// the API key are worked on as copies and committed together (the pre-PHASE5
-// code mutated s.apiKey in place, so a patch carrying a valid key change and
-// an invalid port left the in-memory key diverged from disk).
+// the API key are worked on as copies and committed together, so a patch
+// carrying a valid key change and an invalid field leaves neither applied.
 func (s *Store) applyPatchExLocked(p model.SettingsPatch) (model.Settings, PatchEffect, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -407,7 +413,7 @@ func (s *Store) applyPatchExLocked(p model.SettingsPatch) (model.Settings, Patch
 
 	// Snapshot the previous effective values for STRICT classification:
 	// a patch that re-sends an unchanged value must not trigger RListen or
-	// a collector rebuild (PHASE5 task 2 stress: 50×/20× identical patches).
+	// a collector rebuild.
 	oldDemo := next.DemoMode
 	oldBaseURL := next.Engine.BaseURL
 	oldKey := s.apiKey
@@ -495,7 +501,7 @@ func (s *Store) applyPatchExLocked(p model.SettingsPatch) (model.Settings, Patch
 	}
 	// Network re-enumeration is needed only when an input to the address/URL
 	// computation changed. Strict like RListen/Rebuild: a same-value network
-	// patch must NOT re-enumerate (PHASE5 task 2 stress hammers this path).
+	// patch must NOT re-enumerate.
 	if next.Network.Port != oldPort || next.Network.BindAddress != oldBind || next.Network.LANEnabled != oldLAN {
 		eff.NetEnum = true
 	}
@@ -611,14 +617,13 @@ var virtualKeywords = []string{
 	"loopback", "pseudo", "ppp", "tunnel",
 }
 
-// vpnKeywords mark VPN/tunnel adapters specifically (phase 1.5 settings §8:
-// classified separately from generic virtual adapters). Checked before
-// virtualKeywords.
+// vpnKeywords mark VPN/tunnel adapters specifically: classified separately
+// from generic virtual adapters. Checked before virtualKeywords.
 var vpnKeywords = []string{
 	"wireguard", "tailscale", "zerotier", "hamachi", "ppp", "tunnel", "vpn",
 }
 
-// Address kind constants (phase 1.5 settings §8 network classification).
+// Address kind constants (network address classification).
 const (
 	KindLoopback = "loopback" // 本机(127.x / ::1)
 	KindLANIPv4  = "lan_ipv4" // 局域网 IPv4(物理网卡)
@@ -764,7 +769,8 @@ func EnumNetAddresses(bind string, lanEnabled bool, port int) []model.NetAddress
 			}
 			// Links only for loopback and physical-family addresses; virtual
 			// adapters and VPN must never be marked accessible indiscriminately
-			// (phase 1.5 §8). Family support is checked before any URL.
+			// (settings page network classification). Family support is checked
+			// before any URL.
 			linkable := kind == KindLoopback || ((kind == KindLANIPv4 || kind == KindIPv6) && lanEnabled)
 			if linkable && BindSupportsFamily(bind, ip) {
 				entry.URL = URLForIP(ip, port)
@@ -826,7 +832,7 @@ func RefreshNetwork(s *model.Settings, _ string) {
 		bind = DefaultBindAddress
 	}
 
-	// Structured addresses (phase 1.5 §8) — source of truth for the UI.
+	// Structured addresses — source of truth for the UI.
 	s.Network.Addresses = EnumNetAddresses(bind, s.Network.LANEnabled, port)
 	s.Network.Recommended = nil
 	if s.Network.LANEnabled {

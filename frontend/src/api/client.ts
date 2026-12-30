@@ -175,3 +175,52 @@ export const testEngine = (base_url?: string) =>
     method: 'POST',
     body: JSON.stringify({ base_url }),
   })
+
+// ---------------------------------------------------------------------------
+// 数据清理(契约 §3;设置页「数据管理」入口)
+// ---------------------------------------------------------------------------
+
+/** 清理类型:仅请求明细 / 请求明细+历史统计 / 全部用量数据。 */
+export type CleanupType = 'requests' | 'history' | 'all'
+/** 清理范围:最近 7/30/90 个自然日(含今天)之外,或全部日期。 */
+export type CleanupScope = '7d' | '30d' | '90d' | 'all'
+
+/** 各类记录的删除数量(preview 为预计值,POST 为实际值)。 */
+export interface CleanupCounts {
+  requests: number
+  hourly_buckets: number
+  daily_rows: number
+  gaps: number
+}
+
+/** GET /api/v1/usage/cleanup/preview 响应。 */
+export interface CleanupPreview {
+  type: CleanupType
+  scope: CleanupScope
+  /** 被删日期范围(本地自然日,闭区间);无数据可删 → null */
+  from: string | null
+  to: string | null
+  estimated: CleanupCounts
+  /** 是否保留汇总统计:requests=true;history/all=false */
+  keeps_summary: boolean
+  /** 清空全部且引擎累计可得时,基线重基到当前引擎累计值 */
+  rebases_baseline: boolean
+}
+
+/** POST /api/v1/usage/cleanup 响应。 */
+export interface CleanupResult {
+  ok: boolean
+  deleted: CleanupCounts
+  /** 清理提交后的用量 revision(usage_updated 事件同源) */
+  revision: number
+  rebases_baseline: boolean
+}
+
+export const getCleanupPreview = (type: CleanupType, scope: CleanupScope) =>
+  api<CleanupPreview>('/api/v1/usage/cleanup/preview?' + qs({ type, scope }))
+
+export const runCleanup = (type: CleanupType, scope: CleanupScope) =>
+  api<CleanupResult>('/api/v1/usage/cleanup', {
+    method: 'POST',
+    body: JSON.stringify({ type, scope }),
+  })

@@ -177,6 +177,29 @@ export interface ThroughputPoint {
   prefill_tok_s: number | null
 }
 
+/** 用量变化的最小粒度键:本地自然日 + 小时桶(契约 v1.0.1 §2)。 */
+export interface UsageBucketKey {
+  day: string
+  hour: number
+}
+
+/** SSE usage_updated 事件(契约 v1.0.1 §2):统计事务成功提交后发布;
+ *  revision 进程内单调递增,前端按 revision 守卫丢弃乱序/重复/重启后旧帧。 */
+export interface UsageUpdatedEvent {
+  revision: number
+  updated_at: number
+  /** 受影响的本地自然日 YYYY-MM-DD(清理类事件可为空数组)。 */
+  affected_dates: string[]
+  /** 提交后的今日统计(与 GET /overview 的 today 同构);不可得 → null。 */
+  today: TodayStats | null
+  /** 变化的小时桶(可为空数组)。 */
+  changed_buckets: UsageBucketKey[]
+  /** request_log 是否变化(明细表需要刷新)。 */
+  request_history_changed: boolean
+  /** 今日完整性;不可得 → 缺省。 */
+  completeness?: UsageCompleteness
+}
+
 export interface UsageSummary {
   range: string
   from: string

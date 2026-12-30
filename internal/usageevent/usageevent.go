@@ -1,0 +1,134 @@
+// Package usageevent 是统计提交后 usage_updated 事件的唯一发布路径
+// （v1.0.1 契约 §2）：通道A/通道B 的采集提交、清理提交都经此发布。
+//
+// 设计要点：
+//   - revision 为进程内原子计数器（从 1 起单调递增），前端据此丢弃乱序/
+//     重复/重启后的旧事件；SSE hello 帧携带同一计数器作为重连基线。
+//   - Emit 只在已接监听器时递增 revision：未接线时计数器保持 0，
+//     hello 基线与事件序列始终一致。
+//   - 发布经 collector.Listener（SSEHub）进入既有的 250ms 同类型合并通道，
+//     不另建节流。
+//   - NotifyUsageUpdated 适配 api.UsageNotifier（清理发布点），采集器侧
+//     用 Emit；两条入口共享同一计数器与监听器。
+package usageevent
+
+import (
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"tokenmonitor/internal/api"
+	"tokenmonitor/internal/collector"
+	"tokenmonitor/internal/model"
+)
+
+// EventType 是 SSE 事件名（前端 sse.ts 按此绑定）。
+const EventType = "usage_updated"
+
+// UsageUpdatedFields 携带一次发布的事变内容（提交侧已知的事实）；
+// revision 与 updated_at 由 Notifier.Emit 自动填充。
+type UsageUpdatedFields struct {
+	// AffectedDates 是受影响的本地自然日（YYYY-MM-DD）。
+	AffectedDates []string
+	// Today 是提交后的今日统计；nil → 事件内 today 为 null（不可得）。
+	Today *model.TodayStats
+	// ChangedBuckets 是本次落库的小时桶；空表示无小时级变化。
+	ChangedBuckets []model.UsageBucketKey
+	// RequestHistoryChanged 表示 request_log 变化（明细表需要刷新）。
+	RequestHistoryChanged bool
+	// Completeness 是今日完整性（complete | partial | estimated_time）；
+	// 空串 → 事件省略该字段。
+	Completeness string
+}
+
+// Notifier 持有全局 revision 计数器并向监听器发布事件。
+// 监听器即 collector.Listener（生产环境为 SSEHub）。
+type Notifier struct {
+	revision atomic.Int64
+
+	mu       sync.RWMutex
+	listener collector.Listener
+}
+
+// NewNotifier 创建未接线的发布器（revision 从 0 起）。
+func NewNotifier() *Notifier {
+	return &Notifier{}
+}
+
+// SetListener 接线事件目标（SSEHub）；nil 解除接线。
+// 通常在启动阶段、采集开始前调用一次。
+func (n *Notifier) SetListener(l collector.Listener) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.listener = l
+}
+
+// CurrentRevision 返回已发布的最大 revision（0 = 尚未发布）。
+// SSE hello 帧用它填充 usage_revision。
+func (n *Notifier) CurrentRevision() int64 {
+	return n.revision.Load()
+}
+
+// NotifyUsageUpdated 适配 api.UsageNotifier（清理提交成功后调用，
+// 契约 §2 发布点 3）：把 api 层字段转换为权威 UsageUpdatedFields 并发布，
+// 返回发布的 revision（0 = 未接线，未发布）。
+func (n *Notifier) NotifyUsageUpdated(f api.UsageUpdateFields) int64 {
+	return n.Emit(UsageUpdatedFields{
+		AffectedDates:         f.AffectedDates,
+		Today:                 f.Today,
+		ChangedBuckets:        convertBucketKeys(f.ChangedBuckets),
+		RequestHistoryChanged: f.RequestHistoryChanged,
+		Completeness:          f.Completeness,
+	})
+}
+
+// Emit 组装 model.UsageUpdatedEvent（自动填 revision/updated_at）并发布
+// collector.Event{Type: "usage_updated"}，返回发布的 revision。
+// 未接监听器时为空操作（不消耗 revision，返回 0）。切片字段为 nil 时
+// 规范化为空数组，保证 JSON 侧永远是数组而非 null。
+func (n *Notifier) Emit(f UsageUpdatedFields) int64 {
+	n.mu.RLock()
+	l := n.listener
+	n.mu.RUnlock()
+	if l == nil {
+		return 0
+	}
+	rev := n.revision.Add(1)
+	ev := model.UsageUpdatedEvent{
+		Revision:              rev,
+		UpdatedAt:             time.Now().UnixMilli(),
+		AffectedDates:         emptyIfNilStrings(f.AffectedDates),
+		Today:                 f.Today,
+		ChangedBuckets:        emptyIfNilBuckets(f.ChangedBuckets),
+		RequestHistoryChanged: f.RequestHistoryChanged,
+		Completeness:          f.Completeness,
+	}
+	l.OnCollectorEvent(collector.Event{Type: EventType, Data: ev})
+	return rev
+}
+
+// convertBucketKeys 把 api 层的小时桶键转换为权威 model 类型。
+func convertBucketKeys(keys []api.UsageBucketKey) []model.UsageBucketKey {
+	if keys == nil {
+		return nil
+	}
+	out := make([]model.UsageBucketKey, len(keys))
+	for i, k := range keys {
+		out[i] = model.UsageBucketKey{Day: k.Day, Hour: k.Hour}
+	}
+	return out
+}
+
+func emptyIfNilStrings(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+func emptyIfNilBuckets(b []model.UsageBucketKey) []model.UsageBucketKey {
+	if b == nil {
+		return []model.UsageBucketKey{}
+	}
+	return b
+}

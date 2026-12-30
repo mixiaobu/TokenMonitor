@@ -123,6 +123,19 @@ func migrate(db *sql.DB, dbPath string) error {
 		}
 	}
 
+	// 待确认基线标记（手动清理「全部」且引擎离线时置位；重连后首轮通道A提交
+	// 清零）。幂等加列，不升 schema 版本——v3 库原地兼容，新库经建表+本迁移
+	// 同样获得该列。
+	has, err = columnNames(db, "collector_checkpoints")
+	if err != nil {
+		return err
+	}
+	if !has["baseline_pending_confirm"] {
+		if _, err := db.Exec(`ALTER TABLE collector_checkpoints ADD COLUMN baseline_pending_confirm INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("collector_checkpoints.baseline_pending_confirm 迁移: %w", err)
+		}
+	}
+
 	// ---- v3: daily_usage / usage_hourly prefill_tokens (§2.2/§2.3).
 	// Nullable: NULL = "not tracked before 3.5" — legacy aggregate rows keep
 	// their confirmed values, the new column stays honest.
@@ -529,6 +542,10 @@ type Checkpoint struct {
 	// first generation seen for this instance.
 	Generation int64
 	UpdatedAt  int64 // unix ms
+	// BaselinePendingConfirm 标记「清空数据时的离线重基」：type=all 清理在引擎
+	// 累计不可得时保留既有基线并置位。下一次通道A提交（重连后首轮采集）推进
+	// 检查点时自然清零——重基已用当前引擎总量对账确认。
+	BaselinePendingConfirm bool
 }
 
 // GetCheckpoint returns the checkpoint for one instance; sql.ErrNoRows when
@@ -546,13 +563,14 @@ func getCheckpointOn(q execer, instanceID string) (Checkpoint, error) {
 	err := q.QueryRow(`SELECT instance_id, last_request_id_seq, totals_requests_at_checkpoint,
 		totals_prompt_at_checkpoint, COALESCE(totals_cached_at_checkpoint, 0),
 		COALESCE(totals_written_at_checkpoint, 0), COALESCE(totals_prompt_ms_at_checkpoint, 0),
-		COALESCE(totals_decode_ms_at_checkpoint, 0), COALESCE(generation, 0), updated_at
+		COALESCE(totals_decode_ms_at_checkpoint, 0), COALESCE(generation, 0), updated_at,
+		COALESCE(baseline_pending_confirm, 0)
 		FROM collector_checkpoints
 		WHERE instance_id = ?`, instanceID).
 		Scan(&cp.InstanceID, &cp.LastRequestIDSeq, &cp.TotalsRequestsAtCheckpoint,
 			&cp.TotalsPromptAtCheckpoint, &cp.TotalsCachedAtCheckpoint,
 			&cp.TotalsWrittenAtCheckpoint, &cp.TotalsPromptMSAtCheckpoint,
-			&cp.TotalsDecodeMSAtCheckpoint, &cp.Generation, &cp.UpdatedAt)
+			&cp.TotalsDecodeMSAtCheckpoint, &cp.Generation, &cp.UpdatedAt, &cp.BaselinePendingConfirm)
 	return cp, err
 }
 
@@ -591,8 +609,8 @@ func upsertCheckpoint(ex execer, cp Checkpoint) error {
 			(instance_id, last_request_id_seq, totals_requests_at_checkpoint,
 			 totals_prompt_at_checkpoint, totals_cached_at_checkpoint,
 			 totals_written_at_checkpoint, totals_prompt_ms_at_checkpoint,
-			 totals_decode_ms_at_checkpoint, generation, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?)
+			 totals_decode_ms_at_checkpoint, generation, updated_at, baseline_pending_confirm)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(instance_id) DO UPDATE SET
 				last_request_id_seq = excluded.last_request_id_seq,
 				totals_requests_at_checkpoint = excluded.totals_requests_at_checkpoint,
@@ -602,10 +620,11 @@ func upsertCheckpoint(ex execer, cp Checkpoint) error {
 				totals_prompt_ms_at_checkpoint = excluded.totals_prompt_ms_at_checkpoint,
 				totals_decode_ms_at_checkpoint = excluded.totals_decode_ms_at_checkpoint,
 				generation = MAX(collector_checkpoints.generation, excluded.generation),
-				updated_at = excluded.updated_at`,
+				updated_at = excluded.updated_at,
+				baseline_pending_confirm = excluded.baseline_pending_confirm`,
 		cp.InstanceID, cp.LastRequestIDSeq, cp.TotalsRequestsAtCheckpoint,
 		cp.TotalsPromptAtCheckpoint, cp.TotalsCachedAtCheckpoint,
 		cp.TotalsWrittenAtCheckpoint, cp.TotalsPromptMSAtCheckpoint,
-		cp.TotalsDecodeMSAtCheckpoint, cp.Generation, cp.UpdatedAt)
+		cp.TotalsDecodeMSAtCheckpoint, cp.Generation, cp.UpdatedAt, cp.BaselinePendingConfirm)
 	return err
 }

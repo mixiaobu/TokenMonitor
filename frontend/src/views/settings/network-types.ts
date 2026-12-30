@@ -1,5 +1,5 @@
-// 网络地址结构化类型 — Phase 1.5 §8:GET /api/v1/settings 的 network.addresses
-// 为结构化条目(kind/url/label/iface/virtual),recommended 为推荐 LAN IPv4。
+// 网络地址结构化类型:GET /api/v1/settings 的 network.addresses 为结构化条目
+// (kind/url/label/iface/virtual),recommended 为推荐 LAN IPv4。
 // 旧版服务无这些字段:前端必须回落 local_urls/lan_urls(兼容展示)。
 import type { Settings } from '@/api/types'
 

@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"tokenmonitor/internal/model"
+	"tokenmonitor/internal/storage"
 )
 
 // Error codes (contract header enum).
@@ -199,4 +200,60 @@ type settingsPutResponse struct {
 
 type engineTestRequest struct {
 	BaseURL string `json:"base_url"`
+}
+
+// ---------------------------------------------------------------------------
+// usage_updated 事件（契约 §2，清理发布点 3）
+//
+// api.UsageUpdateFields / api.UsageBucketKey 是发布侧的入参类型：
+// internal/usageevent.Notifier 直接实现下方的 UsageNotifier 接口（它导入
+// 本包做字段转换），权威事件类型 model.UsageUpdatedEvent 由 SSE 侧消费。
+// ---------------------------------------------------------------------------
+
+// UsageBucketKey 是一个受影响的小时桶（本地自然日 + 小时 0-23）。
+type UsageBucketKey struct {
+	Day  string `json:"day"`
+	Hour int    `json:"hour"`
+}
+
+// UsageUpdateFields 是 usage_updated 事件的负载（revision/updated_at 由
+// internal/usageevent 自动填充，不在字段内）。
+type UsageUpdateFields struct {
+	// AffectedDates 受影响的本地自然日（YYYY-MM-DD，升序）。
+	AffectedDates []string
+	// Today 提交后的今日统计；nil = 不可得（JSON null）。
+	Today *model.TodayStats
+	// ChangedBuckets 变化的小时桶（可为空）。
+	ChangedBuckets []UsageBucketKey
+	// RequestHistoryChanged request_log 是否变化（明细表需要刷新）。
+	RequestHistoryChanged bool
+	// Completeness 今日完整性；空 = 省略。
+	Completeness string
+}
+
+// UsageNotifier 在用量统计事务成功提交后发布 usage_updated（契约 §2）。
+// 由 internal/usageevent.Notifier 实现；返回本次发布的 revision
+// （0 = 未接监听器，未发布）。Deps.UsageNotifier 为 nil 时不发布。
+type UsageNotifier interface {
+	NotifyUsageUpdated(UsageUpdateFields) int64
+}
+
+// cleanupPreviewResponse 是 GET /api/v1/usage/cleanup/preview 的响应体
+// （契约 §3，字段逐一对应）。
+type cleanupPreviewResponse struct {
+	Type            string                `json:"type"`
+	Scope           string                `json:"scope"`
+	From            *string               `json:"from"`
+	To              *string               `json:"to"`
+	Estimated       storage.CleanupCounts `json:"estimated"`
+	KeepsSummary    bool                  `json:"keeps_summary"`
+	RebasesBaseline bool                  `json:"rebases_baseline"`
+}
+
+// cleanupResultResponse 是 POST /api/v1/usage/cleanup 的响应体（契约 §3）。
+type cleanupResultResponse struct {
+	OK              bool                  `json:"ok"`
+	Deleted         storage.CleanupCounts `json:"deleted"`
+	Revision        int64                 `json:"revision"`
+	RebasesBaseline bool                  `json:"rebases_baseline"`
 }

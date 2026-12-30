@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"tokenmonitor/internal/model"
 )
 
 // Channel A delta outcomes (ChannelADeltaResult.Outcome).
@@ -134,6 +136,11 @@ type ChannelADeltaResult struct {
 	// Days lists the local dates whose daily_usage/usage_hourly rows changed
 	// (sorted; empty for first_observation/counter_reset/no_change).
 	Days []string
+	// ChangedBuckets lists the usage_hourly (day, hour) buckets written by
+	// this apply (sorted; empty for outcomes without aggregate writes).
+	// v1.0.1 contract §2: the collector fills usage_updated.changed_buckets
+	// from it.
+	ChangedBuckets []model.UsageBucketKey
 	// CrossDay reports that the window since the previous checkpoint spans a
 	// local midnight (the attribution-uncertain case).
 	CrossDay bool
@@ -334,7 +341,34 @@ func (d *DB) ApplyChannelADelta(s ChannelASample) (ChannelADeltaResult, error) {
 	}
 	res.Outcome = OutcomeApplied
 	res.Days = days
+	res.ChangedBuckets = channelABucketKeys(buckets)
 	return res, nil
+}
+
+// channelABucketKeys converts the applied buckets into sorted, deduplicated
+// (day, hour) keys for the SSE usage_updated event. Zero-total buckets are
+// skipped: applyChannelAHourlyTx never writes them, so they did not change.
+func channelABucketKeys(buckets []ChannelAAttribution) []model.UsageBucketKey {
+	seen := make(map[model.UsageBucketKey]struct{}, len(buckets))
+	out := make([]model.UsageBucketKey, 0, len(buckets))
+	for _, b := range buckets {
+		if b.Totals.IsZero() {
+			continue
+		}
+		k := model.UsageBucketKey{Day: b.Day, Hour: b.Hour}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, k)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Day != out[j].Day {
+			return out[i].Day < out[j].Day
+		}
+		return out[i].Hour < out[j].Hour
+	})
+	return out
 }
 
 // channelABuckets turns a sample + delta into the (day, hour) buckets the

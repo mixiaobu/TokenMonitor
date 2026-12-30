@@ -29,6 +29,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/url"
+	"strconv"
 	"time"
 
 	"tokenmonitor/internal/storage"
@@ -63,6 +64,12 @@ type channelBState struct {
 	seen        map[string]struct{}     // terminal hex ids already committed/queued
 	inProgress  map[string]int64        // in-flight hex id → first-seen unix ms (deque-eviction detection)
 	pendingRows []storage.RequestLogRow // requests[] rows buffered while the probe is pending
+
+	// 去重水位时间基准（v1.0.1 §3，见 chBWatermarkLocked）：首次成功读取
+	// 水位时冻结 checkpoint.UpdatedAt 为本会话基准。实例变更（新 id-space/
+	// 新 checkpoint）时随 seen 一起重置。
+	watermarkAtMS   int64
+	watermarkSeeded bool
 
 	// content queue
 	contentQueue    []string // terminal hex ids awaiting a ?id= fetch
@@ -385,6 +392,8 @@ func (c *BasaltCollector) chBApplyList(env chBEnvelope, now time.Time) {
 		c.chB.seen = map[string]struct{}{}
 		c.chB.inProgress = map[string]int64{}
 		c.chB.contentQueue = nil
+		c.chB.watermarkSeeded = false
+		c.chB.watermarkAtMS = 0
 	}
 	if c.chB.seen == nil {
 		c.chB.seen = map[string]struct{}{}
@@ -393,6 +402,12 @@ func (c *BasaltCollector) chBApplyList(env chBEnvelope, now time.Time) {
 		c.chB.inProgress = map[string]int64{}
 	}
 	nowMS := now.UnixMilli()
+
+	// 去重水位过滤（v1.0.1 契约 §3）：checkpoint.last_request_id_seq 是当前
+	// 实例的持久化去重水位——清理把它推进到清理时刻，而监控重启后进程内
+	// seen 表丢失，只有持久化水位能阻止环形列表里清理前的旧请求复活。
+	// 每轮读一次（非每请求）。
+	wmSeq, wmAt, hasWatermark := c.chBWatermarkLocked()
 
 	// Deque-eviction detection: an in-flight id that vanished from the list was
 	// evicted before reaching a terminal state → gap (never fabricated).
@@ -413,6 +428,14 @@ func (c *BasaltCollector) chBApplyList(env chBEnvelope, now time.Time) {
 		if _, done := c.chB.seen[hexID]; done {
 			continue // already committed (idempotent under replay/restart)
 		}
+		if hasWatermark && isStaleByWatermark(hexID, int64(fnum(rec["started_at"])*1000), wmSeq, wmAt) {
+			// 旧请求：seq ≤ 水位且无法证明晚于水位时间基准（清理前的环形列表
+			// 残留 / 监控重启后 seen 丢失）。不标 seen——同 id 若以更新的
+			// started_at 再现（引擎 id 复用），仍应放行。已到终态，解除
+			// in-progress 跟踪（否则日后被挤出 deque 会误记 eviction gap）。
+			delete(c.chB.inProgress, hexID)
+			continue
+		}
 		c.chB.seen[hexID] = struct{}{}
 		delete(c.chB.inProgress, hexID)
 		rows = append(rows, mapMonitorRecord(rec, c.registeredInstance))
@@ -430,6 +453,65 @@ func (c *BasaltCollector) chBApplyList(env chBEnvelope, now time.Time) {
 	if env.InFlight != nil && *env.InFlight > 0 {
 		c.chB.lastActivity = nowMS // in-flight work = activity (wake signal)
 	}
+}
+
+// chBWatermarkLocked 读取本轮 chBApplyList 的去重水位（当前实例
+// checkpoint 的 last_request_id_seq）。无 checkpoint（从未观测）、读取失败
+// 或 seq ≤ 0（引擎从未报告过带序号的请求 id）→ hasWatermark=false，
+// 不过滤（与「从未观测」行为一致，保守放行）。调用方持 c.mu。
+//
+// 时间基准（wmAt）在首次成功读取时冻结（watermarkAtMS）：checkpoint.
+// UpdatedAt 会随通道A 每轮采样推进（advanceCheckpointTx 取 MAX），直接
+// 读取它则「started_at 晚于水位时刻」对本轮之前的请求永远不成立；冻结为
+// 会话基准后，晚于该时刻启动的请求不可能是水位计数过的那条 → 引擎 id
+// 复用，放行。清理删除了行之后，行级 started_at 基准同样不可得，时间
+// 是唯一证据——冻结基准正是清理场景下可用的最强证明。
+func (c *BasaltCollector) chBWatermarkLocked() (seq, at int64, ok bool) {
+	if c.db == nil || c.registeredInstance == "" {
+		return 0, 0, false
+	}
+	cp, err := c.db.GetCheckpoint(c.registeredInstance)
+	if err != nil || cp.LastRequestIDSeq <= 0 {
+		return 0, 0, false
+	}
+	if !c.chB.watermarkSeeded {
+		c.chB.watermarkAtMS = cp.UpdatedAt
+		c.chB.watermarkSeeded = true
+	}
+	return cp.LastRequestIDSeq, c.chB.watermarkAtMS, true
+}
+
+// isStaleByWatermark 报告一个终态请求是否应按去重水位过滤（双重判断）：
+//   - 序号解析失败或 ≤ 0 → 不过滤（保守放行，不误杀）；
+//   - seq > 水位 → 放行（水位之后的新请求）；
+//   - seq ≤ 水位但 started_at 晚于水位时间基准（watermarkAtMS——本会话
+//     首次读到水位时的 checkpoint 时刻，见 chBWatermarkLocked）→ 该请求
+//     不可能是水位计数过的那条 → 引擎 id 复用，放行；
+//   - 其余（started_at 缺失/更早，无法证明是新的）→ 过滤（清理后行已删
+//     的情形按同一策略处理，不依赖 request_log 现存行）。
+func isStaleByWatermark(requestID string, startedAtMS, watermarkSeq, watermarkAt int64) bool {
+	seq, ok := parseRequestSeq(requestID)
+	if !ok || seq <= 0 || seq > watermarkSeq {
+		return false
+	}
+	return startedAtMS <= watermarkAt
+}
+
+// parseRequestSeq 解析引擎请求 id 的序号（r_NNNN → NNNN，与 D 的
+// LastRequestSeq 同一 id-space 约定）。id 无数字后缀 → ok=false。
+func parseRequestSeq(id string) (int64, bool) {
+	i := len(id)
+	for i > 0 && id[i-1] >= '0' && id[i-1] <= '9' {
+		i--
+	}
+	if i == len(id) {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(id[i:], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 // chBEvictionGap records a deque_overflow gap: an in-progress request was

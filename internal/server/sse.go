@@ -30,6 +30,10 @@ type SSEHub struct {
 	// demo_mode is no longer statically true). Nil means "unknown" → false.
 	demoMode func() bool
 	snapshot func() any
+	// usageRevision feeds the hello frame's usage_revision (v1.0.1 契约 §2):
+	// clients baseline their revision filter from it after (re)connect.
+	// Nil → 0. Set once at wiring, read by connection goroutines.
+	usageRevision func() int64
 	// pingInterval is the heartbeat cadence. Defaults to ssePingInterval
 	// (15s, contract §2); tests shorten it to observe heartbeats quickly.
 	// Assigned at construction (and by same-package tests before the first
@@ -71,6 +75,16 @@ func NewSSEHub(intervals func() (int, int), demoMode func() bool, snapshot func(
 	h.wg.Add(1)
 	go h.flushLoop()
 	return h
+}
+
+// SetUsageRevisionProvider wires the hello frame's usage_revision source
+// (v1.0.1 契约 §2): the current revision of the usageevent counter. Clients
+// use it as the baseline for discarding stale/out-of-order usage_updated
+// events after (re)connect. Nil-safe: without a provider hello reports 0.
+func (h *SSEHub) SetUsageRevisionProvider(f func() int64) {
+	h.mu.Lock()
+	h.usageRevision = f
+	h.mu.Unlock()
 }
 
 // flushLoop releases coalesced events once their 250ms window elapsed.
@@ -147,11 +161,19 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.demoMode != nil {
 		demo = h.demoMode()
 	}
+	h.mu.Lock()
+	usageRev := h.usageRevision
+	h.mu.Unlock()
+	rev := int64(0)
+	if usageRev != nil {
+		rev = usageRev()
+	}
 	hello := map[string]any{
 		"server_time":          time.Now().UnixMilli(),
 		"demo_mode":            demo,
 		"engine_interval_ms":   engineMS,
 		"hardware_interval_ms": hardwareMS,
+		"usage_revision":       rev,
 	}
 	if data, err := json.Marshal(hello); err == nil {
 		_, _ = fmt.Fprint(w, encodeFrame("hello", data))

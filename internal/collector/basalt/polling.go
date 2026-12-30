@@ -51,12 +51,14 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"strconv"
 	"time"
 
 	"tokenmonitor/internal/collector"
 	"tokenmonitor/internal/model"
 	"tokenmonitor/internal/storage"
+	"tokenmonitor/internal/usageevent"
 )
 
 // fetchResult is one completed (or failed) endpoint fetch. fetchedAt is the
@@ -181,6 +183,9 @@ func (c *BasaltCollector) pollMetrics(now time.Time) []collector.Event {
 	close(c.metricsDone)
 	c.applyMetricsResultLocked(res, now, preSys, preSysErr, preHints)
 	c.mu.Unlock()
+	// 通道A 的提交在 applyMetricsResultLocked 内排队；锁外排空发布
+	// （today 聚合是 DB 读，不得在 c.mu 内执行）。
+	c.drainUsageEmissions()
 	return nil
 }
 
@@ -591,6 +596,10 @@ func (c *BasaltCollector) tick(now time.Time, forward bool) []collector.Event {
 	c.flushLocked(now)
 	c.mu.Unlock()
 
+	// 通道B 的提交在 flushLocked 内排队；锁外排空发布（两个驱动都经
+	// 此处，内部循环的提交同样发布——发布直达监听器，不依赖事件转发）。
+	c.drainUsageEmissions()
+
 	return events
 }
 
@@ -664,13 +673,26 @@ func (c *BasaltCollector) flushLocked(now time.Time) {
 	}
 	if len(c.pendingRows) > 0 {
 		rows := c.pendingRows
+		dirty := c.dirtyDates
 		c.pendingRows = nil
 		c.dirtyDates = map[string]struct{}{}
-		if _, err := c.db.UpsertRequestLog(rows); err != nil {
+		stored, err := c.db.UpsertRequestLog(rows)
+		if err != nil {
 			log.Printf("basalt: UpsertRequestLog(%d rows): %v", len(rows), err)
-			// Re-queue so a transient DB failure does not drop history.
+			// Re-queue so a transient DB failure does not drop history;
+			// the dirty dates go back with the rows so the eventual
+			// success still reports every affected day.
 			c.pendingRows = append(rows, c.pendingRows...)
+			c.dirtyDates = dirty
 			return
+		}
+		if stored > 0 {
+			// 通道B 提交成功：request_log 变化 → usage_updated
+			// （request_history_changed=true，affected_dates=行所属本地日）。
+			c.queueUsageEmission(usageEmission{
+				days:       sortedDayKeys(dirty),
+				reqHistory: true,
+			})
 		}
 	}
 	// Checkpoint AFTER the commit succeeded: the anchor must never claim
@@ -679,4 +701,77 @@ func (c *BasaltCollector) flushLocked(now time.Time) {
 	// instance anchor + totals must be checkpointed then, or a later monitor
 	// restart could not bound the unobservable window.
 	c.writeCheckpointLocked(now)
+}
+
+// ---------------------------------------------------------------------------
+// usage_updated 发布（v1.0.1 契约 §2）
+// ---------------------------------------------------------------------------
+
+// usageEmission 是一次已提交的用量变更的排队记录。提交侧（持 c.mu）只登记
+// 事实；排空侧（锁外）补 today/completeness 后经 usageevent 发布——
+// today 聚合是 DB 读，监听器广播也不应持 c.mu。
+type usageEmission struct {
+	days       []string
+	buckets    []model.UsageBucketKey
+	reqHistory bool
+}
+
+// SetUsageNotifier 接线 usage_updated 发布器（启动阶段调用一次）；
+// nil 解除接线。注入风格与 SetIntervals 一致。
+func (c *BasaltCollector) SetUsageNotifier(n *usageevent.Notifier) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.usageNotifier = n
+}
+
+// queueUsageEmission 登记一次已提交的用量变更，等待下一次排空发布。
+// 调用方持 c.mu；未接线发布器时为空操作。
+func (c *BasaltCollector) queueUsageEmission(e usageEmission) {
+	if c.usageNotifier == nil {
+		return
+	}
+	c.pendingUsage = append(c.pendingUsage, e)
+}
+
+// drainUsageEmissions 在 c.mu 之外发布排队的事变。同一批只算一次
+// today（批内提交均已完成，今日统计即当前真值；SSE 同类型合并后
+// 前端只会看到最新一帧）。未接线或队列为空时不产生任何 DB 读。
+func (c *BasaltCollector) drainUsageEmissions() {
+	c.mu.Lock()
+	n := c.usageNotifier
+	queue := c.pendingUsage
+	c.pendingUsage = nil
+	db := c.db
+	c.mu.Unlock()
+	if n == nil || len(queue) == 0 {
+		return
+	}
+	var today *model.TodayStats
+	var completeness string
+	if db != nil {
+		stats := aggregateToday(db)
+		today = &stats
+		if row, err := db.DailyRow(time.Now().Format("2006-01-02")); err == nil {
+			completeness = row.Completeness
+		}
+	}
+	for _, e := range queue {
+		n.Emit(usageevent.UsageUpdatedFields{
+			AffectedDates:         e.days,
+			Today:                 today,
+			ChangedBuckets:        e.buckets,
+			RequestHistoryChanged: e.reqHistory,
+			Completeness:          completeness,
+		})
+	}
+}
+
+// sortedDayKeys 把脏日期集合渲染为升序数组（事件的 affected_dates）。
+func sortedDayKeys(set map[string]struct{}) []string {
+	out := make([]string, 0, len(set))
+	for day := range set {
+		out = append(out, day)
+	}
+	sort.Strings(out)
+	return out
 }
