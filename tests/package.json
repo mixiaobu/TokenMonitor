@@ -1,0 +1,5 @@
+{
+  "type": "module",
+  "private": true,
+  "description": "TokenMonitor Phase 5 E2E test harness. ESM so the *.js scenario scripts can use top-level await and are runnable with plain `node` (no bundler). sse-reader.mjs is spawned as a standalone SSE consumer."
+}

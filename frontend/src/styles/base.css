@@ -1,0 +1,297 @@
+/* 基础样式 — reset、全局基线与 Phase 1.5 溢出守则(spec §4) */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  color: var(--text-1);
+  background: var(--bg-page);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+#app {
+  min-height: 100dvh;
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+
+button {
+  font-family: inherit;
+}
+
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+a {
+  color: var(--brand);
+  text-decoration: none;
+}
+
+/* ============================================================
+   spec §4 溢出根因守则
+   - grid 轨道一律 minmax(0, 1fr);flex/grid 子项默认 min-width: 0。
+   - 禁止 width:100vw;容器宽度用百分比或 max-width:100%。
+   - 禁止无换行保障的 white-space:nowrap 行(分段/KPI/图例行必须可换行)。
+   - 长内容用 .break-anywhere,确需单行省略用白名单 .clip + title。
+   - 禁止用 overflow-x:hidden 掩盖溢出——修真正溢出的元素。
+   ============================================================ */
+
+/* flex/grid 子项默认允许收缩到内容以下(防 min-content 撑破轨道) */
+.flex,
+.flex > *,
+.metric-grid > *,
+.panel-body > * {
+  min-width: 0;
+}
+
+/* 长内容(模型名/请求 ID/IPv6/路径):任意断行兜底 */
+.break-anywhere {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+/* 白名单单行省略 class:必须配合 title 提供完整值(§4) */
+.clip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* 数字统一等宽(spec §1) */
+.tnum,
+table,
+input {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 焦点可见 */
+:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+/* 全局按钮基类(hover/active/focus/disabled 状态规范,§4/§1) */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  height: 34px;
+  padding: 0 14px;
+  border-radius: var(--r-btn);
+  border: 1px solid transparent;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  background: transparent;
+  color: var(--text-1);
+  transition: background-color 120ms, border-color 120ms, color 120ms;
+  user-select: none;
+  min-width: 0;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--bg-subtle);
+}
+
+.btn:active:not(:disabled) {
+  background: var(--border);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.btn-primary {
+  background: var(--brand);
+  color: #fff;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--brand-hover);
+}
+
+.btn-primary:active:not(:disabled) {
+  background: var(--brand-hover);
+  filter: brightness(0.94);
+}
+
+.btn-secondary {
+  background: var(--bg-surface);
+  border-color: var(--border);
+  color: var(--text-1);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+}
+
+.btn-secondary:active:not(:disabled) {
+  background: var(--border);
+}
+
+.btn-ghost {
+  color: var(--text-2);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  color: var(--text-1);
+}
+
+.btn-ghost:active:not(:disabled) {
+  background: var(--border);
+}
+
+.btn-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  filter: brightness(0.95);
+}
+
+/* 全局输入基类 */
+.input,
+.select {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--r-input);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-1);
+  font-size: var(--fs-body);
+  width: 100%;
+  min-width: 0;
+  transition: border-color 120ms, box-shadow 120ms;
+}
+
+.input:hover,
+.select:hover {
+  border-color: var(--border-strong);
+}
+
+.input:focus,
+.select:focus {
+  outline: none;
+  border-color: var(--brand);
+  box-shadow: 0 0 0 2px var(--brand-soft);
+}
+
+.input::placeholder {
+  color: var(--text-3);
+}
+
+.input-error {
+  border-color: var(--danger);
+}
+
+.input-mono {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+/* 分段切换(legacy class;新代码用 components/ui/SegmentedControl.vue) */
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap; /* §4:可换行,禁止 nowrap 溢出 */
+  background: var(--bg-subtle);
+  border-radius: var(--r-btn);
+  padding: 2px;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.segmented > button {
+  height: 28px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--r-input);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms, color 120ms;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.segmented > button.active {
+  background: var(--bg-surface);
+  color: var(--text-1);
+  box-shadow: var(--shadow-sm);
+}
+
+.segmented > button:hover:not(.active) {
+  color: var(--text-1);
+}
+
+.segmented > button:active:not(.active) {
+  background: var(--border);
+  color: var(--text-1);
+}
+
+/* 移动端断点变量 */
+@media (max-width: 1279px) {
+  :root {
+    --page-pad: 24px;
+  }
+}
+
+/* 移动端(<768):触控目标 ≥44px(spec §1) */
+@media (max-width: 767px) {
+  .btn {
+    height: var(--touch-min);
+    padding: 0 var(--sp-4);
+    font-size: 14px;
+  }
+
+  .input,
+  .select {
+    height: var(--touch-min);
+    font-size: 14px;
+  }
+
+  .segmented {
+    width: 100%; /* 移动占满独立一行时子项均分 */
+  }
+
+  .segmented > button {
+    flex: 1 1 0;
+    min-width: 0;
+    height: var(--touch-min);
+    font-size: 13px;
+  }
+}

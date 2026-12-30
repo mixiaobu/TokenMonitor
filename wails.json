@@ -1,0 +1,14 @@
+{
+  "name": "TokenMonitor",
+  "outputfilename": "TokenMonitor",
+  "frontend:dir": "frontend",
+  "frontend:install": "pnpm.cmd install",
+  "frontend:build": "pnpm.cmd run build",
+  "info": {
+    "productName": "TokenMonitor",
+    "productVersion": "1.0.0",
+    "companyName": "TokenMonitor",
+    "copyright": "Copyright © 2026",
+    "comments": "llama.cpp 引擎 Token 用量监控"
+  }
+}

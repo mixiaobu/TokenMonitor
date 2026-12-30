@@ -1,0 +1,122 @@
+<script setup lang="ts">
+// SegmentedControl — Phase 1.5 spec §3:分段切换控件(时间范围/指标/明细切换统一使用)。
+// 契约:props { options, modelValue, block? };emits update:modelValue。
+// - inline-flex + flex-wrap:wrap + gap:4px(禁止裸 nowrap 按钮行,spec §4);
+// - block=true 时 width:100% 且子项 flex:1 均分(移动独立成行场景);
+// - 触控高:桌面 30px(28–32)/移动 44px(spec §1 ≥44);:active 触控高亮;
+// - options 支持 {label,value,disabled?} 对象或裸 string|number 简写。
+import { computed } from 'vue'
+
+export interface SegmentedOption {
+  label: string
+  value: string | number
+  disabled?: boolean
+}
+
+const props = withDefaults(
+  defineProps<{
+    options: (SegmentedOption | string | number)[]
+    modelValue: string | number
+    /** 占满独立一行:width:100%,子项 flex:1 均分。 */
+    block?: boolean
+    /** 无障碍分组标签。 */
+    ariaLabel?: string
+  }>(),
+  { block: false },
+)
+
+const emit = defineEmits<{
+  'update:modelValue': [value: string | number]
+}>()
+
+function normalize(option: SegmentedOption | string | number): SegmentedOption {
+  if (typeof option === 'object' && option !== null) return option
+  return { label: String(option), value: option }
+}
+
+const items = computed(() => props.options.map(normalize))
+
+function select(value: string | number) {
+  if (value !== props.modelValue) emit('update:modelValue', value)
+}
+</script>
+
+<template>
+  <div class="seg" :class="{ 'seg--block': block }" role="group" :aria-label="ariaLabel">
+    <button
+      v-for="item in items"
+      :key="String(item.value)"
+      type="button"
+      class="seg-item"
+      :class="{ active: item.value === modelValue }"
+      :disabled="item.disabled"
+      :aria-pressed="item.value === modelValue"
+      @click="select(item.value)"
+    >
+      {{ item.label }}
+    </button>
+  </div>
+</template>
+
+<style scoped>
+.seg {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap; /* 可换行(spec §4:禁止无换行保障的 nowrap 行) */
+  gap: 4px;
+  background: var(--bg-subtle);
+  border-radius: var(--r-btn);
+  padding: 2px;
+  max-width: 100%;
+  min-width: 0;
+}
+.seg--block {
+  display: flex;
+  width: 100%;
+}
+.seg--block .seg-item {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.seg-item {
+  height: 30px; /* 桌面 28–32(spec §3) */
+  padding: 0 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 120ms,
+    color 120ms;
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.seg-item.active {
+  background: var(--bg-surface);
+  color: var(--text-1);
+  box-shadow: var(--shadow-sm);
+}
+.seg-item:hover:not(.active):not(:disabled) {
+  color: var(--text-1);
+}
+.seg-item:active:not(:disabled) {
+  background: var(--border); /* 触控高亮 */
+  color: var(--text-1);
+}
+.seg-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+@media (max-width: 767px) {
+  .seg-item {
+    height: var(--touch-min); /* 44px(spec §1 触控目标) */
+    padding: 0 var(--sp-3);
+    font-size: 13px;
+  }
+}
+</style>

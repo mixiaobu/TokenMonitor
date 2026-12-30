@@ -1,0 +1,549 @@
+<script setup lang="ts">
+// 请求记录(契约 GET /api/v1/usage/requests + 冻结文档 §6.2/§6.4 + design-system §6):
+// 桌面列序(任务书 §6):时间/模型/输入/输出/缓存/[总 Token]/速度/耗时/[TTFT]/状态——
+// 规格 8 列按规格相对顺序,Phase 3.5 扩展列(总 Token、TTFT)就近保留;分页 page_size 20+服务端排序。
+// 筛选:model、status(completed|interrupted|failed)下拉→查询参数(后端未上线该参数时
+// Go 侧忽略未知参数,行为不变,筛选暂不生效——不报错)。
+// 可排序列以后端 requestSorts 为准:started_at|input_tokens|output_tokens|total_tokens|
+// duration_ms|cached_tokens;其余列点击提示「暂不支持排序」。
+// 移动(<768,design-system §6):卡片折叠态=时间+状态;次要 KV(模型+指标)默认收起,
+// <details> 行内展开(原生 details,无额外 JS)。
+// 长模型名 ellipsis+title;数字 tabular-nums;不可得值「—」;TTFT=null→「—」(title 给完整 ms)。
+import { computed, ref, watch } from 'vue'
+import DataTable from '@/components/DataTable.vue'
+import Badge from '@/components/Badge.vue'
+import { useMobile } from '@/composables/useMobile'
+import { useToast } from '@/composables/useToast'
+import { useEngineStore } from '@/stores/engine'
+import { ApiError, getUsageRequests } from '@/api/client'
+import { fmtInt, fmtNum1 } from '@/utils/format'
+import { fmtDateTime, fmtMsHuman, REQUEST_STATUS_TEXT } from './format'
+import type { RequestLogItem } from '@/api/types'
+import UsagePager from './UsagePager.vue'
+
+const props = defineProps<{ from: string; to: string }>()
+
+const PAGE_SIZE = 20
+/** 后端可排序白名单(internal/api/handlers.go requestSorts);白名单外点击→提示。 */
+const SORTABLE = new Set(['started_at', 'input_tokens', 'output_tokens', 'total_tokens', 'duration_ms', 'cached_tokens'])
+
+const isMobile = useMobile()
+const toast = useToast()
+const engineStore = useEngineStore()
+
+const rows = ref<RequestLogItem[]>([])
+const total = ref(0)
+const page = ref(1)
+const sortKey = ref('started_at')
+const sortOrder = ref<'asc' | 'desc'>('desc')
+const loading = ref(false)
+const error = ref<string | null>(null)
+
+// Phase 3.5 §七/§九:窗口级记账字段(usage/requests 响应新增;旧后端→字段缺省→不显示)。
+// recorded=同窗口通道B明细计数(不受 model/status 过滤影响);
+// confirmable=同窗口通道A确认请求数;窗口未对齐/通道A无行→null→只显「已记录」。
+const recorded = ref<number | null>(null)
+const confirmable = ref<number | null>(null)
+const recordHint = computed(() => {
+  if (recorded.value === null) return ''
+  const base = `已记录 ${fmtInt(recorded.value)}`
+  return confirmable.value === null
+    ? base
+    : `${base} / 可确认 ${fmtInt(confirmable.value)}`
+})
+const recordHintTitle = computed(() =>
+  confirmable.value === null
+    ? '已记录 = 所选时间窗口内通道B(监控明细)记录的请求数;可确认数暂不可得(窗口未对齐或通道A未覆盖该窗口)'
+    : '已记录 = 所选时间窗口内通道B(监控明细)记录的请求数(不受上方筛选影响);可确认 = 同窗口通道A(引擎累计)确认的请求数',
+)
+
+// 筛选:''=全部。status 限定三值;model 精确匹配(选项=已见模型+引擎当前模型)。
+const modelFilter = ref('')
+const statusFilter = ref('')
+
+// 列序(design-system §6):规格 8 列按规格相对顺序(状态在最后),扩展列就近插入。
+const columns = [
+  { key: 'started_at', title: '时间', align: 'left' as const, width: '170px' },
+  { key: 'model', title: '模型', align: 'left' as const, width: '200px' },
+  { key: 'input_tokens', title: '输入', align: 'right' as const, numeric: true },
+  { key: 'output_tokens', title: '输出', align: 'right' as const, numeric: true },
+  { key: 'cached_tokens', title: '缓存', align: 'right' as const, numeric: true },
+  { key: 'total_tokens', title: '总 Token', align: 'right' as const, numeric: true },
+  { key: 'decode_tok_s', title: '生成速度(tok/s)', align: 'right' as const, numeric: true },
+  { key: 'duration_ms', title: '时长', align: 'right' as const, numeric: true },
+  { key: 'ttft_ms', title: 'TTFT', align: 'right' as const, numeric: true },
+  { key: 'status', title: '状态', align: 'left' as const, width: '80px' },
+]
+
+// 已见模型累积集(跨页/跨筛选加载累计;引擎当前模型始终在列)。
+const seenModels = ref<Set<string>>(new Set())
+const modelOptions = computed<string[]>(() => {
+  const set = new Set(seenModels.value)
+  const cur = engineStore.engine?.model
+  if (cur) set.add(cur)
+  return [...set].sort((a, b) => a.localeCompare(b))
+})
+
+function statusTone(status: string): 'ok' | 'warn' | 'danger' | 'neutral' {
+  if (status === 'completed') return 'ok'
+  if (status === 'interrupted') return 'warn'
+  if (status === 'failed') return 'danger'
+  return 'neutral'
+}
+
+/** 状态文案(未知状态原样显示,不吞信息;DataTable 行类型为 any,需收窄索引)。 */
+function statusText(status: string): string {
+  return REQUEST_STATUS_TEXT[status as RequestLogItem['status']] ?? status
+}
+
+let seq = 0
+async function load(): Promise<void> {
+  const my = ++seq
+  loading.value = true
+  error.value = null
+  try {
+    const res = await getUsageRequests({
+      from: props.from,
+      to: props.to,
+      page: page.value,
+      page_size: PAGE_SIZE,
+      sort: sortKey.value,
+      order: sortOrder.value,
+      model: modelFilter.value || undefined,
+      status: statusFilter.value
+        ? (statusFilter.value as 'completed' | 'interrupted' | 'failed')
+        : undefined,
+    })
+    if (my !== seq) return
+    rows.value = res.page.items
+    total.value = res.page.total
+    recorded.value = res.recorded ?? null
+    confirmable.value = res.confirmable ?? null
+    for (const r of res.page.items) {
+      if (r.model) seenModels.value.add(r.model)
+    }
+  } catch (e) {
+    if (my !== seq) return
+    rows.value = []
+    total.value = 0
+    recorded.value = null
+    confirmable.value = null
+    error.value = e instanceof ApiError ? e.message : '网络请求失败,请稍后重试'
+  } finally {
+    if (my === seq) loading.value = false
+  }
+}
+
+// 排序约定与 DataTable 组件一致:首次点击某 key → desc;重复点击同 key → 切换 asc/desc。
+function onSort(key: string): void {
+  if (!SORTABLE.has(key)) {
+    toast.error('该列暂不支持排序')
+    return
+  }
+  if (key === sortKey.value) {
+    sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
+  } else {
+    sortKey.value = key
+    sortOrder.value = 'desc'
+  }
+  // 非第 1 页时先重置页码(watch 触发 load);否则由 [sortKey,sortOrder] watch 触发。
+  if (page.value !== 1) page.value = 1
+}
+
+function clearFilters(): void {
+  modelFilter.value = ''
+  statusFilter.value = ''
+}
+
+watch([() => props.from, () => props.to, modelFilter, statusFilter], () => {
+  if (page.value !== 1) page.value = 1
+  else void load()
+})
+watch([page, sortKey, sortOrder], () => void load())
+
+void load()
+</script>
+
+<template>
+  <div class="req-block">
+    <!-- 筛选行:model / status 下拉(冻结文档 §6.2 新增查询参数) -->
+    <div class="filter-row">
+      <label class="filter-item">
+        <span class="filter-label">模型</span>
+        <select v-model="modelFilter" class="select filter-select" title="按模型名过滤(精确匹配)">
+          <option value="">全部模型</option>
+          <option v-for="m in modelOptions" :key="m" :value="m">{{ m }}</option>
+        </select>
+      </label>
+      <label class="filter-item">
+        <span class="filter-label">状态</span>
+        <select v-model="statusFilter" class="select filter-select" title="按请求状态过滤">
+          <option value="">全部状态</option>
+          <option value="completed">完成</option>
+          <option value="interrupted">中断</option>
+          <option value="failed">失败</option>
+        </select>
+      </label>
+      <button
+        v-if="modelFilter || statusFilter"
+        type="button"
+        class="btn btn-ghost filter-clear"
+        @click="clearFilters"
+      >
+        清除筛选
+      </button>
+      <!-- Phase 3.5 §九:「已记录 N / 可确认 M」(仅窗口一致且后端返回时显示;可确认=null→只显已记录) -->
+      <span
+        v-if="recordHint"
+        class="record-hint"
+        :title="recordHintTitle"
+      >{{ recordHint }}</span>
+    </div>
+
+    <div v-if="error" class="table-error">
+      <span class="table-error-msg">请求记录加载失败:{{ error }}</span>
+      <button type="button" class="btn btn-secondary btn-retry" @click="load">重试</button>
+    </div>
+
+    <template v-else>
+      <!-- 桌面:DataTable -->
+      <template v-if="!isMobile">
+        <DataTable
+          :columns="columns"
+          :rows="rows"
+          :loading="loading"
+          empty="所选范围内暂无请求记录"
+          row-key="id"
+          @sort="onSort"
+        >
+          <template #cell-started_at="{ row }">{{ fmtDateTime(row.started_at) }}</template>
+          <template #cell-model="{ row }">
+            <span class="ellipsis-cell" :title="row.model">{{ row.model }}</span>
+          </template>
+          <template #cell-status="{ row }">
+            <Badge :tone="statusTone(row.status)" :text="statusText(row.status)" />
+          </template>
+          <template #cell-input_tokens="{ row }">
+            <span :title="fmtInt(row.input_tokens)">{{ fmtInt(row.input_tokens) }}</span>
+          </template>
+          <template #cell-output_tokens="{ row }">
+            <span :title="fmtInt(row.output_tokens)">{{ fmtInt(row.output_tokens) }}</span>
+          </template>
+          <template #cell-cached_tokens="{ row }">
+            <span :title="fmtInt(row.cached_tokens)">{{ fmtInt(row.cached_tokens) }}</span>
+          </template>
+          <template #cell-total_tokens="{ row }">
+            <span :title="fmtInt(row.total_tokens)">{{ fmtInt(row.total_tokens) }}</span>
+          </template>
+          <template #cell-duration_ms="{ row }">
+            <span :title="row.duration_ms === null || row.duration_ms === undefined ? '—' : `${fmtInt(row.duration_ms)} ms`">
+              {{ row.duration_ms === null || row.duration_ms === undefined ? '—' : `${fmtNum1(row.duration_ms / 1000)} s` }}
+            </span>
+          </template>
+          <template #cell-ttft_ms="{ row }">
+            <span
+              class="ttft-cell"
+              :title="row.ttft_ms === null || row.ttft_ms === undefined ? '首 Token 时间不可得' : `首 Token 时间:${fmtInt(row.ttft_ms)} ms`"
+            >
+              {{ fmtMsHuman(row.ttft_ms) }}
+            </span>
+          </template>
+          <template #cell-decode_tok_s="{ row }">
+            {{ row.decode_tok_s === null || row.decode_tok_s === undefined ? '—' : fmtNum1(row.decode_tok_s) }}
+          </template>
+        </DataTable>
+      </template>
+
+      <!-- 移动:紧凑卡片列表 -->
+      <div v-else class="card-list">
+        <p v-if="loading && rows.length === 0" class="list-hint">加载中…</p>
+        <p v-else-if="rows.length === 0" class="list-hint">所选范围内暂无请求记录</p>
+        <!-- 移动卡片:折叠态=时间+状态;次要 KV(模型+指标)<details> 行内展开(design-system §6) -->
+        <article v-for="r in rows" :key="r.id" class="req-card">
+          <div class="row row-1">
+            <span class="req-time">{{ fmtDateTime(r.started_at) }}</span>
+            <Badge :tone="statusTone(r.status)" :text="statusText(r.status)" />
+          </div>
+          <details class="req-more">
+            <summary class="more-summary">更多指标</summary>
+            <div class="row">
+              <span class="model-name" :title="r.model">{{ r.model }}</span>
+            </div>
+            <div class="row">
+              <span class="kv"><i>输入</i><b :title="fmtInt(r.input_tokens)">{{ fmtInt(r.input_tokens) }}</b></span>
+              <span class="kv"><i>输出</i><b :title="fmtInt(r.output_tokens)">{{ fmtInt(r.output_tokens) }}</b></span>
+              <span class="kv"><i>缓存</i><b :title="fmtInt(r.cached_tokens)">{{ fmtInt(r.cached_tokens) }}</b></span>
+              <span class="kv"><i>总计</i><b :title="fmtInt(r.total_tokens)">{{ fmtInt(r.total_tokens) }}</b></span>
+            </div>
+            <div class="row">
+              <span class="kv">
+                <i>速度</i>
+                <b :title="r.decode_tok_s === null || r.decode_tok_s === undefined ? '—' : `${fmtNum1(r.decode_tok_s)} tok/s`">
+                  {{ r.decode_tok_s === null || r.decode_tok_s === undefined ? '—' : `${fmtNum1(r.decode_tok_s)} tok/s` }}
+                </b>
+              </span>
+              <span class="kv">
+                <i>耗时</i>
+                <b :title="r.duration_ms === null || r.duration_ms === undefined ? '—' : `${fmtInt(r.duration_ms)} ms`">
+                  {{ r.duration_ms === null || r.duration_ms === undefined ? '—' : `${fmtNum1(r.duration_ms / 1000)} s` }}
+                </b>
+              </span>
+              <span class="kv">
+                <i>TTFT</i>
+                <b :title="r.ttft_ms === null || r.ttft_ms === undefined ? '首 Token 时间不可得' : `首 Token 时间:${fmtInt(r.ttft_ms)} ms`">
+                  {{ fmtMsHuman(r.ttft_ms) }}
+                </b>
+              </span>
+            </div>
+          </details>
+        </article>
+      </div>
+
+      <UsagePager
+        :page="page"
+        :page-size="PAGE_SIZE"
+        :total="total"
+        :loading="loading"
+        @update:page="page = $event"
+      />
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.req-block {
+  min-width: 0;
+}
+
+.filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  padding-bottom: var(--sp-3);
+  min-width: 0;
+}
+
+.filter-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.filter-label {
+  font-size: 12.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.filter-select {
+  max-width: 220px;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.filter-clear {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+
+.record-hint {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+@media (max-width: 767px) {
+  .record-hint {
+    margin-left: 0;
+    width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 767px) {
+  .filter-row {
+    gap: var(--sp-2);
+    padding-bottom: var(--sp-2);
+  }
+
+  .filter-select {
+    max-width: 160px;
+  }
+
+  .filter-clear {
+    height: 40px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+}
+
+.table-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  padding: var(--sp-4) 0;
+  min-width: 0;
+}
+
+.table-error-msg {
+  font-size: 12.5px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.btn-retry {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12.5px;
+}
+
+@media (max-width: 767px) {
+  .btn-retry {
+    height: 40px;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+}
+
+.ellipsis-cell {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ttft-cell {
+  font-variant-numeric: tabular-nums;
+  cursor: help;
+}
+
+.card-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.list-hint {
+  margin: 0;
+  padding: var(--sp-4) 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+.req-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-container);
+  padding: 10px var(--sp-3);
+  min-width: 0;
+}
+
+.row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.row-1 {
+  justify-content: space-between;
+}
+
+.req-time {
+  font-size: 12.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.model-name {
+  display: block;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kv {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.kv i {
+  font-style: normal;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.kv b {
+  font-weight: 500;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 移动:<details> 次要指标展开区(design-system §6) */
+.req-more {
+  min-width: 0;
+}
+
+.more-summary {
+  font-size: 12px;
+  color: var(--text-3);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  width: fit-content;
+}
+
+.more-summary::-webkit-details-marker {
+  display: none;
+}
+
+.more-summary::before {
+  content: '▸ ';
+}
+
+details[open] > .more-summary::before {
+  content: '▾ ';
+}
+
+.req-more .row {
+  margin-top: 6px;
+}
+
+@media (max-width: 767px) {
+  .req-more .row {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .req-more .row .kv {
+    flex: 0 1 auto;
+    min-width: 44%;
+  }
+}
+</style>

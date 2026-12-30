@@ -1,0 +1,102 @@
+/* 设计令牌 — Phase 1.5 规范 docs/PHASE1.5-SPEC.md §1(唯一来源) */
+:root {
+  /* 色彩(浅色,默认) */
+  --bg-page: #F6F8FB;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #EEF1F6;
+  --text-1: #18212F;
+  --text-2: #596579;
+  --text-3: #748094;
+  --border: #E3E8EF;
+  --border-strong: #CBD3DE;
+  --brand: #2563EB;
+  --brand-hover: #1D4ED8;
+  --brand-soft: rgba(37, 99, 235, 0.10);
+  --ok: #157A55;
+  --ok-soft: rgba(21, 122, 85, 0.12);
+  --warn: #A66A11;
+  --warn-soft: rgba(166, 106, 17, 0.12);
+  --danger: #D33F3F;
+  --danger-soft: rgba(211, 63, 63, 0.12);
+  /* 图表(浅色) */
+  --chart-decode: #2563EB;
+  --chart-input: #2563EB;
+  --chart-output: #7C9CF2;
+  --chart-prefill: #0E7490;
+  --chart-grid: #E8ECF2;
+  --chart-fill-decode: rgba(37, 99, 235, 0.08);
+  /* 字体 */
+  --font-ui: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", "Courier New", monospace;
+  /* 字号(桌面;移动覆盖见下方媒体查询) */
+  --fs-nav: 14px;      /* 导航 */
+  --fs-title: 20px;    /* 页面标题 */
+  --fs-section: 15px;  /* 模块标题(15–16) */
+  --fs-body: 13.5px;   /* 正文(13–14;移动 14) */
+  --fs-aux: 12px;      /* 数据标签/辅助(12–13) */
+  --fs-hero: 28px;     /* 关键数字 hero(26–30;移动 24) */
+  --fs-primary: 24px;  /* 关键数字 primary(22–26;移动 22) */
+  --fs-data: 17px;     /* 表格/次级数据数字 */
+  /* 间距(4px 体系) */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-10: 40px;
+  /* 圆角 */
+  --r-input: 6px;
+  --r-btn: 8px;
+  --r-container: 10px;
+  --r-badge: 4px;
+  /* 阴影(极克制) */
+  --shadow-sm: 0 1px 2px rgba(24, 33, 47, 0.05);
+  --shadow-pop: 0 4px 16px rgba(24, 33, 47, 0.10);
+  /* 布局 */
+  --nav-h: 56px;       /* 桌面顶导高度(spec §2) */
+  --content-max: 1480px;
+  --page-pad: 32px;
+  --mobnav-h: 56px;    /* 移动底部导航高度(safe-area 另加) */
+  --touch-min: 44px;   /* 触控目标下限(spec §1) */
+}
+
+/* 移动端(≤767px):正文字号提升、关键数字收敛(spec §1 字号方案)。
+   注:--page-pad 的移动取值由 base.css 的断点规则管理,此处不重复定义。 */
+@media (max-width: 767px) {
+  :root {
+    --fs-body: 14px;
+    --fs-hero: 24px;
+    --fs-primary: 22px;
+  }
+}
+
+[data-theme='dark'] {
+  --bg-page: #12151A;
+  --bg-surface: #1A1E26;
+  --bg-subtle: #232936;
+  --text-1: #ECEFF4;
+  --text-2: #A7B0BD;
+  --text-3: #7E8794; /* 对比度较 Phase 1 提升(spec §1) */
+  --border: #2A303C;
+  --border-strong: #3B4351;
+  --brand: #6B9AF0;
+  --brand-hover: #8AB0F5;
+  --brand-soft: rgba(107, 154, 240, 0.16);
+  --ok: #43B085;
+  --ok-soft: rgba(67, 176, 133, 0.16);
+  --warn: #D6A04A;
+  --warn-soft: rgba(214, 160, 74, 0.16);
+  --danger: #E56B6B;
+  --danger-soft: rgba(229, 107, 107, 0.14);
+  /* 图表(深色) */
+  --chart-decode: #6B9AF0;
+  --chart-input: #6B9AF0;
+  --chart-output: #9DBBF5;
+  --chart-prefill: #35A8C0;
+  --chart-grid: #272D38;
+  --chart-fill-decode: rgba(107, 154, 240, 0.10);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-pop: 0 4px 16px rgba(0, 0, 0, 0.45);
+}

@@ -1,0 +1,656 @@
+// channelb.go — Phase 3.5 通道 B:明细行源切换 /api/monitor → request_log +
+// request_content(契约 §一/§四/§六/§七)。
+//
+// 分工红线(与 lead 裁决对齐):
+//   - 通道 B 只写 request_log / request_content;绝不写 daily_usage /
+//     usage_hourly / collector_checkpoints / usage_gaps(那是通道 A 的)。
+//   - 单源切换:auto/on 探测通过 → /api/monitor(每模型 100 条环)是唯一明细
+//     行源,requests[](12 条)停产行(OnMetrics 照常维护 seen/lastSeq 供缺口
+//     检测);回退(404/401/形状不符/on 不可用)→ requests[] 是行源。deque(100)
+//     ⊇ ring(12),首次列表拉取无缝接棒,不丢不重(主键 <instance>:<hex> 幂等)。
+//   - 去重(§七):明细主键 = <instance_id>:<hex-id>(compositeRequestID 自动加
+//     前缀,幂等)。只提交终态(completed/error)行;进行中(queued/generating)
+//     不落库;挤出 deque 的进行中请求计入 gap(deque_overflow)。
+//   - 正文(§四):每个新终态 id 拉一次 ?id=X(单飞、每周期 ≤8、404 容忍不重试)
+//     → request_content 侧表(UpsertRequestContent);只存 output/reasoning/
+//     tool_calls(不存 input 全文)。正文 404 → 行照落、正文缺席。
+//   - 自适应频率(§四):唤醒信号免费复用 1s /metrics 的 totals.requests 增量
+//     (chBNoticeMetrics)。活跃 3s / 5min 无增量 30s / 30min 120s。通道 B 故障
+//     独立退避(连续失败降级回退 requests[]),绝不影响通道 A。
+//   - 能力识别(§六,零配置):连接/重连/实例变更探测 GET /api/monitor,按响应
+//     形状(capacity≥12、必需字段、model 字段)记能力;404→回退;401→带 key
+//     重试一次;正文能力一次 ?id= 确认(每会话 ≤1 次成功)。
+//   - 隐私:不保存/打印/SSE 转发正文/API Key。日志只记 id/计数/错误。
+//
+// Ownership: agent-collector。状态在 c.chB(channelBState),guarded by c.mu。
+package basalt
+
+import (
+	"encoding/json"
+	"log"
+	"net/url"
+	"time"
+
+	"tokenmonitor/internal/storage"
+)
+
+// channelBState holds the Phase 3.5 channel B (/api/monitor detail channel)
+// state. Guarded by c.mu. Storage owns request_log/request_content; this is
+// collector-side polling/dedup/capability state.
+type channelBState struct {
+	mode string // "" | "auto" | "on" | "off" (Options.MonitorListEnabled)
+
+	// capability / mode resolution
+	probed      bool // a probe has resolved this session (list or fallback decided)
+	probeDue    bool // probe needed at next pollMonitor (connect edge / instance change / recovery)
+	listActive  bool // /api/monitor is the confirmed sole detail-row source
+	capacity    int  // engine-reported deque capacity (diagnostic)
+	contentOn   bool // ?id= content capability confirmed (output/reasoning/tool_calls)
+	contentDone bool // content capability probed once (success or refusal) — §六 ≤1 confirmation
+
+	// polling cadence
+	lastListAt   time.Time // last successful /api/monitor list fetch (interval gate)
+	lastActivity int64     // unix ms of last observed activity (wake signal)
+	adaptiveSecs int       // last-computed ladder step (3/30/120), refreshed at list-poll time for ChannelBStatus
+	lastTotals   float64   // last /metrics totals.requests (activity delta detection)
+	totalsKnown  bool      // lastTotals is valid
+	failures     int       // consecutive list-fetch failures (degradation)
+	reprobeAfter time.Time // retry the probe at/after this instant (degraded recovery)
+	lastError    *string   // last channel-B error (display; nil = healthy)
+
+	// dedup / tracking (keyed by hex id; reset on instance change)
+	instanceID  string
+	seen        map[string]struct{}     // terminal hex ids already committed/queued
+	inProgress  map[string]int64        // in-flight hex id → first-seen unix ms (deque-eviction detection)
+	pendingRows []storage.RequestLogRow // requests[] rows buffered while the probe is pending
+
+	// content queue
+	contentQueue    []string // terminal hex ids awaiting a ?id= fetch
+	contentInFlight bool
+}
+
+// chBWantsList reports whether channel B should try the /api/monitor list
+// source (mode auto/on and a DB is wired). off / no-DB → requests[] rows only.
+func (c *BasaltCollector) chBWantsList() bool {
+	return c.db != nil && c.chB.mode != "off"
+}
+
+// chBNoteError records the latest channel-B error for display (ChannelBStatus).
+func (c *BasaltCollector) chBNoteError(err error) {
+	msg := err.Error()
+	c.chB.lastError = &msg
+}
+
+// chBAdaptiveSecs computes the current adaptive list-poll interval (contract
+// §四): active 3s / quiet(≥5min no increment) 30s / idle(≥30min) 120s.
+func (c *BasaltCollector) chBAdaptiveSecs(now time.Time) int {
+	if c.chB.lastActivity == 0 {
+		return 120 // no activity ever observed → idle
+	}
+	idleMS := now.UnixMilli() - c.chB.lastActivity
+	switch {
+	case idleMS < 5*60*1000:
+		return 3
+	case idleMS < 30*60*1000:
+		return 30
+	default:
+		return 120
+	}
+}
+
+// chBAdaptiveReport renders the adaptive interval for ChannelBStatus: the real
+// 3/30/120 ladder while the list is the source; the /metrics cadence (the
+// effective detail cadence) when channel B fell back to requests[]. Caller
+// holds c.mu.
+func (c *BasaltCollector) chBAdaptiveReport() int {
+	if c.chB.listActive {
+		return c.chB.adaptiveSecs
+	}
+	return int(c.engineMS / 1000)
+}
+
+// chBNoticeMetrics feeds the /metrics totals.requests cumulative value into
+// channel B's activity wake signal (contract §四: 唤醒信号免费复用 1s /metrics
+// 的 totals.requests 增量). Called from applyMetricsResultLocked under c.mu.
+// A rising counter (or the first observation) refreshes lastActivity → the
+// adaptive ladder snaps back to the 3s active step; a quiet engine decays to
+// 30s/120s on its own. Channel A reads the same counter via its own path; this
+// only touches chB state.
+func (c *BasaltCollector) chBNoticeMetrics(now time.Time) {
+	ae, ok := c.eng.(accountingEngine)
+	if !ok {
+		return
+	}
+	req, _, _, _ := ae.CounterBaselines()
+	if req == nil {
+		return
+	}
+	if !c.chB.totalsKnown || *req > c.chB.lastTotals {
+		c.chB.lastActivity = now.UnixMilli() // activity → active ladder
+	}
+	c.chB.lastTotals = *req
+	c.chB.totalsKnown = true
+}
+
+// ---------------------------------------------------------------------------
+// Tick stage
+// ---------------------------------------------------------------------------
+
+// pollMonitor runs the Phase 3.5 channel B pass: capability probe (when due),
+// adaptive-interval list poll, and bounded content fetches. Fetches run outside
+// c.mu (same single-flight pattern as pollMetrics); state mutation re-locks.
+// Channel B failures are isolated — they never touch the connection state
+// machine or channel A (contract §四: 通道 B 故障独立退避).
+func (c *BasaltCollector) pollMonitor(now time.Time) {
+	c.mu.Lock()
+	if !c.chBWantsList() || c.monitorInFlight {
+		c.mu.Unlock()
+		return
+	}
+	probeDue := c.chB.probeDue
+	c.monitorInFlight = true
+	c.monitorDone = make(chan struct{})
+	c.mu.Unlock()
+
+	c.chBRunPass(now, probeDue)
+
+	c.mu.Lock()
+	c.monitorInFlight = false
+	close(c.monitorDone)
+	c.mu.Unlock()
+}
+
+// chBRunPass performs the probe (when due) + list poll + content poll. The
+// probe's list response doubles as the first list poll; content runs after.
+func (c *BasaltCollector) chBRunPass(now time.Time, probeDue bool) {
+	if probeDue {
+		c.chBProbe(now)
+	}
+	c.chBListPoll(now)
+	c.chBContentPoll(now)
+}
+
+// ---------------------------------------------------------------------------
+// capability probe (§六)
+// ---------------------------------------------------------------------------
+
+// chBProbe probes GET /api/monitor shape (connect/reconnect/instance-change/
+// recovery). 200 + valid envelope → list source active (the response doubles as
+// the first list poll). 404 → fall back to requests[]. 401 → retry once with
+// the key (client already sends it; a second 401 means the key is rejected).
+// Transient errors → keep the current source and retry after reprobeAfter.
+func (c *BasaltCollector) chBProbe(now time.Time) {
+	c.mu.Lock()
+	c.chB.probeDue = false
+	c.chB.reprobeAfter = time.Time{}
+	c.mu.Unlock()
+
+	res := c.fetchSync(c.ctx, "/api/monitor")
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if res.err != nil {
+		if res.err.Kind == ErrAuth && c.chB.mode != "on" {
+			// 401 → retry once with the key (the client already attaches it;
+			// a second attempt covers a transient auth-state race).
+			c.mu.Unlock()
+			res2 := c.fetchSync(c.ctx, "/api/monitor")
+			c.mu.Lock()
+			if res2.err == nil {
+				c.chBProbeAccepted(res2, now)
+				return
+			}
+			res = res2
+		}
+		if res.err.Status == 404 {
+			c.chBProbeFallback("engine has no /api/monitor (404)", now)
+			return
+		}
+		if res.err.Kind == ErrAuth {
+			c.chBProbeFallback("engine rejected the API key for /api/monitor (401)", now)
+			return
+		}
+		// Transient (network/5xx/timeout): keep the current source, retry later.
+		c.chB.failures++
+		c.chB.reprobeAfter = now.Add(60 * time.Second)
+		c.chBNoteError(res.err)
+		return
+	}
+	c.chBProbeAccepted(res, now)
+}
+
+// chBProbeAccepted validates the probe envelope and activates the list source.
+// Caller holds c.mu.
+func (c *BasaltCollector) chBProbeAccepted(res *fetchResult, now time.Time) {
+	env, ok := chBShapeCheck(res.body)
+	if !ok {
+		c.chBProbeFallback("GET /api/monitor shape mismatch (missing requests/capacity/in_flight)", now)
+		return
+	}
+	c.chB.probed = true
+	c.chB.listActive = true
+	c.chB.capacity = int(*env.Capacity) // shape check guarantees non-nil
+	c.chB.failures = 0
+	c.chB.lastError = nil
+	c.chB.adaptiveSecs = c.chBAdaptiveSecs(now)
+	// The list takes over as the sole row source: deque(100) ⊇ ring(12), so any
+	// requests[] rows buffered while the probe was pending are superseded (the
+	// list contains the same requests) — drop them to avoid double-committing.
+	c.chB.pendingRows = nil
+	// The probe's list response IS the first list poll — consume it now.
+	c.chBApplyList(env, now)
+	c.chB.lastListAt = now // the probe already fetched this window; don't re-poll
+	log.Printf("basalt: channel B list source active (/api/monitor capacity=%d)", c.chB.capacity)
+}
+
+// chBProbeFallback degrades channel B to the requests[] row source. In "on"
+// mode a definitive 404/401/shape failure is fatal (stay on requests[]); a
+// transient error keeps probing. Caller holds c.mu.
+func (c *BasaltCollector) chBProbeFallback(reason string, now time.Time) {
+	c.chB.probed = true
+	c.chB.listActive = false
+	c.chB.failures++
+	c.chB.reprobeAfter = now.Add(60 * time.Second)
+	c.chBNoteError(errString(reason))
+	log.Printf("basalt: channel B fallback to requests[]: %s", reason)
+	// Drain any rows buffered while the probe was pending → requests[] source.
+	if len(c.chB.pendingRows) > 0 {
+		c.queueRowsLocked(c.chB.pendingRows)
+		c.chB.pendingRows = nil
+	}
+}
+
+// chBShapeCheck validates the /api/monitor list envelope AND the per-record
+// capability shape (contract §六:133: capacity≥12, required field set, model
+// field). An empty list (len==0) is legal — the engine is up with no requests
+// yet — so it passes without any record checks. A non-empty list must carry, on
+// every record, a non-empty id/state/model; terminal records (completed/error)
+// additionally must carry usage/timings/started_at/finished_at (in-progress
+// records legitimately lack those, so they are not checked for them).
+func chBShapeCheck(body []byte) (chBEnvelope, bool) {
+	var env chBEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		return env, false
+	}
+	if env.Requests == nil {
+		return env, false
+	}
+	if env.Capacity == nil || env.InFlight == nil {
+		return env, false
+	}
+	// capacity≥12 hard gate: a deque smaller than the 12-entry requests[] ring
+	// has no advantage → shape mismatch → fall back to requests[].
+	if *env.Capacity < 12 {
+		return env, false
+	}
+	for _, rec := range env.Requests {
+		if strOf(rec["id"]) == "" || strOf(rec["state"]) == "" || strOf(rec["model"]) == "" {
+			return env, false // every record needs a non-empty id/state/model
+		}
+		if isRecordTerminal(rec) {
+			// Terminal records must carry the full row-source field set.
+			if _, ok := rec["usage"]; !ok {
+				return env, false
+			}
+			if _, ok := rec["timings"]; !ok {
+				return env, false
+			}
+			if _, ok := rec["started_at"]; !ok {
+				return env, false
+			}
+			if _, ok := rec["finished_at"]; !ok {
+				return env, false
+			}
+		}
+	}
+	return env, true
+}
+
+// chBEnvelope is the /api/monitor list response (monitor.py:697-705). Fields
+// are exported so encoding/json populates them.
+type chBEnvelope struct {
+	Requests []map[string]any `json:"requests"`
+	InFlight *float64         `json:"in_flight"`
+	Capacity *float64         `json:"capacity"`
+}
+
+// ---------------------------------------------------------------------------
+// adaptive list poll (§四)
+// ---------------------------------------------------------------------------
+
+// chBListPoll polls /api/monitor on the adaptive interval and commits the new
+// terminal rows. Gated by the ladder (3/30/120s) keyed off lastActivity.
+func (c *BasaltCollector) chBListPoll(now time.Time) {
+	c.mu.Lock()
+	// monitorInFlight is NOT checked here: pollMonitor already single-flights the
+	// whole pass (it sets monitorInFlight before calling chBRunPass → chBListPoll),
+	// so it is always true at this point by design.
+	if !c.chBWantsList() || !c.chB.listActive {
+		c.mu.Unlock()
+		return
+	}
+	c.chB.adaptiveSecs = c.chBAdaptiveSecs(now)
+	if !c.chB.lastListAt.IsZero() &&
+		now.Sub(c.chB.lastListAt) < time.Duration(c.chB.adaptiveSecs)*time.Second {
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+
+	res := c.fetchSync(c.ctx, "/api/monitor")
+
+	c.mu.Lock()
+	if res.err != nil {
+		c.chBListFailure(res.err, now)
+		c.mu.Unlock()
+		return
+	}
+	env, ok := chBShapeCheck(res.body)
+	if !ok {
+		c.chBListFailure(errString("GET /api/monitor shape mismatch"), now)
+		c.mu.Unlock()
+		return
+	}
+	c.chB.failures = 0
+	c.chB.lastError = nil
+	c.chB.lastListAt = now
+	c.chBApplyList(env, now)
+	c.mu.Unlock()
+}
+
+// chBListFailure records a list-fetch failure and, in auto mode after repeated
+// failures, degrades to the requests[] source (channel B failure isolation:
+// channel A is untouched). Caller holds c.mu.
+func (c *BasaltCollector) chBListFailure(err error, now time.Time) {
+	c.chB.failures++
+	c.chBNoteError(err)
+	if c.chB.mode == "on" {
+		return // "on": never auto-degrade, just back off and retry
+	}
+	if c.chB.failures >= 5 {
+		c.chB.listActive = false
+		c.chB.reprobeAfter = now.Add(60 * time.Second)
+		log.Printf("basalt: channel B degrading to requests[] after %d list failures", c.chB.failures)
+	}
+}
+
+// chBApplyList processes one /api/monitor list envelope: commit unseen terminal
+// rows, track in-flight ids for deque-eviction detection, enqueue content. The
+// probe's first response and every adaptive poll funnel through here. Caller
+// holds c.mu.
+func (c *BasaltCollector) chBApplyList(env chBEnvelope, now time.Time) {
+	// Instance anchor moved → reset the id-space trackers (new id namespace).
+	if c.chB.instanceID != c.registeredInstance {
+		c.chB.instanceID = c.registeredInstance
+		c.chB.seen = map[string]struct{}{}
+		c.chB.inProgress = map[string]int64{}
+		c.chB.contentQueue = nil
+	}
+	if c.chB.seen == nil {
+		c.chB.seen = map[string]struct{}{}
+	}
+	if c.chB.inProgress == nil {
+		c.chB.inProgress = map[string]int64{}
+	}
+	nowMS := now.UnixMilli()
+
+	// Deque-eviction detection: an in-flight id that vanished from the list was
+	// evicted before reaching a terminal state → gap (never fabricated).
+	current := make(map[string]struct{}, len(env.Requests))
+	var rows []storage.RequestLogRow
+	for _, rec := range env.Requests {
+		hexID, _ := rec["id"].(string)
+		if hexID == "" {
+			continue
+		}
+		current[hexID] = struct{}{}
+		if !isRecordTerminal(rec) {
+			if _, ok := c.chB.inProgress[hexID]; !ok {
+				c.chB.inProgress[hexID] = nowMS
+			}
+			continue // in-progress: not committed, tracked for eviction
+		}
+		if _, done := c.chB.seen[hexID]; done {
+			continue // already committed (idempotent under replay/restart)
+		}
+		c.chB.seen[hexID] = struct{}{}
+		delete(c.chB.inProgress, hexID)
+		rows = append(rows, mapMonitorRecord(rec, c.registeredInstance))
+		c.chB.contentQueue = append(c.chB.contentQueue, hexID)
+	}
+	for hexID, firstSeen := range c.chB.inProgress {
+		if _, ok := current[hexID]; !ok {
+			c.chBEvictionGap(hexID, firstSeen, now)
+			delete(c.chB.inProgress, hexID)
+		}
+	}
+	if len(rows) > 0 {
+		c.queueRowsLocked(rows)
+	}
+	if env.InFlight != nil && *env.InFlight > 0 {
+		c.chB.lastActivity = nowMS // in-flight work = activity (wake signal)
+	}
+}
+
+// chBEvictionGap records a deque_overflow gap: an in-progress request was
+// evicted from the 100-entry deque before completing (contract §七: 挤出
+// deque 的进行中请求计入 gap). firstSeenMS is the unix ms the id was first
+// observed in flight. Caller holds c.mu.
+func (c *BasaltCollector) chBEvictionGap(hexID string, firstSeenMS int64, now time.Time) {
+	if c.db == nil {
+		return
+	}
+	day := now.Format("2006-01-02")
+	note := "in-progress request evicted from the /api/monitor deque before completing (lost, never fabricated)"
+	if _, err := c.db.RecordGap("deque_overflow", c.registeredInstance, day, firstSeenMS, now.UnixMilli(), 1, note, now); err != nil {
+		log.Printf("basalt: record deque_overflow gap: %v", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// content fetch (§四): one ?id= per new terminal id, single-flight, ≤8/tick
+// ---------------------------------------------------------------------------
+
+// chBContentPoll fetches the content (request_content) for queued terminal ids.
+// Single-flight, ≤8 per tick, 404 tolerated (never retried — the row stands
+// without content). The first successful fetch also confirms the content
+// capability (§六: one ?id= confirmation per session). Caller must NOT hold
+// c.mu (fetches run unlocked).
+func (c *BasaltCollector) chBContentPoll(now time.Time) {
+	c.mu.Lock()
+	if !c.chBWantsList() || !c.chB.listActive || c.chB.contentInFlight || len(c.chB.contentQueue) == 0 {
+		c.mu.Unlock()
+		return
+	}
+	// Dequeue up to 8 ids for this tick.
+	n := len(c.chB.contentQueue)
+	if n > 8 {
+		n = 8
+	}
+	ids := make([]string, n)
+	copy(ids, c.chB.contentQueue[:n])
+	c.chB.contentQueue = c.chB.contentQueue[n:]
+	c.chB.contentInFlight = true
+	c.mu.Unlock()
+
+	for _, hexID := range ids {
+		c.chBFetchContent(hexID, now)
+	}
+
+	c.mu.Lock()
+	c.chB.contentInFlight = false
+	c.mu.Unlock()
+}
+
+// chBFetchContent fetches one request's content view and upserts it. 404 →
+// tolerated (row stands, content absent, never retried). Caller runs unlocked.
+func (c *BasaltCollector) chBFetchContent(hexID string, now time.Time) {
+	q := url.Values{}
+	q.Set("id", hexID)
+	res := c.fetchSync(c.ctx, "/api/monitor?"+q.Encode())
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.db == nil {
+		return
+	}
+	if res.err != nil {
+		if res.err.Status == 404 {
+			// 404: content unavailable (evicted / never buffered). Tolerated,
+			// never retried. The list row already stands.
+			return
+		}
+		c.chBNoteError(res.err)
+		return
+	}
+	var rec map[string]any
+	if err := json.Unmarshal(res.body, &rec); err != nil {
+		c.chBNoteError(err)
+		return
+	}
+	// Content capability confirmation (§六): the detail view carries a top-level
+	// "input" key the list view strips. One successful confirmation per session.
+	if !c.chB.contentDone {
+		c.chB.contentDone = true
+		if _, hasInput := rec["input"]; hasInput {
+			c.chB.contentOn = true
+			log.Printf("basalt: channel B content capability confirmed (?id= carries input)")
+		} else {
+			log.Printf("basalt: channel B content unavailable (engine ignores ?id=)")
+		}
+	}
+	row := storage.RequestContentRow{
+		ID:            c.registeredInstance + ":" + hexID,
+		Model:         strOf(rec["model"]),
+		OutputText:    strOf(rec["output"]),
+		ReasoningText: strOf(rec["reasoning"]),
+		ToolCallsJSON: toolCallsJSON(rec["tool_calls"]),
+		CreatedAt:     now.UnixMilli(),
+	}
+	if err := c.db.UpsertRequestContent(row); err != nil {
+		c.chBNoteError(err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// record → request_log row mapping (research §6.6 方案 A)
+// ---------------------------------------------------------------------------
+
+// mapMonitorRecord converts one /api/monitor list record into a request_log
+// row. id = <instance>:<hex> (compositeRequestID is idempotent). Field mapping
+// (research §6.6): usage.prompt_tokens→input, usage.completion_tokens→output,
+// usage.prompt_tokens_details.cached_tokens→cached, timings.prompt_ms+
+// predicted_ms→duration (end-to-end, semantic note in the report),
+// timings.predicted_per_second→decode_tok_s, first_token_s→ttft_ms. state
+// error→failed else completed (cancel/disconnect indistinguishable, §6.6).
+func mapMonitorRecord(rec map[string]any, instanceID string) storage.RequestLogRow {
+	hexID, _ := rec["id"].(string)
+	row := storage.RequestLogRow{
+		ID:               instanceID + ":" + hexID,
+		EngineInstanceID: instanceID,
+		Model:            strOf(rec["model"]),
+		Status:           "completed",
+	}
+	if state, _ := rec["state"].(string); state == "error" {
+		row.Status = "failed"
+	}
+	if started := fnum(rec["started_at"]); started > 0 {
+		row.StartedAt = int64(started * 1000)
+	}
+	if finished := fnum(rec["finished_at"]); finished > 0 {
+		ms := int64(finished * 1000)
+		row.EndedAt = &ms
+	}
+	usage, _ := rec["usage"].(map[string]any)
+	timings, _ := rec["timings"].(map[string]any)
+	input := int64(fnum(usage["prompt_tokens"]))
+	if input == 0 {
+		// usage absent (cancelled request) → fall back to timings token counts.
+		input = int64(fnum(timings["cache_n"]) + fnum(timings["prompt_n"]))
+	}
+	row.InputTokens = input
+	row.OutputTokens = int64(fnum(usage["completion_tokens"]))
+	cached := int64(fnum(mapOf(usage["prompt_tokens_details"])["cached_tokens"]))
+	if cached == 0 {
+		cached = int64(fnum(timings["cache_n"]))
+	}
+	row.CachedTokens = cached
+	if prefill := input - cached; prefill > 0 {
+		row.PrefillTokens = &prefill
+	}
+	// duration: end-to-end wallclock when present, else prompt_ms+predicted_ms.
+	if wall := fnum(rec["wallclock_s"]); wall > 0 {
+		row.DurationMs = int64(wall * 1000)
+	} else {
+		row.DurationMs = int64(fnum(timings["prompt_ms"]) + fnum(timings["predicted_ms"]))
+	}
+	if pps := fnum(timings["predicted_per_second"]); pps > 0 {
+		row.DecodeTokS = &pps
+	}
+	if ttft := fnum(rec["first_token_s"]); ttft > 0 {
+		ms := ttft * 1000 // first_token_s is SECONDS; TTFTMs column is milliseconds
+		row.TTFTMs = &ms
+	}
+	if state, _ := rec["state"].(string); state != "" {
+		row.FinishReason = &state
+	}
+	return row
+}
+
+// isRecordTerminal reports whether a /api/monitor record is in a terminal
+// state (completed/error). queued/generating are in-progress (not committed).
+func isRecordTerminal(rec map[string]any) bool {
+	state, _ := rec["state"].(string)
+	return state == "completed" || state == "error"
+}
+
+// strOf renders a JSON value as a string ("" when absent/not a string).
+func strOf(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
+// mapOf narrows a JSON value to map[string]any (nil when absent/not an object).
+func mapOf(v any) map[string]any {
+	if m, ok := v.(map[string]any); ok {
+		return m
+	}
+	return nil
+}
+
+// fnum renders a JSON number as float64 (0 when absent/not a number).
+func fnum(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	case json.Number:
+		f, _ := n.Float64()
+		return f
+	}
+	return 0
+}
+
+// toolCallsJSON renders a tool_calls value as compact JSON ("" when absent/nil).
+func toolCallsJSON(v any) string {
+	if v == nil {
+		return ""
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// errString adapts a reason string to an error for chBNoteError.
+func errString(s string) error { return &chBReasonError{msg: s} }
+
+type chBReasonError struct{ msg string }
+
+func (e *chBReasonError) Error() string { return e.msg }

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <!-- TokenMonitor favicon(§10 品牌统一)。与 build/icon.svg 完全同源:
+       品牌蓝(#2563EB)圆角方块底 + 三根递增白色圆角柱(token 吞吐意象),
+       与 App.vue 顶栏内联 logo、EXE 图标、任务栏/窗口图标一致。
+       修改时请同步 build/icon.svg 与 scripts/gen-icon.ps1 的产物。 -->
+  <rect x="0" y="0" width="24" height="24" rx="5.333" fill="#2563EB"/>
+  <rect x="3.5" y="13" width="4.4" height="7.5" rx="1.4" fill="#FFFFFF"/>
+  <rect x="9.8" y="8.5" width="4.4" height="12" rx="1.4" fill="#FFFFFF"/>
+  <rect x="16.1" y="4" width="4.4" height="16.5" rx="1.4" fill="#FFFFFF"/>
+</svg>

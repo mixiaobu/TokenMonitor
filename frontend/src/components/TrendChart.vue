@@ -1,0 +1,172 @@
+<script setup lang="ts">
+// TrendChart — Phase 1.5 spec §3 契约:<TrendChart :option :height? :onResize?>
+// 行为契约:
+// - 初始化在 nextTick 且容器有非零尺寸后;容器零尺寸(v-show 隐藏/路由未激活)时
+//   延迟到 ResizeObserver 报告非零尺寸再 init,避免 0×0 canvas;
+// - ResizeObserver 监听容器尺寸立即 resize(并回调 onResize);
+// - 隐藏→显示(v-show/路由切回/document 恢复可见)时主动 resize + 补投暂存 option;
+// - 线系列 connectNulls 未显式设置时强制 false(数据缺口不连线);
+// - option 变化 → setOption(notMerge:false, lazyUpdate:true) 增量更新,刷新不整图重建;
+//   series/yAxis 数量减少时对该组件 replaceMerge,防旧序列残留;
+// - 主题切换:父级以 computed(依赖 useChartTheme(),themeEpoch 驱动)重传新 option,
+//   本组件不感知主题,colors 部分随 option 重建(spec §3「主题重取色」);
+// - document.hidden 时暂停 setOption(暂存),恢复可见一次性刷新;
+// - defineExpose({ resize }) 供父级在特殊时序主动调用。
+import { BarChart, LineChart } from 'echarts/charts'
+import { GridComponent, LegendComponent, MarkLineComponent, TooltipComponent } from 'echarts/components'
+import { init, use, type ECharts, type SetOptionOpts } from 'echarts/core'
+import { CanvasRenderer } from 'echarts/renderers'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+
+use([LineChart, BarChart, GridComponent, TooltipComponent, LegendComponent, MarkLineComponent, CanvasRenderer])
+
+const props = withDefaults(
+  defineProps<{
+    option: Record<string, any>
+    height?: string
+    loading?: boolean
+    /** resize 完成回调(容器尺寸变化/主动 resize 后触发)。 */
+    onResize?: () => void
+  }>(),
+  { height: '280px', loading: false },
+)
+
+const el = ref<HTMLDivElement | null>(null)
+
+let chart: ECharts | null = null
+let ro: ResizeObserver | null = null
+let prevSeriesCount = 0
+let prevYAxisCount = 0
+let pendingOption: Record<string, any> | null = null
+/** 有尚未应用到图表的 option(图表未创建或页面隐藏期间)。 */
+let optionDirty = false
+
+function hasSize(): boolean {
+  return !!el.value && el.value.clientWidth > 0 && el.value.clientHeight > 0
+}
+
+function yAxisAsArray(o: Record<string, any>): unknown[] {
+  if (Array.isArray(o.yAxis)) return o.yAxis
+  return o.yAxis ? [o.yAxis] : []
+}
+
+/** 线系列缺口不连线(spec §3):调用方未显式设置 connectNulls 时强制 false。 */
+function enforceConnectNulls(opt: Record<string, any>): Record<string, any> {
+  if (!Array.isArray(opt.series)) return opt
+  const series = opt.series.map((s: Record<string, any>) =>
+    s && s.type === 'line' && s.connectNulls === undefined ? { ...s, connectNulls: false } : s,
+  )
+  return { ...opt, series }
+}
+
+function applyOption(opt: Record<string, any>) {
+  if (!chart) return
+  const prepared = enforceConnectNulls(opt)
+  const series = Array.isArray(prepared.series) ? prepared.series : []
+  const yAxis = yAxisAsArray(prepared)
+  const replaceMerge: string[] = []
+  if (series.length < prevSeriesCount) replaceMerge.push('series')
+  if (yAxis.length < prevYAxisCount) replaceMerge.push('yAxis')
+  prevSeriesCount = series.length
+  prevYAxisCount = yAxis.length
+  const setOpts: SetOptionOpts = { notMerge: false, lazyUpdate: true }
+  if (replaceMerge.length > 0) setOpts.replaceMerge = replaceMerge
+  chart.setOption({ ...prepared, animation: false }, setOpts)
+}
+
+/**
+ * 同步图表状态:容器非零尺寸且未初始化 → init 并应用待投 option;
+ * 已有 option 待投 → 应用;否则 resize。每次调用后触发 onResize 回调。
+ */
+function syncChart() {
+  if (!chart) {
+    if (!hasSize()) return // 等待 ResizeObserver 报告非零尺寸
+    chart = init(el.value as HTMLDivElement, undefined, { renderer: 'canvas' })
+  }
+  if (optionDirty) {
+    const opt = pendingOption ?? props.option
+    pendingOption = null
+    optionDirty = false
+    applyOption(opt)
+  } else {
+    chart.resize()
+  }
+  props.onResize?.()
+}
+
+function onVisibilityChange() {
+  if (!document.hidden) {
+    // 恢复可见:主动 resize + 补投暂存 option(若有)
+    optionDirty = true
+    syncChart()
+  }
+}
+
+onMounted(async () => {
+  await nextTick()
+  if (!el.value) return
+  optionDirty = true // 首帧 option 待投
+  ro = new ResizeObserver(() => {
+    syncChart()
+  })
+  ro.observe(el.value)
+  syncChart() // 容器已有非零尺寸则立即 init+应用
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+
+watch(
+  () => props.option,
+  (opt) => {
+    if (document.hidden) {
+      pendingOption = opt
+      optionDirty = true
+      return
+    }
+    if (!chart) {
+      // 容器仍零尺寸:暂存,待 ResizeObserver 非零回调时应用
+      pendingOption = opt
+      optionDirty = true
+      return
+    }
+    applyOption(opt)
+  },
+)
+
+/** 供父级主动触发 resize(特殊时序,如自定义 tab 切换)。 */
+function resize() {
+  syncChart()
+}
+
+defineExpose({ resize })
+
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  ro?.disconnect()
+  ro = null
+  chart?.dispose()
+  chart = null
+})
+</script>
+
+<template>
+  <div
+    ref="el"
+    class="trend-chart"
+    :class="{ 'is-loading': loading }"
+    :style="{ height }"
+    role="img"
+    aria-label="趋势图"
+  />
+</template>
+
+<style scoped>
+.trend-chart {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  transition: opacity 140ms ease;
+}
+.trend-chart.is-loading {
+  opacity: 0.55;
+}
+</style>

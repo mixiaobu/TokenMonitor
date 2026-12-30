@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <!-- TokenMonitor 应用图标源文件(§10)。
+       设计:品牌蓝(#2563EB,design-system.md --brand)圆角方块底 + 三根递增白色圆角柱
+       (token 吞吐意象)。柱体几何与 frontend/src/App.vue 顶栏内联 logo 完全一致
+       (24 网格,rect 3.5/9.8/16.1),保证 EXE 图标、任务栏、窗口、favicon 与界面
+       品牌标志统一。本文件为矢量源;位图产物由 scripts/gen-icon.ps1 生成:
+       build/appicon.png(1024px,Wails 窗口图标源)+ build/windows/icon.ico
+       (16/24/32/48/64/128/256 多尺寸,EXE 资源)。 -->
+  <rect x="0" y="0" width="24" height="24" rx="5.333" fill="#2563EB"/>
+  <rect x="3.5" y="13" width="4.4" height="7.5" rx="1.4" fill="#FFFFFF"/>
+  <rect x="9.8" y="8.5" width="4.4" height="12" rx="1.4" fill="#FFFFFF"/>
+  <rect x="16.1" y="4" width="4.4" height="16.5" rx="1.4" fill="#FFFFFF"/>
+</svg>
