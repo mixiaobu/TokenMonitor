@@ -1,18 +1,34 @@
-// 用量页刷新合并原语测试(契约 v1.0.2 §2/§5/§6):
-// 全量失效粘滞、最大等待合并(高频不无限推迟)、在途去重(脏补发/不重叠/不饿死)。
+// 用量页刷新合并原语测试(契约 v1.0.2 §2/§3/§5/§6):
+// 全量失效粘滞、聚合标志合并、最大等待合并(高频不无限推迟)、在途去重
+// (脏补发/不重叠/不饿死/whenIdle)、七类更新判定、聚合门控矩阵、钳页、
+// 校准去重(cancel + 校准期间缓冲 + 完成后一次增量 flush)。
 // 事件注入用假时钟模拟,不请求真实后端。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  classifyBaselineReset,
+  classifyUsageEvent,
   createDedupRunner,
   createInvalidationBuffer,
   createMergeScheduler,
   intersectsQueryRange,
+  isForcedUpdate,
+  planAggregationRefresh,
+  clampPageToTotal,
+  type AggregationRefreshInput,
   type UsageUpdatedLike,
   type InvalidationSnapshot,
 } from '../refreshMerge'
 
-function ev(dates: string[], historyChanged = false): UsageUpdatedLike {
-  return { affected_dates: dates, request_history_changed: historyChanged }
+function ev(
+  dates: string[],
+  historyChanged = false,
+  aggregatesChanged?: boolean,
+): UsageUpdatedLike {
+  return {
+    affected_dates: dates,
+    request_history_changed: historyChanged,
+    aggregates_changed: aggregatesChanged,
+  }
 }
 
 describe('createInvalidationBuffer(全量失效三态合并,契约 §5)', () => {
@@ -31,7 +47,12 @@ describe('createInvalidationBuffer(全量失效三态合并,契约 §5)', () => 
     const buf = createInvalidationBuffer()
     buf.merge(ev([], true))
     const first = buf.take()
-    expect(first).toEqual({ allInvalidated: true, affectedDates: [], historyChanged: true })
+    expect(first).toEqual({
+      allInvalidated: true,
+      affectedDates: [],
+      historyChanged: true,
+      aggregatesChanged: true, // 字段缺省 → 视为聚合有变(保守)
+    })
     // 复位后:清空后立即新增 → 新的具体日期事件,不携带旧全量
     buf.merge(ev(['2027-01-01']))
     const second = buf.take()
@@ -53,14 +74,37 @@ describe('createInvalidationBuffer(全量失效三态合并,契约 §5)', () => 
     buf.merge(ev([], true))
     buf.reset()
     expect(buf.hasPending).toBe(false)
-    expect(buf.take()).toEqual({ allInvalidated: false, affectedDates: [], historyChanged: false })
+    expect(buf.take()).toEqual({
+      allInvalidated: false,
+      affectedDates: [],
+      historyChanged: false,
+      aggregatesChanged: false,
+    })
   })
 
   it('intersectsQueryRange:全量恒交集;具体日期按字典序判交集', () => {
-    expect(intersectsQueryRange({ allInvalidated: true, affectedDates: [], historyChanged: false }, '2026-12-01', '2026-12-31')).toBe(true)
-    expect(intersectsQueryRange({ allInvalidated: false, affectedDates: ['2026-12-25'], historyChanged: false }, '2026-12-01', '2026-12-31')).toBe(true)
-    expect(intersectsQueryRange({ allInvalidated: false, affectedDates: ['2026-11-30'], historyChanged: false }, '2026-12-01', '2026-12-31')).toBe(false)
-    expect(intersectsQueryRange({ allInvalidated: false, affectedDates: [], historyChanged: false }, '2026-12-01', '2026-12-31')).toBe(false)
+    expect(intersectsQueryRange({ allInvalidated: true, affectedDates: [], historyChanged: false, aggregatesChanged: true }, '2026-12-01', '2026-12-31')).toBe(true)
+    expect(intersectsQueryRange({ allInvalidated: false, affectedDates: ['2026-12-25'], historyChanged: false, aggregatesChanged: true }, '2026-12-01', '2026-12-31')).toBe(true)
+    expect(intersectsQueryRange({ allInvalidated: false, affectedDates: ['2026-11-30'], historyChanged: false, aggregatesChanged: true }, '2026-12-01', '2026-12-31')).toBe(false)
+    expect(intersectsQueryRange({ allInvalidated: false, affectedDates: [], historyChanged: false, aggregatesChanged: false }, '2026-12-01', '2026-12-31')).toBe(false)
+  })
+
+  it('聚合标志合并:任一事件非显式 false → 聚合有变;全部显式 false → 聚合未变', () => {
+    const buf = createInvalidationBuffer()
+    // 字段缺省(旧后端)→ 视为有变
+    buf.merge(ev(['2026-12-30']))
+    expect(buf.take().aggregatesChanged).toBe(true)
+    // 显式 false + 显式 true 同窗 → 有变
+    buf.merge(ev(['2026-12-30'], false, false))
+    buf.merge(ev(['2026-12-31'], false, true))
+    expect(buf.take().aggregatesChanged).toBe(true)
+    // 全部显式 false → 未变(即使含全量失效:仅清理请求记录)
+    buf.merge(ev([], false, false))
+    buf.merge(ev(['2026-12-29'], true, false))
+    const snap = buf.take()
+    expect(snap.aggregatesChanged).toBe(false)
+    expect(snap.allInvalidated).toBe(true)
+    expect(snap.historyChanged).toBe(true)
   })
 })
 
@@ -198,6 +242,21 @@ describe('createMergeScheduler(带最大等待的合并,契约 §2)', () => {
     vi.advanceTimersByTime(10_000)
     expect(flushes).toBe(0)
   })
+
+  it('cancel 取消待合并窗口:取消后不 flush;取消后可再 push 开新窗口', () => {
+    let flushes = 0
+    const sched = createMergeScheduler({ windowMs: 250, onFlush: () => (flushes += 1) })
+    sched.push()
+    expect(sched.pending).toBe(true)
+    sched.cancel()
+    expect(sched.pending).toBe(false)
+    vi.advanceTimersByTime(1000)
+    expect(flushes).toBe(0) // 已取消:到点也不 flush
+    sched.push() // 校准结束后的增量 flush:开新窗口
+    vi.advanceTimersByTime(250)
+    expect(flushes).toBe(1)
+    sched.dispose()
+  })
 })
 
 describe('createDedupRunner(单资源在途去重,契约 §6)', () => {
@@ -299,5 +358,251 @@ describe('createDedupRunner(单资源在途去重,契约 §6)', () => {
     await runner.trigger() // 恢复
     expect(runner.inFlight).toBe(false)
     runner.dispose()
+  })
+
+  it('whenIdle:无在途立即 resolve;在途时等待任务与脏补发全部结束', async () => {
+    let runs = 0
+    const runner = createDedupRunner(async () => {
+      runs += 1
+      await new Promise((r) => setTimeout(r, 5))
+    })
+    await runner.whenIdle() // 无在途 → 立即
+    const p = runner.trigger()
+    runner.trigger() // 置脏(补发一轮)
+    let idle = false
+    const idlePromise = runner.whenIdle().then(() => {
+      idle = true
+    })
+    await p
+    await idlePromise
+    expect(idle).toBe(true)
+    expect(runs).toBe(2) // 首轮 + 脏补发轮全部结束
+    expect(runner.inFlight).toBe(false)
+    runner.dispose()
+  })
+})
+
+describe('七类更新判定(契约 §3)', () => {
+  it('事件级分类:缺口 > 清理失效 > 普通增量', () => {
+    expect(classifyUsageEvent(['2026-12-30'], false)).toBe('incremental') // ①
+    expect(classifyUsageEvent([], false)).toBe('cleanup') // ② 清理失效(全量失效)
+    expect(classifyUsageEvent(['2026-12-30'], true)).toBe('gap') // ③ 漏帧(优先级最高)
+    expect(classifyUsageEvent([], true)).toBe('gap')
+  })
+
+  it('hello 基线重置分类:回落 → 重启;延续/首连 → 重连', () => {
+    expect(classifyBaselineReset(50, 1)).toBe('restart') // ⑤ 进程计数归 1
+    expect(classifyBaselineReset(50, 51)).toBe('reconnect') // ④ 计数延续
+    expect(classifyBaselineReset(50, 50)).toBe('reconnect') // ④ 基线未变(重连)
+    expect(classifyBaselineReset(0, 1)).toBe('reconnect') // 首连基线:无重启证据
+  })
+
+  it('强制类判定:②-⑦ 强制,① 增量', () => {
+    const forced = ['cleanup', 'gap', 'reconnect', 'restart', 'dayChange', 'foreground'] as const
+    for (const kind of forced) expect(isForcedUpdate(kind)).toBe(true)
+    expect(isForcedUpdate('incremental')).toBe(false)
+  })
+})
+
+describe('聚合标志门控矩阵(契约 §2 消费侧)', () => {
+  function plan(over: Partial<AggregationRefreshInput>) {
+    return planAggregationRefresh({
+      aggregatesChanged: true,
+      allInvalidated: false,
+      intersects: true,
+      rangeHasToday: true,
+      completenessChanged: false,
+      historyChanged: false,
+      ...over,
+    })
+  }
+
+  it('①普通增量(聚合有变 + 交集):刷 summary/trend/hourly/daily;status 不刷', () => {
+    const p = plan({})
+    expect(p.refreshSummary).toBe(true)
+    expect(p.refreshTrend).toBe(true)
+    expect(p.refreshDaily).toBe(true)
+    expect(p.refreshHourly).toBe(true) // rangeHasToday
+    expect(p.refreshStatus).toBe(false)
+    expect(p.refreshRequests).toBe(false)
+  })
+
+  it('聚合有变但无交集(看历史日期):聚合全不刷;含今日才刷 hourly', () => {
+    const p = plan({ intersects: false, rangeHasToday: false })
+    expect(p.refreshSummary).toBe(false)
+    expect(p.refreshTrend).toBe(false)
+    expect(p.refreshDaily).toBe(false)
+    expect(p.refreshHourly).toBe(false)
+    const withToday = plan({ intersects: false, rangeHasToday: false, allInvalidated: true })
+    expect(withToday.refreshHourly).toBe(true) // 全量失效无条件刷 hourly
+  })
+
+  it('completeness 变化 → status;与聚合标志无关', () => {
+    const p = plan({ aggregatesChanged: false, intersects: false, completenessChanged: true })
+    expect(p.refreshStatus).toBe(true)
+    expect(p.refreshSummary).toBe(false)
+  })
+
+  it('request_history_changed → 明细刷新,独立于聚合标志', () => {
+    const p = plan({ aggregatesChanged: false, intersects: false, historyChanged: true })
+    expect(p.refreshRequests).toBe(true)
+    expect(p.refreshSummary).toBe(false)
+    const q = plan({ historyChanged: true })
+    expect(q.refreshRequests).toBe(true)
+  })
+
+  it('全量失效(清理 history/all:aggregates_changed=true):全刷', () => {
+    const p = plan({ allInvalidated: true, intersects: true, historyChanged: true })
+    expect(p.refreshSummary).toBe(true)
+    expect(p.refreshTrend).toBe(true)
+    expect(p.refreshDaily).toBe(true)
+    expect(p.refreshHourly).toBe(true)
+    expect(p.refreshStatus).toBe(true) // 全量失效 → status
+    expect(p.refreshRequests).toBe(true)
+  })
+
+  it('组合语义裁定:仅清理请求记录(aggregates_changed=false + 全量失效)→ 不清空每日汇总', () => {
+    // requests-only 清理:聚合未变;affected_dates 可为空(全量失效形态)。
+    // 保证:不刷 summary/trend/hourly/daily;historyChanged 刷明细;全量失效刷 status。
+    const p = plan({
+      aggregatesChanged: false,
+      allInvalidated: true,
+      intersects: true,
+      rangeHasToday: true,
+      historyChanged: true,
+    })
+    expect(p.refreshSummary).toBe(false)
+    expect(p.refreshTrend).toBe(false)
+    expect(p.refreshDaily).toBe(false)
+    expect(p.refreshHourly).toBe(false)
+    expect(p.refreshStatus).toBe(true)
+    expect(p.refreshRequests).toBe(true)
+  })
+
+  it('通道B 仅明细提交(aggregates_changed=false + 具体日期 + 有交集):聚合不刷', () => {
+    const p = plan({
+      aggregatesChanged: false,
+      allInvalidated: false,
+      intersects: true,
+      rangeHasToday: true,
+      historyChanged: true,
+    })
+    expect(p.refreshSummary).toBe(false)
+    expect(p.refreshDaily).toBe(false)
+    expect(p.refreshHourly).toBe(false)
+    expect(p.refreshRequests).toBe(true)
+  })
+
+  it('旧后端字段缺省:缓冲按「有变」处理 → 行为与升级前一致(保守全刷)', () => {
+    const buf = createInvalidationBuffer()
+    buf.merge(ev(['2026-12-30'], true)) // 无 aggregates_changed 字段
+    const snap = buf.take()
+    const p = plan({
+      aggregatesChanged: snap.aggregatesChanged,
+      allInvalidated: snap.allInvalidated,
+      intersects: true,
+      rangeHasToday: true,
+      historyChanged: snap.historyChanged,
+    })
+    expect(snap.aggregatesChanged).toBe(true)
+    expect(p.refreshSummary).toBe(true)
+    expect(p.refreshRequests).toBe(true)
+  })
+})
+
+describe('clampPageToTotal(强制重取后的钳页,契约 §3)', () => {
+  it('total==0 → 回第 1 页(空态)', () => {
+    expect(clampPageToTotal(3, 0, 14)).toBe(1)
+    expect(clampPageToTotal(1, 0, 14)).toBe(1)
+  })
+
+  it('页码超出最大页 → 钳到最后有效页', () => {
+    expect(clampPageToTotal(5, 30, 14)).toBe(3) // maxPage=3(30/14→3)
+    expect(clampPageToTotal(9, 29, 14)).toBe(3)
+    expect(clampPageToTotal(2, 15, 14)).toBe(2) // 恰好满页:不钳
+  })
+
+  it('范围内页码不变;非法页码兜底为 1', () => {
+    expect(clampPageToTotal(2, 100, 14)).toBe(2)
+    expect(clampPageToTotal(1, 100, 14)).toBe(1)
+    expect(clampPageToTotal(0, 100, 14)).toBe(1)
+    expect(clampPageToTotal(-3, 100, 14)).toBe(1)
+  })
+})
+
+describe('校准与增量去重(契约 §3:禁止立即全量 + 延迟重复增量)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /**
+   * 模拟 UsageView 的校准流程(纯逻辑等价):
+   * 事件 → 缓冲+开窗口;强制校准 → cancel+take+calibrating;
+   * 校准期间事件 → 只缓冲不开窗口;校准完成 → 缓冲非空 push 一次。
+   */
+  it('强制校准取消待合并窗口;校准期间事件缓冲;完成后仅一次增量 flush', () => {
+    const buf = createInvalidationBuffer()
+    let flushes = 0
+    let calibrating = false
+    const sched = createMergeScheduler({
+      windowMs: 250,
+      onFlush: () => {
+        flushes += 1
+        buf.take()
+      },
+    })
+    // t=0:普通增量事件 → 开窗口
+    buf.merge(ev(['2026-12-30']))
+    sched.push()
+    // t=100:缺口事件到达 → 强制校准:取消窗口 + 取走缓冲(被全量接管)
+    vi.advanceTimersByTime(100)
+    sched.cancel()
+    buf.take()
+    calibrating = true
+    expect(calibrating).toBe(true)
+    // 校准期间(模拟 HTTP 在途)到达两个事件:只缓冲,不开窗口
+    buf.merge(ev(['2026-12-31'], true))
+    buf.merge(ev([], false, false)) // requests-only 清理
+    expect(sched.pending).toBe(false)
+    // 旧行为(无去重):校准前窗口未被取消 → t=250 会再 flush 一次(重复增量)
+    // t=300:校准完成 → 缓冲非空 → 开一次增量窗口
+    vi.advanceTimersByTime(200)
+    expect(flushes).toBe(0) // 原窗口已取消:不 flush
+    calibrating = false
+    expect(calibrating).toBe(false)
+    if (buf.hasPending) sched.push()
+    vi.advanceTimersByTime(250)
+    expect(flushes).toBe(1) // 仅一次增量 flush(无重复)
+    // 校准完成后缓冲已 take,无新事件 → 不再 flush
+    vi.advanceTimersByTime(5000)
+    expect(flushes).toBe(1)
+    sched.dispose()
+  })
+
+  it('校准完成后缓冲为空 → 不开窗口(无空 flush)', () => {
+    const buf = createInvalidationBuffer()
+    let flushes = 0
+    const sched = createMergeScheduler({
+      windowMs: 250,
+      onFlush: () => (flushes += 1),
+    })
+    sched.cancel()
+    buf.take()
+    // 校准期间无事件到达
+    if (buf.hasPending) sched.push()
+    vi.advanceTimersByTime(1000)
+    expect(flushes).toBe(0)
+    sched.dispose()
+  })
+
+  it('隐藏期间事件丢弃后,回前台强制校准不依赖缓冲(语义兜底)', () => {
+    const buf = createInvalidationBuffer()
+    // 隐藏:事件不 merge(视图层 document.hidden 早退);回前台 forcedRefresh 全量重取。
+    buf.reset()
+    expect(buf.hasPending).toBe(false)
+    // 强制校准路径不读缓冲内容(全量重取当前查询条件)——缓冲仅影响 flush 与否。
   })
 })

@@ -9,6 +9,10 @@
 // 移动(<768,design-system §6):卡片折叠态=时间+状态;次要 KV(模型+指标)默认收起,
 // <details> 行内展开(原生 details,无额外 JS)。
 // 长模型名 ellipsis+title;数字 tabular-nums;不可得值「—」;TTFT=null→「—」(title 给完整 ms)。
+// 刷新双信号(契约 v1.0.2 §3):incrementalToken 仅「第一页 + started_at 降序」时
+// 自动刷新(阅读旧记录视口稳定);forcedToken 无论页码/排序/筛选重取当前查询条件,
+// 响应后钳页(超出最大页 → 最后一个有效页;total==0 → 回第 1 页+空态;已删记录不再显示)。
+// 卸载安全(契约 §4):disposed + seq 双守卫,dispose 后在途响应不写 ref。
 import { computed, onUnmounted, ref, watch } from 'vue'
 import DataTable from '@/components/DataTable.vue'
 import Badge from '@/components/Badge.vue'
@@ -18,15 +22,17 @@ import { useEngineStore } from '@/stores/engine'
 import { ApiError, getUsageRequests } from '@/api/client'
 import { formatDuration, formatExactInteger, formatThroughput } from '@/utils/format'
 import { fmtDateTime, fmtMsHuman, REQUEST_STATUS_TEXT } from './format'
-import { createDedupRunner } from './refreshMerge'
+import { clampPageToTotal, createDedupRunner } from './refreshMerge'
 import type { RequestLogItem } from '@/api/types'
 import UsagePager from './UsagePager.vue'
 
 const props = defineProps<{
   from: string
   to: string
-  /** usage_updated 增量刷新信号:仅「第一页 + 最新排序」时自动刷新,其余保持视口。 */
-  refreshToken?: number
+  /** 增量刷新信号(①普通增量):仅「第一页 + started_at 降序」时自动刷新,其余保持视口。 */
+  incrementalToken?: number
+  /** 强制校准信号(②-⑦):无论页码/排序/筛选重取当前查询条件(保留全部条件),响应后钳页。 */
+  forcedToken?: number
 }>()
 
 const PAGE_SIZE = 20
@@ -66,6 +72,9 @@ const recordHintTitle = computed(() =>
 // 筛选:''=全部。status 限定三值;model 精确匹配(选项=已见模型+引擎当前模型)。
 const modelFilter = ref('')
 const statusFilter = ref('')
+
+/** 卸载标志(契约 §4):dispose 后在途响应一律不写 ref。 */
+let disposed = false
 
 // 列序(design-system §6):规格 8 列按规格相对顺序(状态在最后),扩展列就近插入。
 const columns = [
@@ -120,23 +129,30 @@ async function load(): Promise<void> {
         ? (statusFilter.value as 'completed' | 'interrupted' | 'failed')
         : undefined,
     })
-    if (my !== seq) return
-    rows.value = res.page.items
+    if (my !== seq || disposed) return
     total.value = res.page.total
+    // 强制重取后钳页(契约 §3):页码超出最大页 → 钳到最后一个有效页并补发一次
+    // (watch([page…]) 触发,task 闭包读取钳后页码);已删记录不得继续显示。
+    const clamped = clampPageToTotal(page.value, res.page.total, PAGE_SIZE)
+    if (clamped !== page.value) {
+      page.value = clamped
+      return
+    }
+    rows.value = res.page.items
     recorded.value = res.recorded ?? null
     confirmable.value = res.confirmable ?? null
     for (const r of res.page.items) {
       if (r.model) seenModels.value.add(r.model)
     }
   } catch (e) {
-    if (my !== seq) return
+    if (my !== seq || disposed) return
     rows.value = []
     total.value = 0
     recorded.value = null
     confirmable.value = null
     error.value = e instanceof ApiError ? e.message : '网络请求失败,请稍后重试'
   } finally {
-    if (my === seq) loading.value = false
+    if (my === seq && !disposed) loading.value = false
   }
 }
 
@@ -146,7 +162,10 @@ const runner = createDedupRunner(load)
 function triggerLoad(): void {
   void runner.trigger()
 }
-onUnmounted(() => runner.dispose())
+onUnmounted(() => {
+  disposed = true
+  runner.dispose()
+})
 
 // 排序约定与 DataTable 组件一致:首次点击某 key → desc;重复点击同 key → 切换 asc/desc。
 function onSort(key: string): void {
@@ -175,13 +194,24 @@ watch([() => props.from, () => props.to, modelFilter, statusFilter], () => {
 })
 watch([page, sortKey, sortOrder], () => triggerLoad())
 
-// 事件驱动增量刷新:仅第一页按最新排序时允许自动插入/刷新最新记录;
+// 增量刷新信号(①):仅第一页按最新排序时允许自动插入/刷新最新记录;
 // 翻页/筛选/阅读旧记录时保持视口(不跳页、不清筛选、不滚顶、不重置分页)。
 watch(
-  () => props.refreshToken,
+  () => props.incrementalToken,
   () => {
     if (page.value !== 1) return
     if (sortKey.value !== 'started_at' || sortOrder.value !== 'desc') return
+    triggerLoad()
+  },
+)
+
+// 强制校准信号(②-⑦;契约 §3):无论页码/排序/筛选,重取当前查询条件的有效数据
+// (保留全部条件);响应后钳页——超出最大页钳到最后有效页,
+// total==0 钳回第 1 页(空态由 rows/total 渲染)。
+watch(
+  () => props.forcedToken,
+  () => {
+    if (disposed) return
     triggerLoad()
   },
 )

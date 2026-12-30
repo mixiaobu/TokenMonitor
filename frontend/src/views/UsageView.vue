@@ -1,15 +1,19 @@
 <script setup lang="ts">
 // 用量页:日期范围筛选 → 汇总卡 → 今日小时趋势 → Token 趋势 → 明细(每日统计/请求记录)
 // → 引擎累计 vs 监控记录口径面板。数据全部来自契约 usage 端点,前端只渲染不重算。
-// 实时刷新(契约 v1.0.2 §2/§5/§6):SSE usage_updated 事件驱动——
-// 合并:带最大等待(首事件定截止,后续事件只合并内容不推迟),三态失效缓冲
-// (全量失效粘滞 + 具体日期累加 + historyChanged 取或);
-// 资源选择:与查询范围有交集 → summary+trend+daily;含今日或全量 → hourly;
-// completeness 变化 → status;request_history_changed 且请求记录 tab 激活 → requests。
-// 在途:每资源同时一个请求,在途中再触发 → 置脏,完成后用最新状态补发(不重叠、不饿死)。
-// revision 缺口(rev > 已应用+1)→ 除应用事件外额外一次完整校准。
-// 跨天(§4):dayEpoch 变化 → 预设范围按新 serverToday 滑动重算(自定义不变)+ 全量刷新。
-// 明细表按「第一页最新排序」条件自动刷新,翻页/筛选/阅读旧记录时视口稳定。
+// 实时刷新(契约 v1.0.2 §2/§3):SSE usage_updated 事件驱动,七类更新——
+// 强制类(②清理失效 ③漏帧校准 ④SSE重连 ⑤服务端重启 ⑥自然日切换 ⑦回前台校准):
+//   无论第几页/何种排序,重取当前查询条件的有效数据(保留日期筛选/排序/分页);
+//   触发前取消待合并增量窗口(校准与增量去重),校准期间到达的事件缓冲,
+//   校准完成后缓冲非空 → 一次增量 flush(禁止「立即全量 + 延迟重复增量」)。
+// 增量类(①普通增量):合并窗口(带最大等待 + 三态失效缓冲 + 聚合标志),
+//   明细表仅「第一页 + 默认最新排序」时自动刷新,阅读历史时视口稳定。
+// 聚合门控(契约 §2):aggregates_changed=false 且非全量失效 → 不刷 summary/trend/
+//   hourly/daily(仅清理请求记录不清空每日汇总);true 或全量失效 → 按日期交集刷;
+//   request_history_changed → 明细刷新(独立于聚合标志);completeness 变化 → status。
+// 在途:每资源同时一个请求,在途中再触发 → 置脏,完成后用最新状态补发(不重叠、不饿死);
+//   卸载 dispose + seq 守卫:dispose 后在途响应不再写 ref(契约 §4)。
+// 跨天(§4):dayEpoch 变化 → 预设范围按新 serverToday 滑动重算(自定义不变)+ 强制校准。
 // usage/hourly 与 usage/status 端点未上线(404)→ 占位文案,不白屏不报错。
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
@@ -48,11 +52,17 @@ import {
   createInvalidationBuffer,
   createMergeScheduler,
   intersectsQueryRange,
+  classifyBaselineReset,
+  classifyUsageEvent,
+  planAggregationRefresh,
 } from './usage/refreshMerge'
 
 const isMobile = useMobile()
 
 const engineStore = useEngineStore()
+
+/** 卸载标志(契约 §4):dispose 后所有在途响应一律不写 ref(seq 守卫之外的第二道闸)。 */
+let viewDisposed = false
 
 const rangeKey = ref<RangeKey>('today')
 const query = ref<UsageQuery>({ range: 'today' })
@@ -78,14 +88,14 @@ async function loadSummary(): Promise<void> {
   summaryError.value = null
   try {
     const res = await getUsageSummary(query.value)
-    if (my !== summarySeq) return
+    if (my !== summarySeq || viewDisposed) return
     summary.value = res.summary
   } catch (e) {
-    if (my !== summarySeq) return
+    if (my !== summarySeq || viewDisposed) return
     summary.value = null
     summaryError.value = e instanceof ApiError ? e.message : '网络请求失败,请稍后重试'
   } finally {
-    if (my === summarySeq) summaryLoading.value = false
+    if (my === summarySeq && !viewDisposed) summaryLoading.value = false
   }
 }
 
@@ -97,16 +107,16 @@ async function loadTrend(): Promise<void> {
   try {
     // 粒度不传:由后端按范围自动决定(契约 usage/trend);前端按返回 granularity 渲染。
     const res = await getUsageTrend(query.value)
-    if (my !== trendSeq) return
+    if (my !== trendSeq || viewDisposed) return
     trendPoints.value = res.points
     trendGranularity.value = res.granularity
   } catch (e) {
-    if (my !== trendSeq) return
+    if (my !== trendSeq || viewDisposed) return
     trendPoints.value = []
     trendGranularity.value = ''
     trendError.value = e instanceof ApiError ? e.message : '网络请求失败,请稍后重试'
   } finally {
-    if (my === trendSeq) trendLoading.value = false
+    if (my === trendSeq && !viewDisposed) trendLoading.value = false
   }
 }
 
@@ -143,12 +153,12 @@ async function loadHourly(): Promise<void> {
   hourlyLoading.value = true
   try {
     const res = await getUsageHourly(statsToday.value)
-    if (my !== hourlySeq) return
+    if (my !== hourlySeq || viewDisposed) return
     hourlyBuckets.value = normalizeHourly(res)
     hourlyUnavailable.value = false
     hourlyUnavailableText.value = undefined
   } catch (e) {
-    if (my !== hourlySeq) return
+    if (my !== hourlySeq || viewDisposed) return
     hourlyBuckets.value = []
     hourlyUnavailable.value = true
     // 404=端点未上线(用组件默认占位文案);其他错误→带信息的占位(事件/校准刷新自动恢复)。
@@ -157,7 +167,7 @@ async function loadHourly(): Promise<void> {
         ? undefined
         : `小时趋势加载失败:${e instanceof ApiError ? e.message : '网络请求失败'}`
   } finally {
-    if (my === hourlySeq) hourlyLoading.value = false
+    if (my === hourlySeq && !viewDisposed) hourlyLoading.value = false
   }
 }
 
@@ -182,13 +192,13 @@ async function loadStatus(): Promise<void> {
   statusLoading.value = true
   try {
     const res = await getUsageStatus()
-    if (my !== statusSeq) return
+    if (my !== statusSeq || viewDisposed) return
     usageStatus.value = res
     statusCompleteness = res.completeness
     statusUnavailable.value = false
     statusUnavailableText.value = undefined
   } catch (e) {
-    if (my !== statusSeq) return
+    if (my !== statusSeq || viewDisposed) return
     usageStatus.value = null
     statusUnavailable.value = true
     statusUnavailableText.value =
@@ -196,7 +206,7 @@ async function loadStatus(): Promise<void> {
         ? undefined
         : `口径面板加载失败:${e instanceof ApiError ? e.message : '网络请求失败'}`
   } finally {
-    if (my === statusSeq) statusLoading.value = false
+    if (my === statusSeq && !viewDisposed) statusLoading.value = false
   }
 }
 
@@ -206,35 +216,39 @@ function triggerStatus(): void {
 }
 
 // ---------------------------------------------------------------------------
-// 事件驱动增量刷新(契约 v1.0.2 §2/§5/§6)
+// 事件驱动刷新(契约 v1.0.2 §2/§3):七类更新 → 增量/强制两条路径。
 //
-// 合并机制选型:带最大等待的合并——首事件建立计时器,后续事件只合并内容、
-// 不重置截止(对比旧实现的每事件 clearTimeout+setTimeout:高频事件下截止被
-// 无限推迟,刷新永远不发生)。由此保证:
-// - 单事件及时更新(≤ MERGE_WINDOW_MS 后 flush);
-// - 高频持续更新(每窗口一次 flush,不饿死);
-// - 最后一条不丢(flush 后新事件开新窗口;隐藏期间的事件由回前台全量校准兜底);
-// - 无重复累计(三态缓冲合并语义:全量粘滞、日期并集、historyChanged 取或);
-// - 无重叠 HTTP 请求(每资源在途去重 runner + seq 守卫);
-// - 卸载释放计时器与 runner(onUnmounted dispose)。
+// ①普通增量:合并窗口(带最大等待:首事件定截止,后续事件只合并内容不推迟)+
+//   三态失效缓冲(全量粘滞/日期并集/historyChanged 取或)+ 聚合标志门控(契约 §2)。
+//   与查询范围有交集才重取聚合,避免看历史日期时被无关事件打断。
+// ②-⑦强制类(清理失效/漏帧校准/SSE重连/服务端重启/跨天/回前台):
+//   forcedRefresh —— 取消待合并增量窗口(校准与增量去重,契约 §3),
+//   重取当前查询条件的全部资源(保留日期筛选/排序/分页),明细表收强制信号
+//   (无论页码/排序重取,内部钳页);校准期间到达的事件只缓冲不另开窗口,
+//   校准完成(全部在途+脏补发结束)后缓冲非空 → 一次增量 flush。
 //
-// 与查询范围有交集才重取,避免看历史日期时被无关事件打断。
-// 明细表通过 refreshToken 通知:组件内仅「第一页 + 最新排序」时自动刷新,
-// 翻页/筛选/阅读旧记录时保持视口(不跳页、不清筛选、不滚顶、不重置分页)。
+// 在途去重 runner + seq 守卫 + viewDisposed:不重叠、不饿死、卸载后不写 ref。
 // ---------------------------------------------------------------------------
 /** 合并窗口:同轮多事件(如通道A+B 同轮)合并为一次刷新。 */
 const MERGE_WINDOW_MS = 250
 /** 低频校准间隔:仅兜底,不是主刷新手段;页面可见时才执行。 */
 const CALIBRATION_MS = 60_000
 
-const dailyRefreshToken = ref(0)
-const requestsRefreshToken = ref(0)
+/** 明细表双信号:incremental(组件内「第一页+默认最新排序」守卫)/ forced(无条件重取+钳页)。 */
+const dailyIncrToken = ref(0)
+const dailyForceToken = ref(0)
+const requestsIncrToken = ref(0)
+const requestsForceToken = ref(0)
 
-/** 三态失效缓冲(全量粘滞 + 日期累加 + historyChanged 取或),见 refreshMerge.ts。 */
+/** 三态失效缓冲(全量粘滞 + 日期累加 + historyChanged 取或 + 聚合标志),见 refreshMerge.ts。 */
 const invalidationBuffer = createInvalidationBuffer()
 /** 窗口内最新一个带 completeness 的事件值(与 status 反映值不同才重取 status)。 */
 let pendingCompleteness: UsageCompleteness | undefined = undefined
 let calibrationTimer: number | undefined
+/** 校准进行中:期间到达的事件只缓冲、不开新增量窗口(校准完成后统一 flush 一次)。 */
+let calibrating = false
+/** 上次观察到的 revision(hello 基线重置检测:重启 vs 重连的分类依据)。 */
+let lastObservedRevision = 0
 
 const scheduler = createMergeScheduler({
   windowMs: MERGE_WINDOW_MS,
@@ -242,95 +256,141 @@ const scheduler = createMergeScheduler({
 })
 
 function scheduleIncrementalRefresh(event: UsageUpdatedEvent): void {
-  if (document.hidden) return // 隐藏时跳过;回前台立即全量校准兜底
+  if (document.hidden) return // 隐藏时跳过;回前台立即强制校准兜底
   invalidationBuffer.merge(event)
   if (event.completeness !== undefined) pendingCompleteness = event.completeness
+  // 校准期间的事件只缓冲:校准完成后由 settleCalibration 统一开一次增量窗口(去重)。
+  if (calibrating) return
   scheduler.push() // 首事件建立截止;后续事件不推迟(最大等待)
 }
 
+/** 增量 flush(①):聚合门控决定刷哪些资源(契约 §2 消费侧,planAggregationRefresh)。 */
 function flushIncrementalRefresh(): void {
   const snap = invalidationBuffer.take()
   const completenessChanged =
     pendingCompleteness !== undefined && pendingCompleteness !== statusCompleteness
   pendingCompleteness = undefined
-  if (document.hidden) return // 隐藏期间放弃合并;回前台全量校准兜底
+  if (document.hidden) return // 隐藏期间放弃合并;回前台强制校准兜底
   const { from, to } = effectiveDates.value
   // 交集判定:全量失效,或任一具体日期落在查询范围内(日期字符串字典序=时间序)。
   const intersects = intersectsQueryRange(snap, from, to)
   const today = statsToday.value
   const rangeHasToday = from <= today && today <= to
-  if (intersects) {
-    triggerSummary()
-    triggerTrend()
-    if (snap.allInvalidated || rangeHasToday) triggerHourly()
-    if (snap.allInvalidated || completenessChanged) triggerStatus()
-    dailyRefreshToken.value += 1
-  } else if (snap.allInvalidated || completenessChanged) {
-    // 全量失效/completeness 变化与范围无关:口径面板与完整性徽标仍需刷新。
-    triggerStatus()
-  }
-  if (snap.historyChanged && detailTab.value === 'requests') {
-    requestsRefreshToken.value += 1
-  }
+  const plan = planAggregationRefresh({
+    aggregatesChanged: snap.aggregatesChanged,
+    allInvalidated: snap.allInvalidated,
+    intersects,
+    rangeHasToday,
+    completenessChanged,
+    historyChanged: snap.historyChanged,
+  })
+  if (plan.refreshSummary) triggerSummary()
+  if (plan.refreshTrend) triggerTrend()
+  if (plan.refreshHourly) triggerHourly()
+  if (plan.refreshStatus) triggerStatus()
+  if (plan.refreshDaily) dailyIncrToken.value += 1
+  if (plan.refreshRequests) requestsIncrToken.value += 1
 }
 
-/** 完整校准:四资源 + 明细表刷新信号(回前台/跨天/缺口/兜底轮询共用)。 */
-function fullRefresh(): void {
+/**
+ * 强制校准(②③④⑤⑥⑦;契约 §3):取消待合并增量窗口并取走缓冲
+ * (校准前事件由本次全量重取接管),重取当前查询条件的全部资源;
+ * 明细表发强制信号(保留日期筛选/排序/分页,内部钳页)。
+ */
+function forcedRefresh(): void {
+  if (document.hidden) return // 隐藏时跳过;回前台校准兜底
+  scheduler.cancel() // 校准与增量去重:取消待合并窗口,禁止「立即全量 + 延迟重复增量」
+  invalidationBuffer.take()
+  pendingCompleteness = undefined
+  calibrating = true
   triggerSummary()
   triggerTrend()
   triggerHourly()
   triggerStatus()
-  dailyRefreshToken.value += 1
-  requestsRefreshToken.value += 1
+  dailyForceToken.value += 1
+  requestsForceToken.value += 1
+  void settleCalibration()
 }
 
-// revision 变化(含 hello 基线重置:服务重启/断线重连)→ 增量刷新;
-// 基线重置时无事件可依据(lastUsageEvent=null),直接全量校准。
-// 缺口(rev > 已应用+1,store 检测)→ 除应用事件外额外一次完整校准(契约 §2)。
+/** 等待全部校准资源(含在途去重的脏补发轮)结束:复位标志;缓冲非空 → 一次增量 flush。 */
+async function settleCalibration(): Promise<void> {
+  try {
+    await Promise.all([
+      summaryRunner.whenIdle(),
+      trendRunner.whenIdle(),
+      hourlyRunner.whenIdle(),
+      statusRunner.whenIdle(),
+    ])
+  } finally {
+    if (viewDisposed) return
+    calibrating = false
+    // 校准期间到达的事件已缓冲:非空则开一次增量窗口(flush 后新事件照常开新窗口)。
+    if (invalidationBuffer.hasPending) scheduler.push()
+  }
+}
+
+// revision 变化(含 hello 基线重置):
+// - 基线重置(无事件可依据,lastUsageEvent=null)→ 强制校准;
+//   新基线低于旧基线 → ⑤服务端重启,否则 → ④SSE 重连(分类仅记录语义,处理相同);
+// - 有事件 → ①增量合并;缺口(usageGapPending,store 按 from_revision 判定)→ 追加③强制校准。
 // 隐藏时跳过(回前台的 visibilitychange 校准兜底)。
 watch(
   () => engineStore.usageRevision,
   () => {
+    const prevRevision = lastObservedRevision
+    const revision = engineStore.usageRevision
+    lastObservedRevision = revision
     if (document.hidden) return
     const event = engineStore.lastUsageEvent
     if (!event) {
-      fullRefresh()
+      if (prevRevision <= 0) return // 首连基线(hello 首次下发):首屏加载已覆盖,不校准
+      // ④SSE 重连 / ⑤服务端重启:新基线回落 → 重启(进程计数归 1),否则重连(计数延续)。
+      // 两者处理路径相同(强制校准);分类为语义判定(单测覆盖 classifyBaselineReset)。
+      void classifyBaselineReset(prevRevision, revision)
+      forcedRefresh()
       return
     }
+    const kind = classifyUsageEvent(event.affected_dates, engineStore.usageGapPending)
+    if (kind === 'incremental') {
+      scheduleIncrementalRefresh(event)
+      return
+    }
+    // ②清理失效 / ③漏帧校准:事件先入缓冲(强制校准接管前不丢),再强制校准。
     scheduleIncrementalRefresh(event)
-    if (engineStore.usageGapPending) fullRefresh()
+    forcedRefresh()
   },
 )
 
-// 跨天(契约 §4):dayEpoch 变化 → 预设范围按新 serverToday 滑动重算,
-// 自定义范围保持不变;小时图/明细过滤随 effectiveDates/statsToday 同步,并全量刷新。
+// 跨天(契约 §4/⑥):dayEpoch 变化 → 预设范围按新 serverToday 滑动重算,
+// 自定义范围保持不变;小时图/明细过滤随 effectiveDates/statsToday 同步,并强制校准。
 watch(
   () => engineStore.dayEpoch,
   (v) => {
-    if (v <= 0) return
+    if (v <= 0 || viewDisposed) return
     const q = query.value
     if (q.range !== 'custom') {
       // 预设范围:重设查询(触发 watch(query) 重取 summary/trend);
       // 明细表 from/to 由 effectiveDates 按新 serverToday 自动滑动。
       query.value = { range: q.range }
     }
-    fullRefresh()
+    forcedRefresh()
   },
 )
 
-// 回前台立即校准一次(不等 60s 兜底),与 SSE 回前台重连语义一致。
+// 回前台立即校准一次(⑦;不等 60s 兜底),与 SSE 回前台重连语义一致。
 function onVisibilityChange(): void {
-  if (!document.hidden) fullRefresh()
+  if (!document.hidden && !viewDisposed) forcedRefresh()
 }
 
 onMounted(() => {
   calibrationTimer = window.setInterval(() => {
-    if (!document.hidden) fullRefresh()
+    if (!document.hidden && !viewDisposed) forcedRefresh()
   }, CALIBRATION_MS)
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onUnmounted(() => {
+  viewDisposed = true // 在途响应到达后一律不写 ref(契约 §4)
   if (calibrationTimer !== undefined) window.clearInterval(calibrationTimer)
   calibrationTimer = undefined
   scheduler.dispose()
@@ -450,13 +510,15 @@ void loadStatus()
         :to="effectiveDates.to"
         :gaps="usageStatus?.recent_gaps ?? []"
         :gaps-available="!statusUnavailable"
-        :refresh-token="dailyRefreshToken"
+        :incremental-token="dailyIncrToken"
+        :forced-token="dailyForceToken"
       />
       <UsageRequestsTable
         v-else
         :from="effectiveDates.from"
         :to="effectiveDates.to"
-        :refresh-token="requestsRefreshToken"
+        :incremental-token="requestsIncrToken"
+        :forced-token="requestsForceToken"
       />
     </Panel>
 

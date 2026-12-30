@@ -1,14 +1,24 @@
-// 用量页事件驱动刷新的合并/去重原语(纯逻辑,不依赖 Vue/网络;契约 v1.0.2 §2/§5/§6)。
-// 三个独立关注点,各自可单测:
-// 1. createInvalidationBuffer —— 全量失效三态合并(粘滞,不被后续普通事件降级);
-// 2. createMergeScheduler    —— 带最大等待的合并(首事件定截止,后续事件不推迟);
-// 3. createDedupRunner       —— 单资源在途去重(在途中再触发→置脏,完成后用最新状态补发)。
+// 用量页事件驱动刷新的合并/去重原语(纯逻辑,不依赖 Vue/网络;契约 v1.0.2 §2/§3/§5/§6)。
+// 独立关注点,各自可单测:
+// 1. createInvalidationBuffer —— 全量失效三态合并(粘滞,不被后续普通事件降级)
+//    + 聚合标志合并(aggregates_changed:任一事件非显式 false → 聚合有变);
+// 2. createMergeScheduler    —— 带最大等待的合并(首事件定截止,后续事件不推迟;
+//    cancel 供强制校准取消待合并窗口,校准与增量去重);
+// 3. createDedupRunner       —— 单资源在途去重(在途中再触发→置脏,完成后用最新状态补发;
+//    whenIdle 供校准等待「全部在途+脏补发」结束)。
+// 4. 更新类型判定(契约 §3):七类更新 → 强制类/增量类;
+// 5. planAggregationRefresh —— 聚合标志门控矩阵(契约 §2 消费侧);
+// 6. clampPageToTotal        —— 强制重取后的页码钳制。
 
 /** usage_updated 事件中本模块消费的字段子集(结构兼容契约 UsageUpdatedEvent)。 */
 export interface UsageUpdatedLike {
   /** 受影响日期(空数组 = 全量失效);仅做合并,不在此判交集。 */
   affected_dates: string[]
   request_history_changed: boolean
+  /** 本次提交是否改动 daily_usage/usage_hourly 聚合(契约 §2,B 生产)。
+   *  缺省(旧后端/未上线)→ 视为有变(保守刷新);显式 false → 聚合未变
+   *  (如仅清理请求记录:明细变了,每日/小时聚合不变)。 */
+  aggregates_changed?: boolean
 }
 
 /** take() 返回的合并结果(已复位缓冲)。 */
@@ -19,6 +29,9 @@ export interface InvalidationSnapshot {
   affectedDates: string[]
   /** 窗口内 request_history_changed 取或。 */
   historyChanged: boolean
+  /** 窗口内聚合是否有变:任一事件 aggregates_changed !== false(缺省视为有变)。
+   *  仅当窗口内全部事件显式 false → false(聚合未变,不刷 summary/trend/hourly/daily)。 */
+  aggregatesChanged: boolean
 }
 
 /**
@@ -26,6 +39,9 @@ export interface InvalidationSnapshot {
  * - pendingAllInvalidated:任一事件 affected_dates 为空即置位,窗口内粘滞;
  * - pendingAffectedDates:非全量事件的具体日期累加;
  * - pendingHistoryChanged:request_history_changed 取或。
+ * 另合并聚合标志 aggregates_changed(契约 §2):任一事件非显式 false → 聚合有变;
+ * 全部事件显式 false → 聚合未变(即使 allInvalidated——如仅清理请求记录,
+ * affected_dates 可为空,但每日/小时聚合未被删除,不得清空每日汇总)。
  * take() 取走并复位三者;后续普通日期事件不会把全量失效降级为具体日期
  * (粘滞位只在此处复位)。
  */
@@ -33,6 +49,7 @@ export function createInvalidationBuffer() {
   let allInvalidated = false
   let affected = new Set<string>()
   let historyChanged = false
+  let aggregatesChanged = false
   return {
     merge(event: UsageUpdatedLike): void {
       if (event.affected_dates.length === 0) {
@@ -41,10 +58,12 @@ export function createInvalidationBuffer() {
         for (const day of event.affected_dates) affected.add(day)
       }
       historyChanged = historyChanged || event.request_history_changed
+      // 缺省(旧后端)≠ false → 视为聚合有变;显式 false 才标记「聚合未变」。
+      aggregatesChanged = aggregatesChanged || event.aggregates_changed !== false
     },
     /** 当前是否已有待合并内容(供调度器判断)。 */
     get hasPending(): boolean {
-      return allInvalidated || affected.size > 0 || historyChanged
+      return allInvalidated || affected.size > 0 || historyChanged || aggregatesChanged
     },
     /** 取走合并结果并复位全部三态。 */
     take(): InvalidationSnapshot {
@@ -52,10 +71,12 @@ export function createInvalidationBuffer() {
         allInvalidated,
         affectedDates: [...affected],
         historyChanged,
+        aggregatesChanged,
       }
       allInvalidated = false
       affected = new Set()
       historyChanged = false
+      aggregatesChanged = false
       return snap
     },
     /** 丢弃未 flush 的合并内容(卸载/隐藏放弃时使用)。 */
@@ -63,6 +84,7 @@ export function createInvalidationBuffer() {
       allInvalidated = false
       affected = new Set()
       historyChanged = false
+      aggregatesChanged = false
     },
   }
 }
@@ -108,12 +130,17 @@ export function createMergeScheduler(opts: MergeSchedulerOptions) {
         opts.onFlush()
       }, opts.windowMs)
     },
-    /** 释放计时器(卸载/隐藏放弃);在途回调即使已排队也不再 flush 状态外的副作用。 */
-    dispose(): void {
+    /** 取消当前待合并窗口(强制校准去重,契约 §3):校准全量重取接管缓冲内容,
+     *  不再在校准后重复增量 flush。取消后 push 可开新窗口。 */
+    cancel(): void {
       if (timerId !== undefined) {
         clearTimer(timerId)
         timerId = undefined
       }
+    },
+    /** 释放计时器(卸载/隐藏放弃);在途回调即使已排队也不再 flush 状态外的副作用。 */
+    dispose(): void {
+      this.cancel()
     },
     /** 是否存在已建立的截止计时器。 */
     get pending(): boolean {
@@ -131,7 +158,7 @@ export function createDedupRunner(task: () => Promise<void>) {
   let running: Promise<void> | null = null
   let dirty = false
   let disposed = false
-  return {
+  const api = {
     /** 触发一次执行;在途中则置脏并复用同一 promise。 */
     trigger(): Promise<void> {
       if (disposed) return Promise.resolve()
@@ -153,6 +180,12 @@ export function createDedupRunner(task: () => Promise<void>) {
       })
       return running
     },
+    /** 等待空闲:在途任务(含脏补发轮)全部结束后 resolve;无在途立即 resolve。
+     *  供强制校准判定「校准完成」(契约 §3:校准完成后缓冲非空 → 一次增量 flush)。 */
+    whenIdle(): Promise<void> {
+      const p = running
+      return p === null ? Promise.resolve() : p.then(() => api.whenIdle())
+    },
     /** 当前是否有在途请求。 */
     get inFlight(): boolean {
       return running !== null
@@ -163,4 +196,104 @@ export function createDedupRunner(task: () => Promise<void>) {
       dirty = false
     },
   }
+  return api
+}
+
+// ---------------------------------------------------------------------------
+// 更新类型判定(契约 v1.0.2 §3):七类更新 → 强制类/增量类。
+// ①普通增量 ②清理失效 ③漏帧校准 ④SSE 重连 ⑤服务端重启 ⑥自然日切换 ⑦回前台校准。
+// 强制类(②③④⑤⑥⑦):无论当前第几页、何种排序,重取当前查询条件的有效数据;
+// 增量类(①):保持「第一页 + 默认最新排序」守卫,不干扰阅读历史。
+// ---------------------------------------------------------------------------
+
+export type UsageUpdateKind =
+  /** ①普通增量:连续 revision 的具体日期事件。 */
+  | 'incremental'
+  /** ②清理失效:affected_dates 为空的全量失效事件(清理 history/all)。 */
+  | 'cleanup'
+  /** ③漏帧校准:revision 缺口(store 置 usageGapPending)。 */
+  | 'gap'
+  /** ④SSE 重连:hello 基线重置且 revision 未回落(断线重连,计数延续)。 */
+  | 'reconnect'
+  /** ⑤服务端重启:hello 基线重置且 revision 回落(进程计数归 1)。 */
+  | 'restart'
+  /** ⑥自然日切换:dayEpoch 变化。 */
+  | 'dayChange'
+  /** ⑦回前台校准:visibilitychange 回可见(含低频兜底轮询)。 */
+  | 'foreground'
+
+/** 强制类判定:除①增量外全部为强制类。 */
+export function isForcedUpdate(kind: UsageUpdateKind): boolean {
+  return kind !== 'incremental'
+}
+
+/** 事件级分类(优先级:漏帧 > 清理失效 > 普通增量)。 */
+export function classifyUsageEvent(affectedDates: string[], gapPending: boolean): UsageUpdateKind {
+  if (gapPending) return 'gap'
+  if (affectedDates.length === 0) return 'cleanup'
+  return 'incremental'
+}
+
+/** hello 基线重置分类:新基线低于旧基线 → 服务端重启(计数归 1);否则 → SSE 重连。
+ *  旧基线不可得(0,如首连/teardown 后)→ 按重连处理(无重启证据)。 */
+export function classifyBaselineReset(prevRevision: number, nextRevision: number): UsageUpdateKind {
+  return prevRevision > 0 && nextRevision < prevRevision ? 'restart' : 'reconnect'
+}
+
+// ---------------------------------------------------------------------------
+// 聚合标志门控(契约 §2 消费侧):决定一次增量 flush 刷新哪些资源。
+// ---------------------------------------------------------------------------
+
+export interface AggregationRefreshInput {
+  /** 窗口内聚合是否有变(缓冲合并结果:任一事件 aggregates_changed !== false)。 */
+  aggregatesChanged: boolean
+  /** 窗口内是否全量失效(任一事件 affected_dates 为空)。 */
+  allInvalidated: boolean
+  /** 失效日期(或全量)与查询范围是否有交集。 */
+  intersects: boolean
+  /** 查询范围是否包含统计日(hourly 按日查询,仅含今日才刷)。 */
+  rangeHasToday: boolean
+  /** 窗口 completeness 是否与 status 已反映值不同。 */
+  completenessChanged: boolean
+  /** 窗口 request_history_changed 取或(明细刷新,独立于聚合标志)。 */
+  historyChanged: boolean
+}
+
+export interface AggregationRefreshPlan {
+  refreshSummary: boolean
+  refreshTrend: boolean
+  refreshHourly: boolean
+  refreshStatus: boolean
+  refreshDaily: boolean
+  refreshRequests: boolean
+}
+
+/**
+ * 门控矩阵(契约 §2;「仅清理请求记录不清空每日汇总」保证):
+ * - 聚合刷新(aggregatesChanged)且与范围有交集 → summary/trend/daily;
+ *   聚合刷新且(全量失效或范围含今日)→ hourly;
+ * - status 与聚合标志无关:全量失效或 completeness 变化才刷;
+ * - requests 明细与聚合标志无关:historyChanged 即刷。
+ * 组合语义裁定(全量失效 × aggregates_changed):
+ * - 清理 history/all:aggregates_changed=true + affected_dates=[] → 全刷;
+ * - 仅清理请求记录:aggregates_changed=false(affected_dates 可为空)→
+ *   聚合不刷(每日汇总保留),historyChanged 驱动明细,status 按全量失效刷;
+ * - 旧后端字段缺省(undefined)→ 缓冲按「有变」处理,行为与升级前一致(保守)。
+ */
+export function planAggregationRefresh(input: AggregationRefreshInput): AggregationRefreshPlan {
+  const aggregatesRefresh = input.aggregatesChanged
+  return {
+    refreshSummary: aggregatesRefresh && input.intersects,
+    refreshTrend: aggregatesRefresh && input.intersects,
+    refreshHourly: aggregatesRefresh && (input.allInvalidated || input.rangeHasToday),
+    refreshStatus: input.allInvalidated || input.completenessChanged,
+    refreshDaily: aggregatesRefresh && input.intersects,
+    refreshRequests: input.historyChanged,
+  }
+}
+
+/** 强制重取后的页码钳制:total==0 或页码超出最大页 → 钳到 [1, maxPage](契约 §3)。 */
+export function clampPageToTotal(page: number, total: number, pageSize: number): number {
+  const maxPage = Math.max(1, Math.ceil(total / pageSize))
+  return Math.min(Math.max(1, page), maxPage)
 }
