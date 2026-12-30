@@ -81,12 +81,19 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $goBin
           & (Join-Path $goBin 'wails.exe') version
 
-      - name: Frontend install + typecheck
+      - name: Frontend install + typecheck + build (vite → frontend/dist, 供 go:embed)
         shell: pwsh
         working-directory: frontend
         run: |
           pnpm install --frozen-lockfile
-          pnpm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # pnpm run build = vue-tsc --noEmit && vite build:先类型检查,再产出 frontend/dist。
+          # 下一步 go vet/go test 与后续 wails build 都依赖 frontend/dist
+          # (main.go `//go:embed all:frontend/dist`),必须先于 go 步骤存在——
+          # 与 ci.yml 的顺序一致(前端构建排在所有 go 门之前),否则 go 步骤报
+          # "pattern all:frontend/dist: no matching files found"。
+          pnpm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: go vet + go test (no -race, see header comment)
         shell: pwsh
