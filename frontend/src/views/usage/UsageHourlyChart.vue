@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 今日小时趋势(Phase 3 冻结文档 §6.2):GET /api/v1/usage/hourly?date=YYYY-MM-DD。
+// 今日小时趋势(冻结文档 §6.2):GET /api/v1/usage/hourly?date=YYYY-MM-DD。
 // 堆叠柱(输入/输出,颜色令牌与 Token 趋势一致 --chart-input/--chart-output);
 // cached ⊆ input,不单独堆叠(tooltip 内单列缓存值,避免重复计数)。
 // 容错(任务验收):后端端点尚未上线(404)→ unavailable 占位文案;空数据 → 「暂无数据」;

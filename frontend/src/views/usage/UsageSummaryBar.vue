@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 用量摘要条 — Phase 6 任务书 §6 / design-system §6:横向六列,列间 1px 竖细分割线,padding 16px 0;每列 StatLine。
+// 用量摘要条 — 任务书 §6 / design-system §6:横向六列,列间 1px 竖细分割线,padding 16px 0;每列 StatLine。
 // 六列:总 Token / 输入 / 输出 / 缓存命中 / 请求次数 / 日均(单日范围→平均每次请求)。
 // 口径诚实(冻结文档 §3.3/§11):
 // - 缓存命中 = 输入的子集,不重复堆叠/相加;副标显示命中率 = Σcached/Σinput(原始值 ×100,2 位小数),
@@ -59,13 +59,13 @@ const avgPerReq = computed(() => {
   return s && s.request_count > 0 ? Math.round(s.total_tokens / s.request_count) : null
 })
 
-// 完整性徽标(冻结文档 §6.4;Phase 3.5 §二扩词表):partial/estimated_time/unknown=警示色。
+// 完整性徽标(冻结文档 §6.4;§二扩词表):partial/estimated_time/unknown=警示色。
 const completenessHint = computed(
   () =>
     '数据完整性:完整=该范围记录完整;部分=存在时间缺口(监控中断/重启等,缺口期间的请求无法恢复,详见每日统计展开行);无记录=该范围没有请求记录;未知=通道A无法背书该窗口;时间估算=统计按时间估算。',
 )
 
-// Phase 3.5 §七/§九:实际预填充 Token(Σ(input−cached),通道A日行聚合,与上方摘要同快照;
+// §七/§九:实际预填充 Token(Σ(input−cached),通道A日行聚合,与上方摘要同快照;
 // legacy 行/通道B兜底→null→「—」;旧后端字段缺省→整段不显示,布局不变)。
 const prefillText = computed<string | null>(() => {
   const v = props.summary?.prefill_tokens
@@ -132,7 +132,7 @@ const firstRecordedText = computed<string>(() => {
       <span class="meta-text" title="用量统计的开始记录时间(首条请求记录的时间);此前的请求不在统计范围内">
         用量统计自 {{ firstRecordedText }} 开始记录
       </span>
-      <!-- Phase 3.5 §九:辅助位——实际预填充 Token(与摘要同快照) -->
+      <!-- §九:辅助位——实际预填充 Token(与摘要同快照) -->
       <span
         v-if="prefillText"
         class="meta-text"

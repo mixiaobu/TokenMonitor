@@ -16,7 +16,11 @@ import { formatFrequency, formatMemFromMB, formatPercent, formatPower, fmtTempC,
 import { WINDOW_OPTIONS, type TrendWindow } from './trend-utils'
 import type { GPUStatus, SystemStatus } from '@/api/types'
 
-const props = defineProps<{ gpu: GPUStatus; system: SystemStatus }>()
+// stale:硬件采集新鲜度过期(契约 v1.0.2 §7)→ 实时动态值全部「—」,静态身份/历史曲线保留。
+const props = withDefaults(defineProps<{ gpu: GPUStatus; system: SystemStatus; stale?: boolean }>(), {
+  stale: false,
+})
+const isStale = computed(() => props.stale)
 
 // ---- 窗口分段(双图表共用一组,任务书 §7)----
 const win = ref<TrendWindow>('15m')
@@ -56,18 +60,20 @@ function p(label: string, value: string, kind: 'fan' | 'power' | 'generic' = 'ge
 /** 参数网格 12 项:桌面 6 / 平板 3 / 移动 2 列,各断点整除。 */
 const params = computed<Param[]>(() => {
   const g = props.gpu
+  // 新鲜度门控:过期 → 动态值一律「—」(沿用不可得语汇,不新增标签)。
+  const dv = (s: string): string => (isStale.value ? NA : s)
   return [
-    p('利用率', formatPercent(g.util)),
-    p('显存已用', formatMemFromMB(g.mem_used_mb)),
-    p('显存总量', formatMemFromMB(g.mem_total_mb)),
-    p('显存率', formatPercent(memPercent.value)),
-    p('核心温度', fmtTempC(g.temp_c)),
-    p('核心频率', formatFrequency(g.core_clock_mhz)),
-    p('显存频率', formatFrequency(g.mem_clock_mhz)),
-    p('带宽活动', formatPercent(g.mem_util)),
-    p('风扇', formatPercent(g.fan_percent), 'fan'),
-    p('功耗', formatPower(g.power_w), 'power'),
-    p('显存空闲', formatMemFromMB(g.mem_free_mb)),
+    p('利用率', dv(formatPercent(g.util))),
+    p('显存已用', dv(formatMemFromMB(g.mem_used_mb))),
+    p('显存总量', dv(formatMemFromMB(g.mem_total_mb))),
+    p('显存率', dv(formatPercent(memPercent.value))),
+    p('核心温度', dv(fmtTempC(g.temp_c))),
+    p('核心频率', dv(formatFrequency(g.core_clock_mhz))),
+    p('显存频率', dv(formatFrequency(g.mem_clock_mhz))),
+    p('带宽活动', dv(formatPercent(g.mem_util))),
+    p('风扇', dv(formatPercent(g.fan_percent)), 'fan'),
+    p('功耗', dv(formatPower(g.power_w)), 'power'),
+    p('显存空闲', dv(formatMemFromMB(g.mem_free_mb))),
     p('性能状态', g.perf_state ?? NA),
   ]
 })

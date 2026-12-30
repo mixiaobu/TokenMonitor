@@ -75,6 +75,18 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 // 端点(与契约 §4 逐一对应)
 // ---------------------------------------------------------------------------
 
+/** GET /api/v1/health 响应(契约 v1.0.2 §4:server_today 为新增字段,旧后端缺省 → undefined)。 */
+export interface HealthResponse {
+  status: string
+  version: string
+  demo_mode: boolean
+  server_time: number
+  /** 统计日权威(主机本地时区 YYYY-MM-DD);旧后端 → 缺省。 */
+  server_today?: string
+}
+
+export const getHealth = () => api<HealthResponse>('/api/v1/health')
+
 export const getOverview = () => api<Overview>('/api/v1/overview')
 
 export const getEngineStatus = () =>
@@ -99,7 +111,7 @@ export const getUsageTrend = (q: UsageQuery & { granularity?: 'hour' | 'day' }) 
 export const getUsageDaily = (q: PagedQuery & { from?: string; to?: string }) =>
   api<{ demo_mode: boolean; page: Paged<DailyStat> }>('/api/v1/usage/daily?' + qs(q))
 
-/** GET /api/v1/usage/requests 响应(Phase 3.5 §七:窗口级记账字段)。
+/** GET /api/v1/usage/requests 响应(§七:窗口级记账字段)。
  *  recorded=窗口内通道B明细计数(不受 model/status 过滤影响);
  *  confirmable=同窗口通道A确认请求数;窗口未对齐/通道A无行→null(前端隐藏「可确认」)。 */
 export interface UsageRequestsResponse {
@@ -139,7 +151,7 @@ export function normalizeHourly(res: UsageHourlyResponse): HourlyBucket[] {
 
 export const getSystem = () => api<{ demo_mode: boolean; system: SystemStatus }>('/api/v1/system')
 
-/** POST /api/v1/system/reinit(Phase 4 冻结 §D11):重新枚举 GPU(NVML Shutdown+Init、
+/** POST /api/v1/system/reinit(冻结 §D11):重新枚举 GPU(NVML Shutdown+Init、
  *  重读静态身份),保留历史环;仅 real 模式有效(demo 返回 ok + 现有 status)。
  *  前端调用后不得清空本地曲线(§D11);后端未上线→404,调用方容错提示。 */
 export const reinitSystem = () =>
@@ -159,7 +171,7 @@ export const getSystemHistory = (
 
 export const getSettings = () => api<{ settings: Settings }>('/api/v1/settings')
 
-/** GET /api/v1/settings/network(Phase 3.5 §八):异步网卡地址块+延迟探测。
+/** GET /api/v1/settings/network(§八):异步网卡地址块+延迟探测。
  *  refresh=true→?refresh=1 手动刷新(服务端有界等待新枚举/新探测,≤3s)。 */
 export const getSettingsNetwork = (refresh?: boolean) =>
   api<SettingsNetworkResponse>('/api/v1/settings/network?' + qs({ refresh: refresh ? '1' : '' }))

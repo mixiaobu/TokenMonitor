@@ -13,7 +13,8 @@ import { formatExactInteger, formatPercent, NA } from './na-format'
 import { WINDOW_OPTIONS, type TrendWindow } from './trend-utils'
 import type { SystemStatus } from '@/api/types'
 
-const props = defineProps<{ system: SystemStatus }>()
+// stale:硬件采集新鲜度过期(契约 v1.0.2 §7)→ 使用率实时值「—」;静态核心/线程数保留。
+const props = withDefaults(defineProps<{ system: SystemStatus; stale?: boolean }>(), { stale: false })
 
 const cpu = computed(() => props.system.cpu)
 
@@ -31,7 +32,7 @@ const tiles = computed(() => [
 
 /** 使用率 null 原因:首采样无前值→ 小字说明,不伪造 0。 */
 const percentNote = computed(() =>
-  cpu.value.percent == null ? '首采样无前值' : undefined,
+  cpu.value.percent == null && !props.stale ? '首采样无前值' : undefined,
 )
 </script>
 
@@ -47,7 +48,11 @@ const percentNote = computed(() =>
       </MetricGrid>
 
       <div class="bar-wrap">
-        <ProgressBar label="使用率" :value-text="formatPercent(cpu.percent)" :percent="cpu.percent" />
+        <ProgressBar
+          label="使用率"
+          :value-text="props.stale ? '—' : formatPercent(cpu.percent)"
+          :percent="props.stale ? null : cpu.percent"
+        />
         <div v-if="percentNote" class="tile-note">{{ percentNote }}</div>
       </div>
 

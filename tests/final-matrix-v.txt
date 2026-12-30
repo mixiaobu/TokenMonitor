@@ -1,0 +1,566 @@
+﻿=== RUN   TestV102Scenarios_Matrix
+=== RUN   TestV102Scenarios_Matrix/01_概览停留持续产数/1c
+    v102_scenarios_test.go:275: === 场景指标 01_概览停留持续产数/1c ===
+    v102_scenarios_test.go:275: 提交数=59 各客户端 usage_updated 帧数=[59]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=59 P50=0.38ms P95=0.64ms max=0.66ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 65
+    v102_scenarios_test.go:275:   /api/v1/events                             1
+    v102_scenarios_test.go:275: HTTP 总量: 1
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 592
+    v102_scenarios_test.go:275: 最终今日统计: requests=59 total_tokens=8850 input=5900 output=2950
+=== RUN   TestV102Scenarios_Matrix/01_概览停留持续产数/3c
+    v102_scenarios_test.go:275: === 场景指标 01_概览停留持续产数/3c ===
+    v102_scenarios_test.go:275: 提交数=59 各客户端 usage_updated 帧数=[59 59 59]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=177 P50=0.54ms P95=0.67ms max=0.79ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 195
+    v102_scenarios_test.go:275:   /api/v1/events                             3
+    v102_scenarios_test.go:275: HTTP 总量: 3
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 583
+    v102_scenarios_test.go:275: 最终今日统计: requests=58 total_tokens=8700 input=5800 output=2900
+=== RUN   TestV102Scenarios_Matrix/01_概览停留持续产数/5c
+    v102_scenarios_test.go:275: === 场景指标 01_概览停留持续产数/5c ===
+    v102_scenarios_test.go:275: 提交数=59 各客户端 usage_updated 帧数=[59 59 59 59 59]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.57ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=295 P50=0.54ms P95=1.00ms max=1.07ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 325
+    v102_scenarios_test.go:275:   /api/v1/events                             5
+    v102_scenarios_test.go:275: HTTP 总量: 5
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 583
+    v102_scenarios_test.go:275: 最终今日统计: requests=58 total_tokens=8700 input=5800 output=2900
+=== RUN   TestV102Scenarios_Matrix/02_用量停留持续完成请求/1c
+    v102_scenarios_test.go:275: === 场景指标 02_用量停留持续完成请求/1c ===
+    v102_scenarios_test.go:275: 提交数=59 各客户端 usage_updated 帧数=[59]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.54ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=59 P50=0.54ms P95=1.01ms max=1.34ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 65
+    v102_scenarios_test.go:275:   /api/v1/events                             1
+    v102_scenarios_test.go:275: HTTP 总量: 1
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 642
+    v102_scenarios_test.go:275: 最终今日统计: requests=58 total_tokens=8700 input=5800 output=2900
+=== RUN   TestV102Scenarios_Matrix/02_用量停留持续完成请求/3c
+    v102_scenarios_test.go:275: === 场景指标 02_用量停留持续完成请求/3c ===
+    v102_scenarios_test.go:275: 提交数=59 各客户端 usage_updated 帧数=[59 59 59]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=177 P50=0.00ms P95=1.10ms max=1.63ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 195
+    v102_scenarios_test.go:275:   /api/v1/events                             3
+    v102_scenarios_test.go:275: HTTP 总量: 3
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 642
+    v102_scenarios_test.go:275: 最终今日统计: requests=58 total_tokens=8700 input=5800 output=2900
+=== RUN   TestV102Scenarios_Matrix/02_用量停留持续完成请求/5c
+    v102_scenarios_test.go:275: === 场景指标 02_用量停留持续完成请求/5c ===
+    v102_scenarios_test.go:275: 提交数=59 各客户端 usage_updated 帧数=[59 59 59 59 59]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.54ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=295 P50=0.54ms P95=1.00ms max=1.00ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 325
+    v102_scenarios_test.go:275:   /api/v1/events                             5
+    v102_scenarios_test.go:275: HTTP 总量: 5
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 642
+    v102_scenarios_test.go:275: 最终今日统计: requests=58 total_tokens=8700 input=5800 output=2900
+=== RUN   TestV102Scenarios_Matrix/03_系统停留硬件更新/1c
+    v102_scenarios_test.go:275: === 场景指标 03_系统停留硬件更新/1c ===
+    v102_scenarios_test.go:275: 提交数=0 各客户端 usage_updated 帧数=[0]
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 65
+    v102_scenarios_test.go:275:   /api/v1/events                             1
+    v102_scenarios_test.go:275: HTTP 总量: 1
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 0
+=== RUN   TestV102Scenarios_Matrix/03_系统停留硬件更新/3c
+    v102_scenarios_test.go:275: === 场景指标 03_系统停留硬件更新/3c ===
+    v102_scenarios_test.go:275: 提交数=0 各客户端 usage_updated 帧数=[0 0 0]
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 195
+    v102_scenarios_test.go:275:   /api/v1/events                             3
+    v102_scenarios_test.go:275: HTTP 总量: 3
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 0
+=== RUN   TestV102Scenarios_Matrix/03_系统停留硬件更新/5c
+    v102_scenarios_test.go:275: === 场景指标 03_系统停留硬件更新/5c ===
+    v102_scenarios_test.go:275: 提交数=0 各客户端 usage_updated 帧数=[0 0 0 0 0]
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 325
+    v102_scenarios_test.go:275:   /api/v1/events                             5
+    v102_scenarios_test.go:275: HTTP 总量: 5
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 0
+=== RUN   TestV102Scenarios_Matrix/04_每100ms统计事件/1c
+    v102_scenarios_test.go:275: === 场景指标 04_每100ms统计事件/1c ===
+    v102_scenarios_test.go:275: 提交数=99 各客户端 usage_updated 帧数=[65]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=65 P50=1.01ms P95=101.36ms max=101.60ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 67
+    v102_scenarios_test.go:275:   /api/v1/events                             1
+    v102_scenarios_test.go:275: HTTP 总量: 1
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 983
+    v102_scenarios_test.go:275: 最终今日统计: requests=98 total_tokens=14700 input=9800 output=4900
+=== RUN   TestV102Scenarios_Matrix/04_每100ms统计事件/3c
+    v102_scenarios_test.go:275: === 场景指标 04_每100ms统计事件/3c ===
+    v102_scenarios_test.go:275: 提交数=99 各客户端 usage_updated 帧数=[65 65 65]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=195 P50=0.61ms P95=100.78ms max=101.00ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 201
+    v102_scenarios_test.go:275:   /api/v1/events                             3
+    v102_scenarios_test.go:275: HTTP 总量: 3
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 983
+    v102_scenarios_test.go:275: 最终今日统计: requests=98 total_tokens=14700 input=9800 output=4900
+=== RUN   TestV102Scenarios_Matrix/04_每100ms统计事件/5c
+    v102_scenarios_test.go:275: === 场景指标 04_每100ms统计事件/5c ===
+    v102_scenarios_test.go:275: 提交数=99 各客户端 usage_updated 帧数=[65 65 65 65 65]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=325 P50=0.70ms P95=101.18ms max=102.23ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 335
+    v102_scenarios_test.go:275:   /api/v1/events                             5
+    v102_scenarios_test.go:275: HTTP 总量: 5
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 983
+    v102_scenarios_test.go:275: 最终今日统计: requests=98 total_tokens=14700 input=9800 output=4900
+=== RUN   TestV102Scenarios_Matrix/05_高频请求完成/1c
+    v102_scenarios_test.go:275: === 场景指标 05_高频请求完成/1c ===
+    v102_scenarios_test.go:275: 提交数=99 各客户端 usage_updated 帧数=[65]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=65 P50=1.01ms P95=101.04ms max=101.36ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 67
+    v102_scenarios_test.go:275:   /api/v1/events                             1
+    v102_scenarios_test.go:275: HTTP 总量: 1
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 1082
+    v102_scenarios_test.go:275: 最终今日统计: requests=98 total_tokens=14700 input=9800 output=4900
+=== RUN   TestV102Scenarios_Matrix/05_高频请求完成/3c
+    v102_scenarios_test.go:275: === 场景指标 05_高频请求完成/3c ===
+    v102_scenarios_test.go:275: 提交数=99 各客户端 usage_updated 帧数=[65 65 65]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.54ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=195 P50=0.67ms P95=101.81ms max=102.64ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 201
+    v102_scenarios_test.go:275:   /api/v1/events                             3
+    v102_scenarios_test.go:275: HTTP 总量: 3
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 1082
+    v102_scenarios_test.go:275: 最终今日统计: requests=98 total_tokens=14700 input=9800 output=4900
+=== RUN   TestV102Scenarios_Matrix/05_高频请求完成/5c
+    v102_scenarios_test.go:275: === 场景指标 05_高频请求完成/5c ===
+    v102_scenarios_test.go:275: 提交数=99 各客户端 usage_updated 帧数=[65 65 65 65 65]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=325 P50=1.09ms P95=101.94ms max=102.73ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 335
+    v102_scenarios_test.go:275:   /api/v1/events                             5
+    v102_scenarios_test.go:275: HTTP 总量: 5
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 1082
+    v102_scenarios_test.go:275: 最终今日统计: requests=98 total_tokens=14700 input=9800 output=4900
+=== RUN   TestV102Scenarios_Matrix/06_SSE断开10s重连/1c
+    v102_scenarios_test.go:274: 断开重连：断开前 rev=5, 重连时 rev=25, hello 基线=25, 断开期间 20 个 revision 未重放, 重连后新帧 1 个
+    v102_scenarios_test.go:275: === 场景指标 06_SSE断开10s重连/1c ===
+    v102_scenarios_test.go:275: 提交数=26 各客户端 usage_updated 帧数=[26]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.63ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=26 P50=0.00ms P95=1.52ms max=1.52ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 38
+    v102_scenarios_test.go:275:   /api/v1/events                             3
+    v102_scenarios_test.go:275: HTTP 总量: 3
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 253
+    v102_scenarios_test.go:275: 最终今日统计: requests=25 total_tokens=3750 input=2500 output=1250
+=== RUN   TestV102Scenarios_Matrix/06_SSE断开10s重连/3c
+    v102_scenarios_test.go:274: 断开重连：断开前 rev=5, 重连时 rev=25, hello 基线=25, 断开期间 20 个 revision 未重放, 重连后新帧 1 个
+    v102_scenarios_test.go:275: === 场景指标 06_SSE断开10s重连/3c ===
+    v102_scenarios_test.go:275: 提交数=27 各客户端 usage_updated 帧数=[26 26 27]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.56ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=79 P50=0.00ms P95=1.00ms max=1.01ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 98
+    v102_scenarios_test.go:275:   /api/v1/events                             5
+    v102_scenarios_test.go:275: HTTP 总量: 5
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 263
+    v102_scenarios_test.go:275: 最终今日统计: requests=26 total_tokens=3900 input=2600 output=1300
+=== RUN   TestV102Scenarios_Matrix/06_SSE断开10s重连/5c
+    v102_scenarios_test.go:274: 断开重连：断开前 rev=5, 重连时 rev=25, hello 基线=25, 断开期间 20 个 revision 未重放, 重连后新帧 1 个
+    v102_scenarios_test.go:275: === 场景指标 06_SSE断开10s重连/5c ===
+    v102_scenarios_test.go:275: 提交数=27 各客户端 usage_updated 帧数=[26 26 27 27 27]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.55ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=133 P50=0.54ms P95=1.10ms max=1.56ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 156
+    v102_scenarios_test.go:275:   /api/v1/events                             7
+    v102_scenarios_test.go:275: HTTP 总量: 7
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 263
+    v102_scenarios_test.go:275: 最终今日统计: requests=26 total_tokens=3900 input=2600 output=1300
+=== RUN   TestV102Scenarios_Matrix/07_漏失多个revision/1c
+    v102_scenarios_test.go:274: 漏失恢复：已见 rev=5, 漏失 15 个后 hello 基线=20, 恢复首帧 rev=21（连续 +1, 缺口检测触发全量校准的输入正确）
+    v102_scenarios_test.go:275: === 场景指标 07_漏失多个revision/1c ===
+    v102_scenarios_test.go:275: 提交数=21 各客户端 usage_updated 帧数=[6]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.59ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=6 P50=0.72ms P95=258.51ms max=258.51ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 14
+    v102_scenarios_test.go:275:   /api/v1/events                             3
+    v102_scenarios_test.go:275: HTTP 总量: 3
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 203
+    v102_scenarios_test.go:275: 最终今日统计: requests=20 total_tokens=3000 input=2000 output=1000
+=== RUN   TestV102Scenarios_Matrix/07_漏失多个revision/3c
+    v102_scenarios_test.go:274: 漏失恢复：已见 rev=5, 漏失 15 个后 hello 基线=20, 恢复首帧 rev=21（连续 +1, 缺口检测触发全量校准的输入正确）
+    v102_scenarios_test.go:275: === 场景指标 07_漏失多个revision/3c ===
+    v102_scenarios_test.go:275: 提交数=21 各客户端 usage_updated 帧数=[6 6 6]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 1.01ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=18 P50=1.01ms P95=274.89ms max=274.89ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 30
+    v102_scenarios_test.go:275:   /api/v1/events                             5
+    v102_scenarios_test.go:275: HTTP 总量: 5
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 203
+    v102_scenarios_test.go:275: 最终今日统计: requests=20 total_tokens=3000 input=2000 output=1000
+=== RUN   TestV102Scenarios_Matrix/07_漏失多个revision/5c
+    v102_scenarios_test.go:274: 漏失恢复：已见 rev=5, 漏失 15 个后 hello 基线=20, 恢复首帧 rev=21（连续 +1, 缺口检测触发全量校准的输入正确）
+    v102_scenarios_test.go:275: === 场景指标 07_漏失多个revision/5c ===
+    v102_scenarios_test.go:275: 提交数=21 各客户端 usage_updated 帧数=[6 6 6 6 6]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.55ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=30 P50=0.55ms P95=276.75ms max=276.75ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 46
+    v102_scenarios_test.go:275:   /api/v1/events                             7
+    v102_scenarios_test.go:275: HTTP 总量: 7
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 203
+    v102_scenarios_test.go:275: 最终今日统计: requests=20 total_tokens=3000 input=2000 output=1000
+=== RUN   TestV102Scenarios_Matrix/08_REST旧响应晚到/1c
+    v102_scenarios_test.go:274: REST 旧响应晚到：发出时=0, 晚到响应=0, 最终=450（响应为处理时刻一致快照, 未越界）
+    v102_scenarios_test.go:275: === 场景指标 08_REST旧响应晚到/1c ===
+    v102_scenarios_test.go:275: 提交数=4 各客户端 usage_updated 帧数=[3]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.52ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=3 P50=0.54ms P95=291.75ms max=291.75ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 5
+    v102_scenarios_test.go:275:   /api/v1/events                             1
+    v102_scenarios_test.go:275:   /api/v1/usage/summary                      3
+    v102_scenarios_test.go:275: HTTP 总量: 4
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 49
+    v102_scenarios_test.go:275: 最终今日统计: requests=3 total_tokens=450 input=300 output=150
+=== RUN   TestV102Scenarios_Matrix/08_REST旧响应晚到/3c
+    v102_scenarios_test.go:274: REST 旧响应晚到：发出时=0, 晚到响应=0, 最终=450（响应为处理时刻一致快照, 未越界）
+    v102_scenarios_test.go:275: === 场景指标 08_REST旧响应晚到/3c ===
+    v102_scenarios_test.go:275: 提交数=4 各客户端 usage_updated 帧数=[3 3 3]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.96ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=9 P50=0.96ms P95=252.79ms max=252.79ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 15
+    v102_scenarios_test.go:275:   /api/v1/events                             3
+    v102_scenarios_test.go:275:   /api/v1/usage/summary                      3
+    v102_scenarios_test.go:275: HTTP 总量: 6
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 49
+    v102_scenarios_test.go:275: 最终今日统计: requests=3 total_tokens=450 input=300 output=150
+=== RUN   TestV102Scenarios_Matrix/08_REST旧响应晚到/5c
+    v102_scenarios_test.go:274: REST 旧响应晚到：发出时=0, 晚到响应=0, 最终=450（响应为处理时刻一致快照, 未越界）
+    v102_scenarios_test.go:275: === 场景指标 08_REST旧响应晚到/5c ===
+    v102_scenarios_test.go:275: 提交数=4 各客户端 usage_updated 帧数=[3 3 3 3 3]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.51ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=15 P50=0.59ms P95=256.98ms max=256.98ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 25
+    v102_scenarios_test.go:275:   /api/v1/events                             5
+    v102_scenarios_test.go:275:   /api/v1/usage/summary                      3
+    v102_scenarios_test.go:275: HTTP 总量: 8
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 49
+    v102_scenarios_test.go:275: 最终今日统计: requests=3 total_tokens=450 input=300 output=150
+=== RUN   TestV102Scenarios_Matrix/09_清空后立即新增/1c
+    v102_scenarios_test.go:274: 清空后立即新增：今日只计新增量 requests=2 input=200 output=100, 昨日行=0（未复活）
+    v102_scenarios_test.go:275: === 场景指标 09_清空后立即新增/1c ===
+    v102_scenarios_test.go:275: 提交数=5 各客户端 usage_updated 帧数=[3]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.56ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=2 P50=0.56ms P95=268.61ms max=268.61ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 5
+    v102_scenarios_test.go:275:   /api/v1/events                             1
+    v102_scenarios_test.go:275:   /api/v1/usage/cleanup                      1
+    v102_scenarios_test.go:275: HTTP 总量: 2
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 46
+    v102_scenarios_test.go:275: 最终今日统计: requests=2 total_tokens=300 input=200 output=100
+=== RUN   TestV102Scenarios_Matrix/09_清空后立即新增/3c
+    v102_scenarios_test.go:274: 清空后立即新增：今日只计新增量 requests=2 input=200 output=100, 昨日行=0（未复活）
+    v102_scenarios_test.go:275: === 场景指标 09_清空后立即新增/3c ===
+    v102_scenarios_test.go:275: 提交数=5 各客户端 usage_updated 帧数=[3 3 3]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=6 P50=0.00ms P95=276.67ms max=276.67ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 15
+    v102_scenarios_test.go:275:   /api/v1/events                             3
+    v102_scenarios_test.go:275:   /api/v1/usage/cleanup                      1
+    v102_scenarios_test.go:275: HTTP 总量: 4
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 46
+    v102_scenarios_test.go:275: 最终今日统计: requests=2 total_tokens=300 input=200 output=100
+=== RUN   TestV102Scenarios_Matrix/09_清空后立即新增/5c
+    v102_scenarios_test.go:274: 清空后立即新增：今日只计新增量 requests=2 input=200 output=100, 昨日行=0（未复活）
+    v102_scenarios_test.go:275: === 场景指标 09_清空后立即新增/5c ===
+    v102_scenarios_test.go:275: 提交数=5 各客户端 usage_updated 帧数=[3 3 3 3 3]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.54ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=10 P50=0.54ms P95=283.25ms max=283.25ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 25
+    v102_scenarios_test.go:275:   /api/v1/events                             5
+    v102_scenarios_test.go:275:   /api/v1/usage/cleanup                      1
+    v102_scenarios_test.go:275: HTTP 总量: 6
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 46
+    v102_scenarios_test.go:275: 最终今日统计: requests=2 total_tokens=300 input=200 output=100
+=== RUN   TestV102Scenarios_Matrix/10_进程重启revision恢复/1c
+    v102_scenarios_test.go:274: 进程重启：旧进程 rev 到 10 → 新进程 hello 基线=0, 新事件 rev=1,2 正常, 旧数据延续(requests=10)
+    v102_scenarios_test.go:275: === 场景指标 10_进程重启revision恢复/1c ===
+    v102_scenarios_test.go:275: 提交数=10 各客户端 usage_updated 帧数=[2]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.54ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=2 P50=0.54ms P95=299.05ms max=299.05ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 4
+    v102_scenarios_test.go:275:   /api/v1/events                             1
+    v102_scenarios_test.go:275: HTTP 总量: 1
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 93
+    v102_scenarios_test.go:275: 最终今日统计: requests=10 total_tokens=1500 input=1000 output=500
+=== RUN   TestV102Scenarios_Matrix/10_进程重启revision恢复/3c
+    v102_scenarios_test.go:274: 进程重启：旧进程 rev 到 10 → 新进程 hello 基线=0, 新事件 rev=1,2 正常, 旧数据延续(requests=10)
+    v102_scenarios_test.go:275: === 场景指标 10_进程重启revision恢复/3c ===
+    v102_scenarios_test.go:275: 提交数=10 各客户端 usage_updated 帧数=[2 2 2]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.56ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=6 P50=0.56ms P95=254.50ms max=254.50ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 12
+    v102_scenarios_test.go:275:   /api/v1/events                             3
+    v102_scenarios_test.go:275: HTTP 总量: 3
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 93
+    v102_scenarios_test.go:275: 最终今日统计: requests=10 total_tokens=1500 input=1000 output=500
+=== RUN   TestV102Scenarios_Matrix/10_进程重启revision恢复/5c
+    v102_scenarios_test.go:274: 进程重启：旧进程 rev 到 10 → 新进程 hello 基线=0, 新事件 rev=1,2 正常, 旧数据延续(requests=10)
+    v102_scenarios_test.go:275: === 场景指标 10_进程重启revision恢复/5c ===
+    v102_scenarios_test.go:275: 提交数=10 各客户端 usage_updated 帧数=[2 2 2 2 2]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=10 P50=0.00ms P95=263.60ms max=263.60ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 20
+    v102_scenarios_test.go:275:   /api/v1/events                             5
+    v102_scenarios_test.go:275: HTTP 总量: 5
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 93
+    v102_scenarios_test.go:275: 最终今日统计: requests=10 total_tokens=1500 input=1000 output=500
+=== RUN   TestV102Scenarios_Matrix/11_跨午夜不切页/1c
+    v102_scenarios_test.go:274: 跨午夜末帧 affected_dates=[2026-12-30 2026-12-31]（今日=2026-12-31）
+    v102_scenarios_test.go:274: server_today 字段存在且正确: 2026-12-31
+    v102_scenarios_test.go:274: 跨午夜：昨日行=450, 今日行(含离线重连)=600, range=today 隔离正确, 引擎离线跨天只计新增
+    v102_scenarios_test.go:275: === 场景指标 11_跨午夜不切页/1c ===
+    v102_scenarios_test.go:275: 提交数=4 各客户端 usage_updated 帧数=[3]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=3 P50=264.88ms P95=270.81ms max=270.81ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 5
+    v102_scenarios_test.go:275:   /api/v1/events                             1
+    v102_scenarios_test.go:275:   /api/v1/health                             1
+    v102_scenarios_test.go:275:   /api/v1/usage/summary                      2
+    v102_scenarios_test.go:275: HTTP 总量: 4
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 45
+    v102_scenarios_test.go:275: 最终今日统计: requests=4 total_tokens=600 input=400 output=200
+=== RUN   TestV102Scenarios_Matrix/11_跨午夜不切页/3c
+    v102_scenarios_test.go:274: 跨午夜末帧 affected_dates=[2026-12-30 2026-12-31]（今日=2026-12-31）
+    v102_scenarios_test.go:274: server_today 字段存在且正确: 2026-12-31
+    v102_scenarios_test.go:274: 跨午夜：昨日行=450, 今日行(含离线重连)=600, range=today 隔离正确, 引擎离线跨天只计新增
+    v102_scenarios_test.go:275: === 场景指标 11_跨午夜不切页/3c ===
+    v102_scenarios_test.go:275: 提交数=4 各客户端 usage_updated 帧数=[3 3 3]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.54ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=9 P50=270.86ms P95=276.36ms max=276.36ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 15
+    v102_scenarios_test.go:275:   /api/v1/events                             3
+    v102_scenarios_test.go:275:   /api/v1/health                             1
+    v102_scenarios_test.go:275:   /api/v1/usage/summary                      2
+    v102_scenarios_test.go:275: HTTP 总量: 6
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 45
+    v102_scenarios_test.go:275: 最终今日统计: requests=4 total_tokens=600 input=400 output=200
+=== RUN   TestV102Scenarios_Matrix/11_跨午夜不切页/5c
+    v102_scenarios_test.go:274: 跨午夜末帧 affected_dates=[2026-12-30 2026-12-31]（今日=2026-12-31）
+    v102_scenarios_test.go:274: server_today 字段存在且正确: 2026-12-31
+    v102_scenarios_test.go:274: 跨午夜：昨日行=450, 今日行(含离线重连)=600, range=today 隔离正确, 引擎离线跨天只计新增
+    v102_scenarios_test.go:275: === 场景指标 11_跨午夜不切页/5c ===
+    v102_scenarios_test.go:275: 提交数=4 各客户端 usage_updated 帧数=[3 3 3 3 3]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.55ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=15 P50=276.85ms P95=283.64ms max=283.64ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 25
+    v102_scenarios_test.go:275:   /api/v1/events                             5
+    v102_scenarios_test.go:275:   /api/v1/health                             1
+    v102_scenarios_test.go:275:   /api/v1/usage/summary                      2
+    v102_scenarios_test.go:275: HTTP 总量: 8
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 45
+    v102_scenarios_test.go:275: 最终今日统计: requests=4 total_tokens=600 input=400 output=200
+=== RUN   TestV102Scenarios_Matrix/12_页面隐藏恢复/1c
+    v102_scenarios_test.go:274: 客户端 0：全程帧数=15（隐藏+恢复期间服务端持续广播，恢复后校准收敛）
+    v102_scenarios_test.go:274: 页面隐藏恢复：隐藏期累计帧=9, 恢复后 REST==DB（total=2100）
+    v102_scenarios_test.go:275: === 场景指标 12_页面隐藏恢复/1c ===
+    v102_scenarios_test.go:275: 提交数=15 各客户端 usage_updated 帧数=[15]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=15 P50=1.01ms P95=258.46ms max=258.46ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 17
+    v102_scenarios_test.go:275:   /api/v1/events                             1
+    v102_scenarios_test.go:275:   /api/v1/usage/summary                      1
+    v102_scenarios_test.go:275: HTTP 总量: 2
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 148
+    v102_scenarios_test.go:275: 最终今日统计: requests=14 total_tokens=2100 input=1400 output=700
+=== RUN   TestV102Scenarios_Matrix/12_页面隐藏恢复/3c
+    v102_scenarios_test.go:274: 客户端 0：全程帧数=15（隐藏+恢复期间服务端持续广播，恢复后校准收敛）
+    v102_scenarios_test.go:274: 客户端 1：全程帧数=15（隐藏+恢复期间服务端持续广播，恢复后校准收敛）
+    v102_scenarios_test.go:274: 客户端 2：全程帧数=15（隐藏+恢复期间服务端持续广播，恢复后校准收敛）
+    v102_scenarios_test.go:274: 页面隐藏恢复：隐藏期累计帧=27, 恢复后 REST==DB（total=2100）
+    v102_scenarios_test.go:275: === 场景指标 12_页面隐藏恢复/3c ===
+    v102_scenarios_test.go:275: 提交数=15 各客户端 usage_updated 帧数=[15 15 15]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.55ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=45 P50=0.56ms P95=262.03ms max=262.03ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 51
+    v102_scenarios_test.go:275:   /api/v1/events                             3
+    v102_scenarios_test.go:275:   /api/v1/usage/summary                      1
+    v102_scenarios_test.go:275: HTTP 总量: 4
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 148
+    v102_scenarios_test.go:275: 最终今日统计: requests=14 total_tokens=2100 input=1400 output=700
+=== RUN   TestV102Scenarios_Matrix/12_页面隐藏恢复/5c
+    v102_scenarios_test.go:274: 客户端 0：全程帧数=15（隐藏+恢复期间服务端持续广播，恢复后校准收敛）
+    v102_scenarios_test.go:274: 客户端 1：全程帧数=15（隐藏+恢复期间服务端持续广播，恢复后校准收敛）
+    v102_scenarios_test.go:274: 客户端 2：全程帧数=15（隐藏+恢复期间服务端持续广播，恢复后校准收敛）
+    v102_scenarios_test.go:274: 客户端 3：全程帧数=15（隐藏+恢复期间服务端持续广播，恢复后校准收敛）
+    v102_scenarios_test.go:274: 客户端 4：全程帧数=15（隐藏+恢复期间服务端持续广播，恢复后校准收敛）
+    v102_scenarios_test.go:274: 页面隐藏恢复：隐藏期累计帧=45, 恢复后 REST==DB（total=2100）
+    v102_scenarios_test.go:275: === 场景指标 12_页面隐藏恢复/5c ===
+    v102_scenarios_test.go:275: 提交数=15 各客户端 usage_updated 帧数=[15 15 15 15 15]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=75 P50=0.69ms P95=272.05ms max=272.05ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 85
+    v102_scenarios_test.go:275:   /api/v1/events                             5
+    v102_scenarios_test.go:275:   /api/v1/usage/summary                      1
+    v102_scenarios_test.go:275: HTTP 总量: 6
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 148
+    v102_scenarios_test.go:275: 最终今日统计: requests=14 total_tokens=2100 input=1400 output=700
+=== RUN   TestV102Scenarios_Matrix/13_停留历史分页/1c
+    v102_scenarios_test.go:274: 历史分页停留：3 页共 29 行，严格递减且无重复；事件流动中分页稳定
+    v102_scenarios_test.go:275: === 场景指标 13_停留历史分页/1c ===
+    v102_scenarios_test.go:275: 提交数=1 各客户端 usage_updated 帧数=[1]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=1 P50=0.00ms P95=0.00ms max=0.00ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 3
+    v102_scenarios_test.go:275:   /api/v1/events                             1
+    v102_scenarios_test.go:275:   /api/v1/usage/daily                        3
+    v102_scenarios_test.go:275: HTTP 总量: 4
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 48
+=== RUN   TestV102Scenarios_Matrix/13_停留历史分页/3c
+    v102_scenarios_test.go:274: 历史分页停留：3 页共 29 行，严格递减且无重复；事件流动中分页稳定
+    v102_scenarios_test.go:275: === 场景指标 13_停留历史分页/3c ===
+    v102_scenarios_test.go:275: 提交数=1 各客户端 usage_updated 帧数=[1 1 1]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=3 P50=0.00ms P95=0.00ms max=0.00ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 9
+    v102_scenarios_test.go:275:   /api/v1/events                             3
+    v102_scenarios_test.go:275:   /api/v1/usage/daily                        3
+    v102_scenarios_test.go:275: HTTP 总量: 6
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 48
+=== RUN   TestV102Scenarios_Matrix/13_停留历史分页/5c
+    v102_scenarios_test.go:274: 历史分页停留：3 页共 29 行，严格递减且无重复；事件流动中分页稳定
+    v102_scenarios_test.go:275: === 场景指标 13_停留历史分页/5c ===
+    v102_scenarios_test.go:275: 提交数=1 各客户端 usage_updated 帧数=[1 1 1 1 1]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=5 P50=0.55ms P95=0.55ms max=0.55ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 15
+    v102_scenarios_test.go:275:   /api/v1/events                             5
+    v102_scenarios_test.go:275:   /api/v1/usage/daily                        3
+    v102_scenarios_test.go:275: HTTP 总量: 8
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 48
+=== RUN   TestV102Scenarios_Matrix/14_日期范围快速切换/1c
+    v102_scenarios_test.go:274: 日期范围快速切换：6 轮切换（today/7d/30d/yesterday/custom/today）全部 200 且边界一致
+    v102_scenarios_test.go:275: === 场景指标 14_日期范围快速切换/1c ===
+    v102_scenarios_test.go:275: 提交数=1 各客户端 usage_updated 帧数=[1]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=1 P50=0.00ms P95=0.00ms max=0.00ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 3
+    v102_scenarios_test.go:275:   /api/v1/events                             1
+    v102_scenarios_test.go:275:   /api/v1/usage/summary                      6
+    v102_scenarios_test.go:275:   /api/v1/usage/trend                        6
+    v102_scenarios_test.go:275: HTTP 总量: 13
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 45
+=== RUN   TestV102Scenarios_Matrix/14_日期范围快速切换/3c
+    v102_scenarios_test.go:274: 日期范围快速切换：6 轮切换（today/7d/30d/yesterday/custom/today）全部 200 且边界一致
+    v102_scenarios_test.go:275: === 场景指标 14_日期范围快速切换/3c ===
+    v102_scenarios_test.go:275: 提交数=1 各客户端 usage_updated 帧数=[1 1 1]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.54ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=3 P50=0.54ms P95=0.54ms max=0.54ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 9
+    v102_scenarios_test.go:275:   /api/v1/events                             3
+    v102_scenarios_test.go:275:   /api/v1/usage/summary                      6
+    v102_scenarios_test.go:275:   /api/v1/usage/trend                        6
+    v102_scenarios_test.go:275: HTTP 总量: 15
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 45
+=== RUN   TestV102Scenarios_Matrix/14_日期范围快速切换/5c
+    v102_scenarios_test.go:274: 日期范围快速切换：6 轮切换（today/7d/30d/yesterday/custom/today）全部 200 且边界一致
+    v102_scenarios_test.go:275: === 场景指标 14_日期范围快速切换/5c ===
+    v102_scenarios_test.go:275: 提交数=1 各客户端 usage_updated 帧数=[1 1 1 1 1]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.58ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=5 P50=0.58ms P95=0.58ms max=0.58ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 15
+    v102_scenarios_test.go:275:   /api/v1/events                             5
+    v102_scenarios_test.go:275:   /api/v1/usage/summary                      6
+    v102_scenarios_test.go:275:   /api/v1/usage/trend                        6
+    v102_scenarios_test.go:275: HTTP 总量: 17
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 45
+=== RUN   TestV102Scenarios_Matrix/15_多客户端不同页面/1c
+    v102_scenarios_test.go:274: 多客户端不同页面：帧数分布=[19]（极差 0）, 各客户端 REST（首屏+事件刷新）=[30], 会话期间新增 HTTP=27
+    v102_scenarios_test.go:275: === 场景指标 15_多客户端不同页面/1c ===
+    v102_scenarios_test.go:275: 提交数=19 各客户端 usage_updated 帧数=[19]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.55ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=19 P50=0.51ms P95=1.64ms max=1.64ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 21
+    v102_scenarios_test.go:275:   /api/v1/events                             1
+    v102_scenarios_test.go:275:   /api/v1/usage/hourly                       10
+    v102_scenarios_test.go:275:   /api/v1/usage/summary                      10
+    v102_scenarios_test.go:275:   /api/v1/usage/trend                        10
+    v102_scenarios_test.go:275: HTTP 总量: 31
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 246
+    v102_scenarios_test.go:275: 最终今日统计: requests=18 total_tokens=2700 input=1800 output=900
+=== RUN   TestV102Scenarios_Matrix/15_多客户端不同页面/3c
+    v102_scenarios_test.go:274: 多客户端不同页面：帧数分布=[19 19 19]（极差 0）, 各客户端 REST（首屏+事件刷新）=[2 30 2], 会话期间新增 HTTP=27
+    v102_scenarios_test.go:275: === 场景指标 15_多客户端不同页面/3c ===
+    v102_scenarios_test.go:275: 提交数=19 各客户端 usage_updated 帧数=[19 19 19]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 0.00ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=57 P50=0.39ms P95=1.07ms max=1.07ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 63
+    v102_scenarios_test.go:275:   /api/v1/events                             3
+    v102_scenarios_test.go:275:   /api/v1/overview                           1
+    v102_scenarios_test.go:275:   /api/v1/system                             1
+    v102_scenarios_test.go:275:   /api/v1/usage/hourly                       10
+    v102_scenarios_test.go:275:   /api/v1/usage/summary                      11
+    v102_scenarios_test.go:275:   /api/v1/usage/trend                        11
+    v102_scenarios_test.go:275: HTTP 总量: 37
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 260
+    v102_scenarios_test.go:275: 最终今日统计: requests=18 total_tokens=2700 input=1800 output=900
+=== RUN   TestV102Scenarios_Matrix/15_多客户端不同页面/5c
+    v102_scenarios_test.go:274: 多客户端不同页面：帧数分布=[19 19 19 19 19]（极差 0）, 各客户端 REST（首屏+事件刷新）=[2 30 2 2 30], 会话期间新增 HTTP=54
+    v102_scenarios_test.go:275: === 场景指标 15_多客户端不同页面/5c ===
+    v102_scenarios_test.go:275: 提交数=19 各客户端 usage_updated 帧数=[19 19 19 19 19]
+    v102_scenarios_test.go:275: 首条事件延迟(首次提交t2→最早帧t4): 1.01ms
+    v102_scenarios_test.go:275: 提交→送达(全客户端聚合): N=95 P50=1.01ms P95=1.64ms max=1.66ms
+    v102_scenarios_test.go:275: 服务端帧写出(t3)次数: 105
+    v102_scenarios_test.go:275:   /api/v1/events                             5
+    v102_scenarios_test.go:275:   /api/v1/overview                           2
+    v102_scenarios_test.go:275:   /api/v1/system                             2
+    v102_scenarios_test.go:275:   /api/v1/usage/hourly                       20
+    v102_scenarios_test.go:275:   /api/v1/usage/summary                      21
+    v102_scenarios_test.go:275:   /api/v1/usage/trend                        21
+    v102_scenarios_test.go:275: HTTP 总量: 71
+    v102_scenarios_test.go:275: SQLite 语句数（会话净增）: 330
+    v102_scenarios_test.go:275: 最终今日统计: requests=18 total_tokens=2700 input=1800 output=900
+--- PASS: TestV102Scenarios_Matrix (796.55s)
+    --- PASS: TestV102Scenarios_Matrix/01_概览停留持续产数/1c (61.90s)
+    --- PASS: TestV102Scenarios_Matrix/01_概览停留持续产数/3c (61.87s)
+    --- PASS: TestV102Scenarios_Matrix/01_概览停留持续产数/5c (61.91s)
+    --- PASS: TestV102Scenarios_Matrix/02_用量停留持续完成请求/1c (61.86s)
+    --- PASS: TestV102Scenarios_Matrix/02_用量停留持续完成请求/3c (61.97s)
+    --- PASS: TestV102Scenarios_Matrix/02_用量停留持续完成请求/5c (61.97s)
+    --- PASS: TestV102Scenarios_Matrix/03_系统停留硬件更新/1c (61.84s)
+    --- PASS: TestV102Scenarios_Matrix/03_系统停留硬件更新/3c (61.87s)
+    --- PASS: TestV102Scenarios_Matrix/03_系统停留硬件更新/5c (61.92s)
+    --- PASS: TestV102Scenarios_Matrix/04_每100ms统计事件/1c (11.81s)
+    --- PASS: TestV102Scenarios_Matrix/04_每100ms统计事件/3c (11.88s)
+    --- PASS: TestV102Scenarios_Matrix/04_每100ms统计事件/5c (11.92s)
+    --- PASS: TestV102Scenarios_Matrix/05_高频请求完成/1c (11.84s)
+    --- PASS: TestV102Scenarios_Matrix/05_高频请求完成/3c (11.86s)
+    --- PASS: TestV102Scenarios_Matrix/05_高频请求完成/5c (11.89s)
+    --- PASS: TestV102Scenarios_Matrix/06_SSE断开10s重连/1c (15.38s)
+    --- PASS: TestV102Scenarios_Matrix/06_SSE断开10s重连/3c (15.40s)
+    --- PASS: TestV102Scenarios_Matrix/06_SSE断开10s重连/5c (15.45s)
+    --- PASS: TestV102Scenarios_Matrix/07_漏失多个revision/1c (2.75s)
+    --- PASS: TestV102Scenarios_Matrix/07_漏失多个revision/3c (2.80s)
+    --- PASS: TestV102Scenarios_Matrix/07_漏失多个revision/5c (2.87s)
+    --- PASS: TestV102Scenarios_Matrix/08_REST旧响应晚到/1c (2.47s)
+    --- PASS: TestV102Scenarios_Matrix/08_REST旧响应晚到/3c (2.49s)
+    --- PASS: TestV102Scenarios_Matrix/08_REST旧响应晚到/5c (2.54s)
+    --- PASS: TestV102Scenarios_Matrix/09_清空后立即新增/1c (2.46s)
+    --- PASS: TestV102Scenarios_Matrix/09_清空后立即新增/3c (2.52s)
+    --- PASS: TestV102Scenarios_Matrix/09_清空后立即新增/5c (2.52s)
+    --- PASS: TestV102Scenarios_Matrix/10_进程重启revision恢复/1c (3.03s)
+    --- PASS: TestV102Scenarios_Matrix/10_进程重启revision恢复/3c (3.12s)
+    --- PASS: TestV102Scenarios_Matrix/10_进程重启revision恢复/5c (3.11s)
+    --- PASS: TestV102Scenarios_Matrix/11_跨午夜不切页/1c (2.51s)
+    --- PASS: TestV102Scenarios_Matrix/11_跨午夜不切页/3c (2.58s)
+    --- PASS: TestV102Scenarios_Matrix/11_跨午夜不切页/5c (2.63s)
+    --- PASS: TestV102Scenarios_Matrix/12_页面隐藏恢复/1c (9.04s)
+    --- PASS: TestV102Scenarios_Matrix/12_页面隐藏恢复/3c (9.09s)
+    --- PASS: TestV102Scenarios_Matrix/12_页面隐藏恢复/5c (9.13s)
+    --- PASS: TestV102Scenarios_Matrix/13_停留历史分页/1c (2.85s)
+    --- PASS: TestV102Scenarios_Matrix/13_停留历史分页/3c (2.86s)
+    --- PASS: TestV102Scenarios_Matrix/13_停留历史分页/5c (2.90s)
+    --- PASS: TestV102Scenarios_Matrix/14_日期范围快速切换/1c (2.76s)
+    --- PASS: TestV102Scenarios_Matrix/14_日期范围快速切换/3c (2.73s)
+    --- PASS: TestV102Scenarios_Matrix/14_日期范围快速切换/5c (2.80s)
+    --- PASS: TestV102Scenarios_Matrix/15_多客户端不同页面/1c (12.40s)
+    --- PASS: TestV102Scenarios_Matrix/15_多客户端不同页面/3c (12.46s)
+    --- PASS: TestV102Scenarios_Matrix/15_多客户端不同页面/5c (12.56s)
+PASS
+ok  	tokenmonitor/internal/app	796.712s

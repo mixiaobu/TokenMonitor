@@ -9,6 +9,7 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import { ApiError, getSystem, reinitSystem } from '@/api/client'
 import { useEngineStore } from '@/stores/engine'
 import { useToast } from '@/composables/useToast'
+import { useFreshness } from '@/composables/useFreshness'
 import { fmtTime } from '@/utils/format'
 import type { SystemStatus } from '@/api/types'
 import GpuSection from './system/GpuSection.vue'
@@ -18,6 +19,8 @@ import HwStatusBar from './system/HwStatusBar.vue'
 
 const engineStore = useEngineStore()
 const toast = useToast()
+// 硬件新鲜度(契约 v1.0.2 §7):采集停摆超阈值 → 各 Section 实时动态值「—」,历史曲线保留。
+const { hardwareStale } = useFreshness()
 
 const seed = ref<SystemStatus | null>(null)
 const seedError = ref<string | null>(null)
@@ -100,11 +103,12 @@ async function onReinit(): Promise<void> {
           :key="g.uuid ?? `idx-${g.index}`"
           :gpu="g"
           :system="system"
+          :stale="hardwareStale"
         />
         <!-- CPU + 内存:桌面宽屏(≥1024)左右并排,移动/中宽上下 -->
         <div class="cpu-mem-row">
-          <CpuSection :system="system" />
-          <MemSection :system="system" />
+          <CpuSection :system="system" :stale="hardwareStale" />
+          <MemSection :system="system" :stale="hardwareStale" />
         </div>
       </div>
 

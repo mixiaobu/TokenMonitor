@@ -9,10 +9,12 @@
 import { computed } from 'vue'
 import StatLine from '@/components/StatLine.vue'
 import { formatExactInteger, formatThroughput, formatTokenUsage } from '@/utils/format'
+import { useFreshness } from '@/composables/useFreshness'
 import { useOverviewData } from './useOverviewData'
 import CompletenessBadge from './CompletenessBadge.vue'
 
 const { today, live, engineOnline, streamConnected, statsIncomplete } = useOverviewData()
+const { engineStale } = useFreshness()
 
 /** 统计未就绪(加载中/离线/未流式):Token 数字一律「—」。 */
 const notReady = computed(() => !engineOnline.value || !live.value || !today.value)
@@ -31,11 +33,14 @@ const outputTok = computed(() => tok(today.value?.output_tokens))
 const requestCount = computed(() => (notReady.value ? '—' : formatExactInteger(today.value?.request_count)))
 
 /** 当前生成速度:生成中 ok 色;空闲 0+副标「空闲」;
+ *  引擎数据停摆(新鲜度过期,契约 v1.0.2 §7)→ 实时速度「—」,历史累计保留;
  *  SSE 断开/离线/未就绪/等待/预填充 → 「—」+副标说明(断线时实时值不可用,历史 Token 保留)。 */
 const speed = computed<{ value: string; tone: 'default' | 'ok'; sub: string }>(() => {
   if (!streamConnected.value) return { value: '—', tone: 'default', sub: '已断开' }
   if (!engineOnline.value) return { value: '—', tone: 'default', sub: '引擎离线' }
   if (!live.value || !today.value) return { value: '—', tone: 'default', sub: '统计未就绪' }
+  // 引擎事件停摆超阈值(契约 §7):实时速度不可用 →「—」;历史累计不受影响。
+  if (engineStale.value) return { value: '—', tone: 'default', sub: '' }
   const state = live.value.state
   if (state === 'decoding') {
     const v = live.value.decode_tok_s

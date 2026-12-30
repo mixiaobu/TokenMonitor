@@ -69,3 +69,5 @@ tests/e2e-sandbox/*
 # Stray artifacts (physically deleted; rules kept in case tools recreate them).
 t.obj
 System.Collections.Specialized.OrderedDictionary
+# DOM 计时/HTTP 对比服务器运行时数据（tests/v102-dom-server 每次运行重建）。
+tests/.v102-dom-data-*/

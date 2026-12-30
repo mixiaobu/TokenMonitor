@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 概览页 — Phase 6 任务书 §5 / design-system §5:
+// 概览页 — 任务书 §5 / design-system §5:
 // PageHeader(ui;移动隐藏 h1,顶栏承载页名)→ 引擎状态行 → 关键数据摘要(五列)
 // → 实时推理趋势(Panel)→ 双列区(当前请求 1.6fr | 硬件摘要 1fr,gap 24px;移动单列)。模块间距 16px。
 // 状态:init 幂等(首屏 REST + SSE,store 常驻,unmount 不 close);status=error → EmptyState+重试。

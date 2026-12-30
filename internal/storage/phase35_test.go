@@ -152,9 +152,9 @@ func TestPhase35MigrationV2ToV3(t *testing.T) {
 
 	// v2 checkpoint preserved: channel-B anchor kept, v3 baseline columns
 	// default to 0/NULL (they scan as 0).
-	cp, err := db.LoadCheckpoint("inst-1")
+	cp, err := db.GetCheckpoint("inst-1")
 	if err != nil {
-		t.Fatalf("LoadCheckpoint after migration: %v", err)
+		t.Fatalf("GetCheckpoint after migration: %v", err)
 	}
 	if cp.LastRequestIDSeq != 5 || cp.TotalsRequestsAtCheckpoint != 100 ||
 		cp.TotalsPromptAtCheckpoint != 1000 || cp.UpdatedAt != 1797000000000 {
@@ -317,9 +317,9 @@ func TestMigrationKeepsUserDBIntact(t *testing.T) {
 	if row.PrefillTokens == nil || *row.PrefillTokens != 1000 {
 		t.Errorf("prefill = %v, want 1000 (1000−0)", row.PrefillTokens)
 	}
-	cp, err := db.LoadCheckpoint("inst-1")
+	cp, err := db.GetCheckpoint("inst-1")
 	if err != nil {
-		t.Fatalf("LoadCheckpoint: %v", err)
+		t.Fatalf("GetCheckpoint: %v", err)
 	}
 	if cp.LastRequestIDSeq != 5 {
 		t.Errorf("channel-B anchor lost on re-baseline: seq = %d, want 5", cp.LastRequestIDSeq)
@@ -358,9 +358,9 @@ func TestChannelAFirstObservationAndReplay(t *testing.T) {
 	if n := scalarI64(t, db, `SELECT COUNT(*) FROM daily_usage`); n != 0 {
 		t.Errorf("first observation wrote %d daily rows, want 0 (engine history predates monitor)", n)
 	}
-	cp, err := db.LoadCheckpoint("inst-1")
+	cp, err := db.GetCheckpoint("inst-1")
 	if err != nil {
-		t.Fatalf("LoadCheckpoint: %v", err)
+		t.Fatalf("GetCheckpoint: %v", err)
 	}
 	if cp.TotalsRequestsAtCheckpoint != 100 || cp.TotalsPromptAtCheckpoint != 1000 ||
 		cp.TotalsCachedAtCheckpoint != 400 || cp.TotalsWrittenAtCheckpoint != 200 ||
@@ -422,9 +422,9 @@ func TestChannelAFirstObservationAndReplay(t *testing.T) {
 		t.Errorf("hour 11 bucket = %+v, want in500 out150 req5 decode3000 prefill300", hb)
 	}
 	// Checkpoint advanced; channel-B anchor preserved.
-	cp, err = db.LoadCheckpoint("inst-1")
+	cp, err = db.GetCheckpoint("inst-1")
 	if err != nil {
-		t.Fatalf("LoadCheckpoint: %v", err)
+		t.Fatalf("GetCheckpoint: %v", err)
 	}
 	if cp.TotalsRequestsAtCheckpoint != 105 || cp.LastRequestIDSeq != 7 || cp.UpdatedAt != at2 {
 		t.Errorf("checkpoint after apply = %+v, want totals@105 seq7 updated@at2", cp)
@@ -544,9 +544,9 @@ func TestChannelAPre35NullBaselineRebases(t *testing.T) {
 	if row.PrefillTokens == nil || *row.PrefillTokens != 600 {
 		t.Errorf("prefill = %v, want 600 (1000−400)", row.PrefillTokens)
 	}
-	cp, err := db.LoadCheckpoint("inst-1")
+	cp, err := db.GetCheckpoint("inst-1")
 	if err != nil {
-		t.Fatalf("LoadCheckpoint: %v", err)
+		t.Fatalf("GetCheckpoint: %v", err)
 	}
 	if cp.LastRequestIDSeq != 5 {
 		t.Errorf("LastRequestIDSeq = %d, want 5 (channel B's anchor must survive)", cp.LastRequestIDSeq)
@@ -604,9 +604,9 @@ func TestChannelACounterReset(t *testing.T) {
 	if n := gapCount(t, db, "counter_reset", "2026-12-20"); n != 1 {
 		t.Errorf("counter_reset gaps = %d, want 1", n)
 	}
-	cp, err := db.LoadCheckpoint("inst-1")
+	cp, err := db.GetCheckpoint("inst-1")
 	if err != nil {
-		t.Fatalf("LoadCheckpoint: %v", err)
+		t.Fatalf("GetCheckpoint: %v", err)
 	}
 	if cp.TotalsRequestsAtCheckpoint != 5 || cp.TotalsPromptAtCheckpoint != 100 {
 		t.Errorf("checkpoint not re-based: %+v", cp)
@@ -649,9 +649,9 @@ func TestChannelAStaleSampleNoRollback(t *testing.T) {
 	if res.Outcome != OutcomeNoChange {
 		t.Errorf("stale outcome = %q, want no_change", res.Outcome)
 	}
-	cp, err := db.LoadCheckpoint("inst-1")
+	cp, err := db.GetCheckpoint("inst-1")
 	if err != nil {
-		t.Fatalf("LoadCheckpoint: %v", err)
+		t.Fatalf("GetCheckpoint: %v", err)
 	}
 	if cp.UpdatedAt != at2 {
 		t.Errorf("updated_at regressed to %d, want %d", cp.UpdatedAt, at2)

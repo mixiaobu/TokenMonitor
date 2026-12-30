@@ -1,15 +1,18 @@
 # =============================================================================
-# TokenMonitor Release 流水线(Agent C 交付)
+# TokenMonitor Release 流水线
 #
 # 触发:
 #   - push 语义化版本 tag(v*.*.*,含预发布 v1.1.0-beta.1 / v1.1.0-rc.1)→ 构建 + 发布
-#   - workflow_dispatch(手动)→ **只构建不发布**(release job 被 if 条件跳过)
+#   - workflow_dispatch(手动)→ **只构建不发布**(release job 的 if 条件显式
+#     要求 push 事件且 ref 为 refs/tags/v*)
 #
-# 与 ci.yml(Agent B)的分工:ci.yml 管 PR/main 的日常质量检查(含 -race);
-# 本流水线管"可发布产物":三重版本校验 + ZIP + GitHub Release。
-# 本流水线不跑 -race 的理由:发布验证的目标是产物正确性(单测/vet/构建/版本),
-# race 检测与平台无关的部分已由 ci.yml 覆盖;-race 需 CGO(MinGW),会给每次
-# 发布构建增加一层工具链依赖。若 lead 要求,可后续加 job 级开关。
+# 与 ci.yml 的分工:ci.yml 管 PR/main 的日常检查 + 构建产物;本流水线管
+# "可发布产物":质量门 + 三重版本校验 + ZIP + GitHub Release。
+# v1.0.2 起质量门收敛到可复用工作流 quality.yml,本流水线 call 它(同 SHA 自带
+# frontend typecheck/vitest/build + go gofmt/vet/test/test -race)——v1.0.1 的
+# 教训:同提交普通 CI 被并发组取消而 Release 成功,发布不能依赖 ci.yml 的运行。
+# 并发组与 ci.yml 前缀区分(tokenmonitor-release- vs tokenmonitor-ci-),
+# tag 推送同时触发两者时互不取消。
 #
 # 所有官方 action 固定完整 commit SHA(2026-12-30 经 api.github.com 核实):
 #   actions/checkout       v7.0.1  3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -43,8 +46,18 @@ env:
   WAILS_VERSION: 'v2.17.4'   # 与 go.mod 的 wails/v2 锁定一致,禁止 latest
 
 jobs:
+  # ---------------------------------------------------------------------------
+  # 质量门(可复用工作流,与 ci.yml 同一份 quality.yml):发布自带同 SHA 的
+  # frontend(typecheck/vitest/build)+ go(gofmt/vet/test/test -race)校验。
+  # 质量门不过 → build job 不运行(needs),tag 发布不会带病出门。
+  # ---------------------------------------------------------------------------
+  checks:
+    name: Quality gates
+    uses: ./.github/workflows/quality.yml
+
   build:
     name: Build Windows x64
+    needs: checks
     runs-on: windows-2025
     permissions:
       contents: read
@@ -81,26 +94,11 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $goBin
           & (Join-Path $goBin 'wails.exe') version
 
-      - name: Frontend install + typecheck + build (vite → frontend/dist, 供 go:embed)
-        shell: pwsh
-        working-directory: frontend
-        run: |
-          pnpm install --frozen-lockfile
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # pnpm run build = vue-tsc --noEmit && vite build:先类型检查,再产出 frontend/dist。
-          # 下一步 go vet/go test 与后续 wails build 都依赖 frontend/dist
-          # (main.go `//go:embed all:frontend/dist`),必须先于 go 步骤存在——
-          # 与 ci.yml 的顺序一致(前端构建排在所有 go 门之前),否则 go 步骤报
-          # "pattern all:frontend/dist: no matching files found"。
-          pnpm run build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: go vet + go test (no -race, see header comment)
-        shell: pwsh
-        run: |
-          go vet ./...
-          go test ./... -timeout 30m
-
+      # 前端 install/typecheck/test/build 与 go mod verify/vet/test 不再重复配置:
+      # 质量门已由 checks job(quality.yml)在本 SHA 上跑过;build-release.ps1
+      # 脚本内部自带 pnpm install/typecheck/test/build(前端 dist 供 go:embed,
+      # 脚本保证先于 wails build)与 -SkipTests 语义(跳过脚本内 go test/vet,
+      # 因质量门已覆盖)。
       - name: Build release (wails build + SHA256 + EXE version check)
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File build-release.ps1 -CI -SkipTests
@@ -171,8 +169,9 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: build
-    # 仅 tag 触发时发布;workflow_dispatch 到这一步直接跳过(只构建)。
-    if: startsWith(github.ref, 'refs/tags/')
+    # 显式条件:仅 push 事件且 ref 为 refs/tags/v* 时发布;
+    # workflow_dispatch 到这一步直接跳过(只构建不发布)。
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-2025
     permissions:
       contents: write

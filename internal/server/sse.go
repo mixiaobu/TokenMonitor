@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"sync"
 	"time"
 
 	"tokenmonitor/internal/collector"
 	"tokenmonitor/internal/model"
+	"tokenmonitor/internal/usageevent"
 )
 
 // SSEHub fans collector events out to SSE clients (contract §2).
@@ -19,8 +21,14 @@ import (
 //   - a new connection immediately receives hello + snapshot;
 //   - a `: ping` comment line goes out every 15s;
 //   - same-type events are throttled to at most one per 250ms: the first
-//     passes immediately, later ones are coalesced (latest wins) and flushed
-//     when the window elapses, so the final state is never lost.
+//     passes immediately, later ones are coalesced and flushed when the
+//     window elapses, so the final state is never lost. Coalescing is
+//     latest-wins per frame, EXCEPT usage_updated, whose pending slot keeps
+//     a decoded payload that arriving frames MERGE into (contract §2:
+//     affected_dates union with full-invalidation stickiness, changed_buckets
+//     union, request_history_changed OR, latest scalar fields win) — a
+//     coalesced window must not drop the dates/buckets of the frames it
+//     absorbed.
 type SSEHub struct {
 	mu        sync.Mutex
 	clients   map[chan []byte]struct{}
@@ -44,6 +52,12 @@ type SSEHub struct {
 	lastEmit map[string]time.Time
 	pend     map[string][]byte
 	pendAt   map[string]time.Time
+	// pendUsage is the usage_updated pending slot's DECODED merged payload
+	// (contract §2): OnCollectorEvent merges each arriving frame into it
+	// instead of overwriting an encoded frame, and flushPending serializes it
+	// exactly once. Its window timing lives in pendAt["usage_updated"] like
+	// every other type. Nil = nothing pending.
+	pendUsage *model.UsageUpdatedEvent
 
 	quit      chan struct{}
 	closeOnce sync.Once
@@ -112,12 +126,8 @@ func (h *SSEHub) flushPending() {
 	var frames [][]byte
 	for typ, at := range h.pendAt {
 		if now.Sub(at) >= sseThrottle {
-			if f, ok := h.pend[typ]; ok {
-				frames = append(frames, f)
-			}
+			frames = append(frames, h.drainPendingLocked(typ)...)
 			h.lastEmit[typ] = now
-			delete(h.pend, typ)
-			delete(h.pendAt, typ)
 		}
 	}
 	clients := h.clientListLocked()
@@ -168,8 +178,16 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if usageRev != nil {
 		rev = usageRev()
 	}
+	// One instant for both server_time and server_today: near midnight the two
+	// fields must not come from different calendar days.
+	now := time.Now()
 	hello := map[string]any{
-		"server_time":          time.Now().UnixMilli(),
+		"server_time": now.UnixMilli(),
+		// server_today: the statistics-day authority is the host's local
+		// calendar day (contract §4). Same value source as GET /api/v1/health's
+		// server_today (time.Now().Format in host timezone) — clients use it to
+		// recompute sliding preset ranges across midnight without a client clock.
+		"server_today":         now.Format("2006-01-02"),
 		"demo_mode":            demo,
 		"engine_interval_ms":   engineMS,
 		"hardware_interval_ms": hardwareMS,
@@ -209,7 +227,25 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // OnCollectorEvent implements collector.Listener: throttled broadcast.
+// usage_updated takes the payload-merge path (contract §2); every other type
+// keeps the latest-frame-wins coalescing.
 func (h *SSEHub) OnCollectorEvent(ev collector.Event) {
+	if ev.Type == usageevent.EventType {
+		if next, ok := ev.Data.(model.UsageUpdatedEvent); ok {
+			h.onUsageUpdated(ev.Type, next)
+			return
+		}
+		// Unexpected payload shape (pointer / wrong type): degrade to the
+		// generic latest-wins path instead of dropping the frame. Production
+		// always emits the value form from usageevent.Notifier.Emit.
+	}
+	h.onGenericEvent(ev)
+}
+
+// onGenericEvent is the shared latest-wins broadcast path: the first frame of
+// a window passes through, later frames of the same type overwrite the
+// pending slot until the window elapses.
+func (h *SSEHub) onGenericEvent(ev collector.Event) {
 	data, err := json.Marshal(ev.Data)
 	if err != nil {
 		return
@@ -231,8 +267,154 @@ func (h *SSEHub) OnCollectorEvent(ev collector.Event) {
 	h.lastEmit[ev.Type] = now
 	clients := h.clientListLocked()
 	// S1: broadcast under mu (see flushPending for the invariant).
+	// Drain the pending slot FIRST: it is OLDER than this frame — delivering
+	// it later (at its own window expiry) would invert per-type order and,
+	// when the stream ends, leave a stale tail frame whose payload/revision
+	// lags the already-delivered passthrough (F's post-stream tail finding).
+	for _, f := range h.drainPendingLocked(ev.Type) {
+		h.broadcastLocked(clients, f)
+	}
 	h.broadcastLocked(clients, frame)
 	h.mu.Unlock()
+}
+
+// drainPendingLocked empties the pending slot of `typ` (pending frame out,
+// slot state cleared) and returns the frame to broadcast — nil when the slot
+// is empty. usage_updated serializes its merged payload exactly once here;
+// every other type keeps its pre-encoded frame. Callers hold mu and broadcast
+// the result. A drained window is consumed, never re-flushed.
+func (h *SSEHub) drainPendingLocked(typ string) [][]byte {
+	if _, ok := h.pendAt[typ]; !ok {
+		return nil
+	}
+	var frames [][]byte
+	if typ == usageevent.EventType {
+		if p := h.pendUsage; p != nil {
+			if data, err := json.Marshal(*p); err == nil {
+				frames = append(frames, []byte(encodeFrame(typ, data)))
+			}
+		}
+		h.pendUsage = nil
+	} else if f, ok := h.pend[typ]; ok {
+		frames = append(frames, f)
+	}
+	delete(h.pend, typ)
+	delete(h.pendAt, typ)
+	return frames
+}
+
+// onUsageUpdated implements the usage_updated branch of OnCollectorEvent
+// (contract §2): the first frame of a window passes straight through; frames
+// arriving inside the window are MERGED into the pending slot's decoded
+// payload (latest-wins would drop the absorbed frames' affected_dates /
+// changed_buckets — the 101–104 date-loss bug). The merged payload is
+// serialized once by flushPending. All state transitions happen under mu, so
+// OnCollectorEvent and flushPending never observe a half-merged slot.
+func (h *SSEHub) onUsageUpdated(typ string, next model.UsageUpdatedEvent) {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	now := time.Now()
+	if last, ok := h.lastEmit[typ]; ok && now.Sub(last) < sseThrottle {
+		if h.pendUsage == nil {
+			h.pendUsage = &model.UsageUpdatedEvent{
+				AffectedDates:  append([]string(nil), next.AffectedDates...),
+				ChangedBuckets: append([]model.UsageBucketKey(nil), next.ChangedBuckets...),
+				Today:          next.Today,
+				Completeness:   next.Completeness,
+				Revision:       next.Revision,
+				UpdatedAt:      next.UpdatedAt,
+			}
+		} else {
+			mergeUsageUpdated(h.pendUsage, next)
+		}
+		h.pendAt[typ] = now
+		h.mu.Unlock()
+		return
+	}
+	h.lastEmit[typ] = now
+	clients := h.clientListLocked()
+	// S1: broadcast under mu (see flushPending for the invariant).
+	// Drain the pending slot first (same ordering/tail rationale as
+	// onGenericEvent): the slot is older than this passthrough frame.
+	for _, f := range h.drainPendingLocked(typ) {
+		h.broadcastLocked(clients, f)
+	}
+	if data, err := json.Marshal(next); err == nil {
+		h.broadcastLocked(clients, []byte(encodeFrame(typ, data)))
+	}
+	h.mu.Unlock()
+}
+
+// mergeUsageUpdated folds one arriving usage_updated frame into the pending
+// merged payload (contract §2 rules):
+//   - affected_dates: union, deduplicated, ascending; an EMPTY array on ANY
+//     frame means full invalidation and is sticky — the merged result stays
+//     empty (a later date-specific frame must not downgrade it);
+//   - changed_buckets: union, deduplicated by (day, hour);
+//   - request_history_changed: logical OR;
+//   - today / completeness / revision / updated_at: the arriving (latest)
+//     frame wins.
+//
+// The caller holds mu; `pending` is never aliased by the incoming frame's
+// slices (the pending slot copies on creation, unions allocate fresh).
+func mergeUsageUpdated(pending *model.UsageUpdatedEvent, next model.UsageUpdatedEvent) {
+	switch {
+	case len(pending.AffectedDates) == 0 || len(next.AffectedDates) == 0:
+		// Full invalidation on either side → the merged frame stays full.
+		pending.AffectedDates = []string{}
+	default:
+		pending.AffectedDates = mergeSortedStrings(pending.AffectedDates, next.AffectedDates)
+	}
+	pending.ChangedBuckets = mergeUsageBuckets(pending.ChangedBuckets, next.ChangedBuckets)
+	pending.RequestHistoryChanged = pending.RequestHistoryChanged || next.RequestHistoryChanged
+	pending.Today = next.Today
+	pending.Completeness = next.Completeness
+	pending.Revision = next.Revision
+	pending.UpdatedAt = next.UpdatedAt
+}
+
+// mergeSortedStrings unions two date slices into a fresh ascending,
+// duplicate-free slice. Producers emit sorted unique output (basalt
+// sortedDayKeys / storage res.Days), but the explicit sort keeps the merged
+// frame deterministic and correct regardless of input order — a duplicate or
+// unordered date would otherwise silently survive into the wire frame.
+func mergeSortedStrings(a, b []string) []string {
+	out := make([]string, 0, len(a)+len(b))
+	out = append(out, a...)
+	out = append(out, b...)
+	sort.Strings(out)
+	if len(out) == 0 {
+		return out
+	}
+	j := 0
+	for i := 1; i < len(out); i++ {
+		if out[i] != out[j] {
+			j++
+			out[j] = out[i]
+		}
+	}
+	return out[:j+1]
+}
+
+// mergeUsageBuckets unions two bucket-key slices, deduplicating by (day,
+// hour). Result order: first-seen order, which keeps the deterministic
+// ascending producer order when both inputs are ascending.
+func mergeUsageBuckets(a, b []model.UsageBucketKey) []model.UsageBucketKey {
+	seen := make(map[model.UsageBucketKey]struct{}, len(a)+len(b))
+	out := make([]model.UsageBucketKey, 0, len(a)+len(b))
+	for _, src := range [2][]model.UsageBucketKey{a, b} {
+		for _, k := range src {
+			if _, dup := seen[k]; dup {
+				continue
+			}
+			seen[k] = struct{}{}
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // NotifySettingsChanged broadcasts settings_changed (contract §2). Not
@@ -309,6 +491,11 @@ func (h *SSEHub) Shutdown() {
 		h.closed = true
 		clients := h.clientListLocked()
 		h.clients = map[chan []byte]struct{}{}
+		// Drop pending coalescing state with the client set: a flush racing
+		// the shutdown must never re-serialize a frame nobody will receive.
+		h.pend = map[string][]byte{}
+		h.pendAt = map[string]time.Time{}
+		h.pendUsage = nil
 		// S1 (phase 5 review): closing the channels INSIDE the mu critical
 		// section makes `closed` and the channel states one atomic transition.
 		// The old code closed them after unlocking: an event handler could copy

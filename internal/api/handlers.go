@@ -48,17 +48,17 @@ type Deps struct {
 	ReloadCollector func()
 	// ProbeURL is the built-in service's own base URL (e.g.
 	// http://127.0.0.1:7687) used by the background loopback latency probe
-	// (PHASE3.5 §八: settings net_latency P50/P95). Empty = probe disabled
+	// (settings net_latency P50/P95). Empty = probe disabled
 	// (unit tests); the settings page then shows net_latency: null.
 	ProbeURL string
 	// Relisten hot-swaps the built-in HTTP listener to addr ("host:port")
-	// when PUT /settings changes network.port / network.bind_address
-	// (phase 5 task 4). server.New wires it to Server.Relisten when nil.
+	// when PUT /settings changes network.port / network.bind_address.
+	// server.New wires it to Server.Relisten when nil.
 	// Returning an *PortInUseError makes the handler answer 409 + code
 	// port_in_use; any other error answers 500. Both roll the persisted
 	// network config back to the still-active listener. Nil = no hot
-	// re-listen support: port/bind changes keep the phase-4
-	// restart_required semantics.
+	// re-listen support: port/bind changes keep the restart_required
+	// semantics.
 	Relisten func(addr string) error
 	// CurrentAddr returns the address the service is actually listening on
 	// ("host:port"; "" when unknown). server.New wires it to
@@ -85,11 +85,11 @@ func (h *Handler) activeDB() *storage.DB {
 // Handler serves the /api/v1 routes.
 type Handler struct {
 	deps Deps
-	// net caches NIC-address enumeration off the request path (PHASE3.5 §八).
+	// net caches NIC-address enumeration off the request path.
 	net *netCache
-	// probe measures loopback P50/P95 in the background (PHASE3.5 §八).
-	// SetProbeURL swaps it after a hot re-listen (phase 5 task 4), so all
-	// access goes through currentProbe().
+	// probe measures loopback P50/P95 in the background.
+	// SetProbeURL swaps it after a hot re-listen, so all access goes
+	// through currentProbe().
 	probe   *latencyProbe
 	probeMu sync.Mutex
 }
@@ -112,9 +112,9 @@ func (h *Handler) currentProbe() *latencyProbe {
 }
 
 // SetProbeURL repoints the loopback latency probe at a new URL and restarts
-// it (phase 5 task 4: server.New calls this after a successful Relisten so
-// the settings page's net_latency measures the CURRENT port, not the port
-// the process started with).
+// it: server.New calls this after a successful Relisten so the settings
+// page's net_latency measures the CURRENT port, not the port the process
+// started with.
 func (h *Handler) SetProbeURL(url string) {
 	h.probeMu.Lock()
 	defer h.probeMu.Unlock()
@@ -145,7 +145,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/system/reinit", h.systemReinit)
 	mux.HandleFunc("GET /api/v1/settings", h.getSettings)
 	mux.HandleFunc("PUT /api/v1/settings", h.putSettings)
-	// PHASE3.5 §八: async NIC-address block (manual refresh: ?refresh=1).
+	// async NIC-address block (manual refresh: ?refresh=1).
 	mux.HandleFunc("GET /api/v1/settings/network", h.settingsNetwork)
 	mux.HandleFunc("POST /api/v1/engine/test", h.engineTest)
 }
@@ -154,24 +154,29 @@ func (h *Handler) Register(mux *http.ServeMux) {
 // Simple endpoints
 // ---------------------------------------------------------------------------
 
+// health serves GET /api/v1/health. server_time 与 server_today 取自同一个
+// now：二者永不矛盾。server_today（主机本地时区 YYYY-MM-DD）是统计日的
+// 唯一权威（v1.0.2 契约 §4），SSE hello 的同名字段由 server 包同源提供。
 func (h *Handler) health(w http.ResponseWriter, _ *http.Request) {
+	now := time.Now()
 	WriteJSON(w, http.StatusOK, healthResponse{
-		Status:     "ok",
-		Version:    config.Version,
-		DemoMode:   h.demoMode(),
-		ServerTime: time.Now().UnixMilli(),
+		Status:      "ok",
+		Version:     config.Version,
+		DemoMode:    h.demoMode(),
+		ServerTime:  now.UnixMilli(),
+		ServerToday: now.Format(dateLayout),
 	})
 }
 
 // overview assembles the first-screen payload. `today` goes through the SAME
-// channel-A-driven builder as usage/summary (PHASE3.5 §六/§七 — same source,
+// channel-A-driven builder as usage/summary (same source,
 // same values, so overview.today == summary.today holds by construction).
 // usage_completeness + today_gaps feed the low-interference "部分统计"
-// marker (PHASE3.5 §九): hover/click shows 统计开始时间 (usage_started_at),
+// marker: hover/click shows 统计开始时间 (usage_started_at),
 // 数据来源 (demo_mode), 缺口时间 (today_gaps), 受影响指标 (completeness).
 func (h *Handler) overview(w http.ResponseWriter, _ *http.Request) {
 	now := time.Now()
-	todayStr := now.Format("2006-01-02")
+	todayStr := now.Format(dateLayout)
 	ur := usageRange{Kind: "today", From: todayStr, To: todayStr, Days: 1}
 	fms, tme, err := rangeBounds(ur)
 	if err != nil {
@@ -260,7 +265,6 @@ type usageRange struct {
 }
 
 func resolveUsageRange(q url.Values, now time.Time) (usageRange, string, bool) {
-	const dateLayout = "2006-01-02"
 	todayStr := now.Format(dateLayout)
 	switch q.Get("range") {
 	case "today":
@@ -351,7 +355,7 @@ func (h *Handler) usageSummary(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, summaryResponse{DemoMode: h.demoMode(), Summary: summary})
 }
 
-// buildSummary assembles usage/summary (PHASE3.5 §六/§七):
+// buildSummary assembles usage/summary:
 //
 //   - 通道A(daily_usage 增量聚合)为主源:窗口内存在日行时,token/请求/缓存/
 //     prefill 全部取自这些行(同一快照),cache_hit_rate = Σcached/Σinput 在
@@ -380,7 +384,7 @@ func (h *Handler) buildSummary(ur usageRange, fms, tme int64) model.UsageSummary
 		summary.CachedTokens = a.cached
 		summary.RequestCount = a.requests
 		summary.PrefillTokens = a.prefill
-		summary.DailyAvgTokens = round1(float64(a.total) / float64(ur.Days))
+		summary.DailyAvgTokens = storage.Round1(float64(a.total) / float64(ur.Days))
 		if a.input > 0 {
 			rate := float64(a.cached) / float64(a.input)
 			summary.CacheHitRate = &rate
@@ -394,7 +398,7 @@ func (h *Handler) buildSummary(ur usageRange, fms, tme int64) model.UsageSummary
 		summary.CachedTokens = agg.CachedTokens
 		summary.RequestCount = agg.RequestCount
 		summary.PrefillTokens = nil // AggTotals 不聚合 prefill(请求明细侧字段)
-		summary.DailyAvgTokens = round1(float64(agg.TotalTokens) / float64(ur.Days))
+		summary.DailyAvgTokens = storage.Round1(float64(agg.TotalTokens) / float64(ur.Days))
 		summary.CacheHitRate = agg.CacheHitRate()
 		if agg.RequestCount > 0 {
 			// 通道B有数据而通道A未覆盖:完整性无法背书(§二 unknown)。
@@ -518,10 +522,10 @@ func (h *Handler) usageDaily(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	from, to := q.Get("from"), q.Get("to")
 	if to == "" {
-		to = now.Format("2006-01-02")
+		to = now.Format(dateLayout)
 	}
 	if from == "" {
-		from = now.AddDate(0, 0, -29).Format("2006-01-02")
+		from = now.AddDate(0, 0, -29).Format(dateLayout)
 	}
 	if msg := checkDates(from, to); msg != "" {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, msg)
@@ -541,7 +545,7 @@ func (h *Handler) usageDaily(w http.ResponseWriter, r *http.Request) {
 	if sort == "" {
 		sort = "date"
 	}
-	if !dailySorts[sort] {
+	if !storage.IsValidDailySort(sort) {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, "sort 必须为 date|requests|total_tokens|avg_decode_tok_s|cached_tokens")
 		return
 	}
@@ -560,24 +564,15 @@ func (h *Handler) usageDaily(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, dailyPageResponse{DemoMode: h.demoMode(), Page: paged})
 }
 
-var dailySorts = map[string]bool{
-	"date": true, "requests": true, "total_tokens": true, "avg_decode_tok_s": true, "cached_tokens": true,
-}
-
-var requestSorts = map[string]bool{
-	"started_at": true, "input_tokens": true, "output_tokens": true,
-	"total_tokens": true, "duration_ms": true, "cached_tokens": true,
-}
-
 func (h *Handler) usageRequests(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	now := time.Now()
 	from, to := q.Get("from"), q.Get("to")
 	if to == "" {
-		to = now.Format("2006-01-02")
+		to = now.Format(dateLayout)
 	}
 	if from == "" {
-		from = now.AddDate(0, 0, -6).Format("2006-01-02")
+		from = now.AddDate(0, 0, -6).Format(dateLayout)
 	}
 	if msg := checkDates(from, to); msg != "" {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, msg)
@@ -597,7 +592,7 @@ func (h *Handler) usageRequests(w http.ResponseWriter, r *http.Request) {
 	if sort == "" {
 		sort = "started_at"
 	}
-	if !requestSorts[sort] {
+	if !storage.IsValidRequestSort(sort) {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, "sort 必须为 started_at|input_tokens|output_tokens|total_tokens|duration_ms|cached_tokens")
 		return
 	}
@@ -620,7 +615,7 @@ func (h *Handler) usageRequests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := requestLogPageResponse{DemoMode: h.demoMode(), Page: paged}
-	// PHASE3.5 §七:「已记录 N / 可确认 M」。recorded = 窗口内通道B明细计数
+	//「已记录 N / 可确认 M」。recorded = 窗口内通道B明细计数
 	// (不受 model/status 过滤影响);confirmable = 同窗口通道A确认请求数,
 	// 仅当窗口按本地日对齐且通道A覆盖全部日行时给出,否则 null(前端隐藏)。
 	fms, tme, ferr := rangeBounds(usageRange{Kind: "custom", From: from, To: to})
@@ -636,78 +631,14 @@ func (h *Handler) usageRequests(w http.ResponseWriter, r *http.Request) {
 }
 
 // reconForWindow computes the 通道A/通道B reconciliation for a day-aligned
-// [fms,tms) window (PHASE3.5 §六). Prefers the storage implementation
-// (optional interface — agent-storage's authoritative ReconciliationCoverage);
-// falls back to a local computation with identical rules:
-//
-//   - 窗口必须本地午夜对齐;覆盖的每个本地日在 daily_usage 必须有行,
-//     缺失日 → Aligned=false(覆盖率全 nil,计数仍填);
-//   - 分母 = 通道A日行合计,分子 = 通道B Aggregate;分母 ≤0 → 覆盖率 nil。
+// [fms,tms) window. storage.ReconciliationCoverage 是权威实现：
+// 窗口必须本地午夜对齐且覆盖的每个本地日在 daily_usage 有行，缺失日 →
+// Aligned=false（覆盖率全 nil，计数仍填）；分母 ≤0 → 覆盖率 nil。
 func reconForWindow(db *storage.DB, fms, tms int64) *model.ReconciliationCoverage {
-	if p, ok := any(db).(interface {
-		ReconciliationCoverage(fromMS, toMS int64) (*model.ReconciliationCoverage, error)
-	}); ok {
-		rec, err := p.ReconciliationCoverage(fms, tms)
-		if err != nil {
-			return nil
-		}
-		return rec
-	}
-	return localReconForWindow(db, fms, tms)
-}
-
-// localReconForWindow is the fallback reconciliation computation (rules
-// frozen in reconForWindow's doc). Used until storage.ReconciliationCoverage
-// lands; identical semantics keep usage/requests and usage/status stable.
-func localReconForWindow(db *storage.DB, fms, tms int64) *model.ReconciliationCoverage {
-	loc := time.Local
-	fromT := time.UnixMilli(fms).In(loc)
-	toT := time.UnixMilli(tms).In(loc) // exclusive
-	midnight := func(t time.Time) bool {
-		z := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc)
-		return z.Equal(t)
-	}
-	rec := &model.ReconciliationCoverage{FromMS: fms, ToMS: tms}
-	if !midnight(fromT) || !midnight(toT) {
-		return rec // Aligned=false,计数留零,覆盖率 nil
-	}
-	days := int(toT.Sub(fromT).Hours() / 24)
-	if days < 1 {
-		return rec
-	}
-	fromDate := fromT.Format("2006-01-02")
-	toDate := toT.AddDate(0, 0, -1).Format("2006-01-02")
-	a, err := dailyWindowSum(db, fromDate, toDate, days)
+	rec, err := db.ReconciliationCoverage(fms, tms)
 	if err != nil {
-		return rec
+		return nil
 	}
-	rec.ChannelARequests = a.requests
-	rec.ChannelAInput = a.input
-	rec.ChannelAOutput = a.output
-	rec.ChannelACached = a.cached
-	agg, err := db.Aggregate(fms, tms)
-	if err != nil {
-		return rec
-	}
-	rec.ChannelBRequests = agg.RequestCount
-	rec.ChannelBInput = agg.InputTokens
-	rec.ChannelBOutput = agg.OutputTokens
-	rec.ChannelBCached = agg.CachedTokens
-	if a.rows < days {
-		return rec // 缺失日 → 分母不可靠 → Aligned=false,覆盖率 nil
-	}
-	rec.Aligned = true
-	coverage := func(b, denom int64) *float64 {
-		if denom <= 0 {
-			return nil
-		}
-		v := float64(b) / float64(denom)
-		return &v
-	}
-	rec.RequestsCoverage = coverage(rec.ChannelBRequests, rec.ChannelARequests)
-	rec.InputCoverage = coverage(rec.ChannelBInput, rec.ChannelAInput)
-	rec.OutputCoverage = coverage(rec.ChannelBOutput, rec.ChannelAOutput)
-	rec.CachedCoverage = coverage(rec.ChannelBCached, rec.ChannelACached)
 	return rec
 }
 
@@ -807,17 +738,14 @@ func (h *Handler) usageStatus(w http.ResponseWriter, _ *http.Request) {
 		resp.Engine = e
 	}
 
-	// —— PHASE3.5 §六/§七:通道A/B状态 + 总体完整性 + 对账覆盖率 ——
+	// —— 通道A/B状态 + 总体完整性 + 对账覆盖率 ——
 	// 通道状态:采集器 hub 若实现可选 provider 接口(B/C 落盘后)以其权威
 	// 状态优先;否则由存储推导(demo=mock 驱动聚合;真实模式=检查点行存在)。
 	accOK, connected, lastPollAt := false, false, int64(0)
 	if st, ok := h.deps.Hub.AccountingStatus(); ok {
 		accOK, connected, lastPollAt = true, st.Connected, st.LastPollAt
 	}
-	// Direct hub calls: CollectorHub.ChannelAStatus/ChannelBStatus return
-	// (status, ok). The previous type-assertion-via-single-return-interface
-	// never matched (the hub methods return two values), so the fallback —
-	// which never sets AdaptiveSecs/LastDeltaRequests — always won. (E §五)
+	// 通道状态：采集器 hub 的权威上报优先；hub 不上报（测试桩等）时由存储推导。
 	if st, ok := h.deps.Hub.ChannelAStatus(); ok {
 		resp.ChannelA = st
 	} else {
@@ -831,14 +759,14 @@ func (h *Handler) usageStatus(w http.ResponseWriter, _ *http.Request) {
 
 	// 总体完整性与对账窗口:[首条记录日, 今日]。无记录 → empty / null。
 	nowT := time.Now()
-	toStr := nowT.Format("2006-01-02")
+	toStr := nowT.Format(dateLayout)
 	fromStr := toStr
 	if firstRecordedAt > 0 {
-		fromStr = time.UnixMilli(firstRecordedAt).In(time.Local).Format("2006-01-02")
+		fromStr = time.UnixMilli(firstRecordedAt).In(time.Local).Format(dateLayout)
 	}
 	if fms, tme, rerr := rangeBounds(usageRange{Kind: "custom", From: fromStr, To: toStr}); rerr == nil {
-		fT, err1 := time.ParseInLocation("2006-01-02", fromStr, time.Local)
-		tT, err2 := time.ParseInLocation("2006-01-02", toStr, time.Local)
+		fT, err1 := time.ParseInLocation(dateLayout, fromStr, time.Local)
+		tT, err2 := time.ParseInLocation(dateLayout, toStr, time.Local)
 		if err1 == nil && err2 == nil {
 			days := int(tT.Sub(fT).Hours()/24) + 1
 			a, aErr := dailyWindowSum(db, fromStr, toStr, days)
@@ -911,7 +839,7 @@ func (h *Handler) usageHourly(w http.ResponseWriter, r *http.Request) {
 	db := h.activeDB()
 	date := r.URL.Query().Get("date")
 	if date == "" {
-		date = time.Now().Format("2006-01-02")
+		date = time.Now().Format(dateLayout)
 	}
 	if _, _, err := storage.DayRangeMS(date); err != nil {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, "date 必须为 YYYY-MM-DD")
@@ -1038,11 +966,11 @@ func (h *Handler) systemReinit(w http.ResponseWriter, _ *http.Request) {
 // ---------------------------------------------------------------------------
 
 // netManualWait bounds the synchronous wait of the manual
-// GET /api/v1/settings/network?refresh=1 enumeration/probe (PHASE3.5 §八:
-// 手动刷新;冷枚举 ~733ms,给足余量但绝不允许无限挂起请求)。
+// GET /api/v1/settings/network?refresh=1 enumeration/probe
+// (手动刷新;冷枚举 ~733ms,给足余量但绝不允许无限挂起请求)。
 const netManualWait = 3 * time.Second
 
-// getSettings serves GET /api/v1/settings (PHASE3.5 §八): ordinary config
+// getSettings serves GET /api/v1/settings: ordinary config
 // comes from the cheap Cfg.Get() — the request path NEVER enumerates OS
 // adapters (the old cold endpoint cost ~733ms). NIC-address fields are
 // overlaid from the background-maintained cache; a missing/stale snapshot
@@ -1059,7 +987,7 @@ func (h *Handler) getSettings(w http.ResponseWriter, _ *http.Request) {
 	WriteJSON(w, http.StatusOK, settingsResponse{Settings: s})
 }
 
-// settingsNetwork serves GET /api/v1/settings/network (PHASE3.5 §八): the
+// settingsNetwork serves GET /api/v1/settings/network: the
 // async NIC-address block + loopback latency probe result.
 //
 //   - 默认(无参数):新鲜缓存直接返回;过期/缺失→后台刷新(refreshing=true),
@@ -1122,11 +1050,10 @@ func (h *Handler) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Phase 5 task 4: capture the pre-patch listen identity BEFORE
-	// ApplyPatch mutates+persists the config, so a failed hot re-listen
-	// can roll the persisted network block back to the address that is
-	// STILL being served (config == listener invariant). Get() is the cheap
-	// read (no NIC enumeration).
+	// Capture the pre-patch listen identity BEFORE ApplyPatch mutates+persists
+	// the config, so a failed hot re-listen can roll the persisted network
+	// block back to the address that is STILL being served (config == listener
+	// invariant). Get() is the cheap read (no NIC enumeration).
 	prev := h.deps.Cfg.Get()
 	settings, restart, err := h.deps.Cfg.ApplyPatch(patch)
 	if err != nil {
@@ -1138,14 +1065,13 @@ func (h *Handler) putSettings(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, CodeConfigInvalid, "配置无效: "+err.Error())
 		return
 	}
-	// Phase 5 task 4: safe hot re-listen for network.port / network.bind_address.
+	// Safe hot re-listen for network.port / network.bind_address.
 	// ApplyPatch's restart flag is true exactly when the effective listen
-	// address changed (Agent E's ApplyPatchEx effect.Relisten is the same
-	// condition once it lands — see PHASE5 report §6). Flow: config
-	// validated+persisted by ApplyPatch → bind the NEW listener → swap →
-	// SSE relisten frame + desktop-proxy hook + probe follow → drain the
-	// old generation. On ANY failure the old listener keeps serving and the
-	// config rolls back: a busy port never tears the process down.
+	// address changed. Flow: config validated+persisted by ApplyPatch →
+	// bind the NEW listener → swap → SSE relisten frame + desktop-proxy
+	// hook + probe follow → drain the old generation. On ANY failure the
+	// old listener keeps serving and the config rolls back: a busy port
+	// never tears the process down.
 	hotAddr := ""
 	if restart && patch.Network != nil && h.deps.Relisten != nil &&
 		(patch.Network.Port != nil || patch.Network.BindAddress != nil) {
@@ -1176,7 +1102,7 @@ func (h *Handler) putSettings(w http.ResponseWriter, r *http.Request) {
 			hotAddr = newAddr
 		}
 	}
-	// PHASE3.5 §八: attach the latest probe result and keep the NIC-address
+	// attach the latest probe result and keep the NIC-address
 	// cache consistent — seed it with the freshly enumerated block ApplyPatch
 	// just computed (no second enumeration); unrelated patches leave the
 	// cached snapshot valid (ensureFresh is a no-op while fresh).
@@ -1217,8 +1143,8 @@ func (h *Handler) putSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 // rollbackListenConfig restores the pre-patch listen address after a failed
-// hot re-listen (phase 5 task 4: 「原配置保持有效」— the persisted config
-// must keep describing the listener that is still serving). The compensating
+// hot re-listen (「原配置保持有效」— the persisted config must keep describing
+// the listener that is still serving). The compensating
 // patch carries values that were valid moments ago, so validation cannot
 // fail; a persistence error here is logged, not surfaced (the response
 // already explains the re-listen failure).
@@ -1642,6 +1568,10 @@ func firstNonEmpty(vals ...string) string {
 // Helpers
 // ---------------------------------------------------------------------------
 
+// dateLayout 是本地日期字符串（YYYY-MM-DD）的唯一布局：health 的
+// server_today、各用量端点的今日缺省、日期参数解析共用同一常量。
+const dateLayout = "2006-01-02"
+
 // isLoopback reports whether the request came from 127.0.0.1/::1.
 func isLoopback(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -1653,8 +1583,8 @@ func isLoopback(r *http.Request) bool {
 }
 
 func checkDates(from, to string) string {
-	f, err1 := time.ParseInLocation("2006-01-02", from, time.Local)
-	t, err2 := time.ParseInLocation("2006-01-02", to, time.Local)
+	f, err1 := time.ParseInLocation(dateLayout, from, time.Local)
+	t, err2 := time.ParseInLocation(dateLayout, to, time.Local)
 	if err1 != nil || err2 != nil {
 		return "日期格式无效(应为 YYYY-MM-DD)"
 	}
@@ -1677,8 +1607,4 @@ func parseIntParam(q url.Values, key string, def int) (int, string) {
 		return 0, key + " 必须 ≥1"
 	}
 	return v, ""
-}
-
-func round1(v float64) float64 {
-	return float64(int64(v*10+0.5)) / 10
 }

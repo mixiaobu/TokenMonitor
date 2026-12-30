@@ -609,7 +609,17 @@ func (c *BasaltCollector) tick(now time.Time, forward bool) []collector.Event {
 
 // engineSigLocked renders the observable engine state that triggers engine
 // events (online / model / version / concurrency / instance anchor / KV
-// bucket / slots presence).
+// bucket / slots presence / last_error).
+//
+// LastError is part of the signature (v1.0.2 契约 §7): connection-state
+// transitions that keep Online() constant must still reach clients, because
+// the UI's 部分可用 banner and the failure reason live ONLY on EngineStatus —
+// e.g. online↔partial when a secondary endpoint (/slots) fails/recovers, or
+// an error-kind change inside one offline state. Without it those transitions
+// were silent: clients kept a stale "online" display with no last_error.
+// Steady-state silence is preserved: client.go error texts carry no
+// timestamps/attempt counters, so repeated identical failures render the same
+// message and the signature does not move.
 func engineSigLocked(st model.EngineStatus) string {
 	part := func(s *string) string {
 		if s == nil {
@@ -629,9 +639,9 @@ func engineSigLocked(st model.EngineStatus) string {
 	if st.InstanceSince != nil {
 		instSince = *st.InstanceSince
 	}
-	return fmt.Sprintf("%v|%s|%s|%s|kv%d|%d|%v",
+	return fmt.Sprintf("%v|%s|%s|%s|kv%d|%d|%v|%s",
 		st.Online, part(st.Model), part(st.Version), conc, kvUsed,
-		instSince, st.BatchSlots != nil)
+		instSince, st.BatchSlots != nil, part(st.LastError))
 }
 
 // queueRowsLocked stages completed-request rows for the flush. Dirty dates

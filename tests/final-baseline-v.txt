@@ -1,0 +1,71 @@
+﻿=== RUN   TestLatency_CommitToSSEClientDelivery
+    v101_latency_test.go:98: revision 序列: 收到 60 帧, 不同 revision 60, 最大=60, 合并缺失=0, 乱序=0
+    v101_latency_test.go:103: 统计类 t2(DB提交)→t4(客户端收到): N=60 P50=0.51ms P95=0.88ms max=1.59ms
+    v101_latency_test.go:104: 统计类 t1(采集完成)→t4(客户端收到): N=60 P50=0.51ms P95=0.88ms max=1.59ms
+    v101_latency_test.go:110: t3 观测: 服务端帧写出 123 次, 客户端帧接收 122 帧
+    v101_latency_test.go:123: t3 与客户端帧数不一致，跳过 t3→t4 对齐（不影响 t1/t2 统计）
+    v101_latency_test.go:143: 硬件类 t1(采集完成)→t4(客户端收到): N=60 P50=0.54ms P95=0.88ms max=1.59ms
+--- PASS: TestLatency_CommitToSSEClientDelivery (20.23s)
+=== RUN   TestV102Base_HighFrequencyUsageEvents
+=== RUN   TestV102Base_HighFrequencyUsageEvents/100ms_x_30s
+    v102_baseline_test.go:101: === 高频基线 100ms ===
+    v102_baseline_test.go:101: 提交(Tick)次数: 299, 最终 revision: 299
+    v102_baseline_test.go:101: 客户端刷新次数(usage_updated 帧数): 200
+    v102_baseline_test.go:101: 首条事件延迟(首次提交t2→首帧t4): 0.55ms
+    v102_baseline_test.go:101: 最大等待(相邻帧最大间隔, 无帧时=事件持续时长): 0.38s（帧间隔样本 199 个）
+    v102_baseline_test.go:101: 提交→送达(可映射帧 200/200): N=200 P50=1.02ms P95=100.87ms max=275.59ms
+    v102_baseline_test.go:101: revision 序列(前 10): [1 3 4 6 7 9 10 12 13 15] ... 末帧 rev=299
+    v102_baseline_test.go:101: 最终一致性: DB 今日 requests=298(期望 298) input=29800(期望 29800) output=14900(期望 14900)
+=== RUN   TestV102Base_HighFrequencyUsageEvents/50ms_x_30s
+    v102_baseline_test.go:101: === 高频基线 50ms ===
+    v102_baseline_test.go:101: 提交(Tick)次数: 599, 最终 revision: 599
+    v102_baseline_test.go:101: 客户端刷新次数(usage_updated 帧数): 213
+    v102_baseline_test.go:101: 首条事件延迟(首次提交t2→首帧t4): 0.00ms
+    v102_baseline_test.go:101: 最大等待(相邻帧最大间隔, 无帧时=事件持续时长): 0.30s（帧间隔样本 212 个）
+    v102_baseline_test.go:101: 提交→送达(可映射帧 213/213): N=213 P50=1.00ms P95=51.31ms max=52.40ms
+    v102_baseline_test.go:101: revision 序列(前 10): [1 6 7 12 13 18 19 23 24 28] ... 末帧 rev=599
+    v102_baseline_test.go:101: 最终一致性: DB 今日 requests=598(期望 598) input=59800(期望 59800) output=29900(期望 29900)
+=== RUN   TestV102Base_HighFrequencyUsageEvents/10ms_x_10s
+    v102_baseline_test.go:101: === 高频基线 10ms ===
+    v102_baseline_test.go:101: 提交(Tick)次数: 999, 最终 revision: 999
+    v102_baseline_test.go:101: 客户端刷新次数(usage_updated 帧数): 80
+    v102_baseline_test.go:101: 首条事件延迟(首次提交t2→首帧t4): 0.00ms
+    v102_baseline_test.go:101: 最大等待(相邻帧最大间隔, 无帧时=事件持续时长): 0.31s（帧间隔样本 79 个）
+    v102_baseline_test.go:101: 提交→送达(可映射帧 80/80): N=80 P50=1.32ms P95=11.44ms max=284.48ms
+    v102_baseline_test.go:101: revision 序列(前 10): [1 25 26 51 52 76 77 102 103 127] ... 末帧 rev=999
+    v102_baseline_test.go:101: 最终一致性: DB 今日 requests=998(期望 998) input=99800(期望 99800) output=49900(期望 49900)
+--- PASS: TestV102Base_HighFrequencyUsageEvents (81.37s)
+    --- PASS: TestV102Base_HighFrequencyUsageEvents/100ms_x_30s (33.81s)
+    --- PASS: TestV102Base_HighFrequencyUsageEvents/50ms_x_30s (33.76s)
+    --- PASS: TestV102Base_HighFrequencyUsageEvents/10ms_x_10s (13.80s)
+=== RUN   TestV102Base_HTTPRequestVolume
+    v102_baseline_test.go:395: === HTTP 请求总量基线（60s 停留会话，引擎 1000ms） ===
+    v102_baseline_test.go:396:   /api/v1/engine/requests                    1
+    v102_baseline_test.go:396:   /api/v1/engine/throughput                  1
+    v102_baseline_test.go:396:   /api/v1/events                             1
+    v102_baseline_test.go:396:   /api/v1/overview                           1
+    v102_baseline_test.go:396:   /api/v1/system                             1
+    v102_baseline_test.go:396:   /api/v1/usage/daily                        60
+    v102_baseline_test.go:396:   /api/v1/usage/hourly                       60
+    v102_baseline_test.go:396:   /api/v1/usage/requests                     1
+    v102_baseline_test.go:396:   /api/v1/usage/status                       60
+    v102_baseline_test.go:396:   /api/v1/usage/summary                      60
+    v102_baseline_test.go:396:   /api/v1/usage/trend                        60
+    v102_baseline_test.go:397: HTTP 请求总量: 306（其中提交 60 次）
+    v102_baseline_test.go:398: SSE 帧接收总数: 62
+--- PASS: TestV102Base_HTTPRequestVolume (61.82s)
+=== RUN   TestV102Base_ClientCountDoesNotIncreasePolling
+=== RUN   TestV102Base_ClientCountDoesNotIncreasePolling/1_clients
+    v102_baseline_test.go:442: 1 客户端 × 10s：采集(Tick)次数 = 20（期望 ≈ 20）
+=== RUN   TestV102Base_ClientCountDoesNotIncreasePolling/3_clients
+    v102_baseline_test.go:442: 3 客户端 × 10s：采集(Tick)次数 = 20（期望 ≈ 20）
+=== RUN   TestV102Base_ClientCountDoesNotIncreasePolling/5_clients
+    v102_baseline_test.go:442: 5 客户端 × 10s：采集(Tick)次数 = 20（期望 ≈ 20）
+=== NAME  TestV102Base_ClientCountDoesNotIncreasePolling
+    v102_baseline_test.go:464: 客户端数对采集频率的影响: 1c=20 3c=20 5c=20（极差 0）
+--- PASS: TestV102Base_ClientCountDoesNotIncreasePolling (35.40s)
+    --- PASS: TestV102Base_ClientCountDoesNotIncreasePolling/1_clients (11.76s)
+    --- PASS: TestV102Base_ClientCountDoesNotIncreasePolling/3_clients (11.81s)
+    --- PASS: TestV102Base_ClientCountDoesNotIncreasePolling/5_clients (11.83s)
+PASS
+ok  	tokenmonitor/internal/app	199.031s

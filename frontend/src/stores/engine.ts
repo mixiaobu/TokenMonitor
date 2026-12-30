@@ -3,16 +3,18 @@
 // snapshot 只对齐「当前状态」,不清空本地吞吐历史累计。
 // usage_updated 事件按 revision 守卫应用(乱序/重复/服务重启后旧帧一律丢弃),
 // REST 响应到达时若期间已收到更新的事件,统计字段不得覆盖事件数据(契约 v1.0.1 §2)。
-import { computed, markRaw, ref } from 'vue'
+import { markRaw, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import {
   ApiError,
   getEngineRequests,
+  getHealth,
   getOverview,
   getSystem,
   getThroughput,
 } from '@/api/client'
 import { connectStream, type StreamConnection } from '@/api/sse'
+import { isDateStr } from '@/utils/daybound'
 import type {
   Settings,
   EngineStatus,
@@ -38,8 +40,8 @@ export const useEngineStore = defineStore('engine', () => {
   const system = ref<SystemStatus | null>(null)
   const today = ref<TodayStats | null>(null)
   const live = ref<LiveState | null>(null)
-  // Phase 3.5 §九:今日用量统计元信息(REST /overview 独有;SSE snapshot 无此三字段,
-  //  只在 seed()/resetForDataSourceSwitch() 的 REST 结果到达时写入,后端未上线→保持 null/[])。
+  // 今日用量统计元信息(REST /overview 独有;SSE snapshot 无此三字段,
+  //  只在首屏/跨天 REST 结果到达时写入,后端未上线→保持 null/[])。
   /** 用量统计开始时间(unix ms;0/null→暂无记录)。 */
   const usageStartedAt = ref<number | null>(null)
   /** 今日用量完整性(complete|partial|empty|unknown|estimated_time;旧后端→null)。 */
@@ -56,16 +58,22 @@ export const useEngineStore = defineStore('engine', () => {
   const usageUpdatedAt = ref(0)
   /** 近 1h 吞吐(旧→新,≤3600 点;断线时段不补点,图表画缺口)。 */
   const throughput = ref<ThroughputPoint[]>([])
-  /**
-   * 数据源标志(原始值:overview/hello 写入)。对外暴露的 demoMode 是
-   * computed:settings store 加载完成后以 GET /settings 的 demo_mode 为权威
-   * (规避 SSE hello 帧历史硬编码 demo_mode:true 的污染);未加载时回退原始值。
-   */
-  const demoModeRaw = ref(false)
-  const settingsStore = useSettingsStore()
-  const demoMode = computed<boolean>(() =>
-    settingsStore.settings ? settingsStore.settings.demo_mode : demoModeRaw.value,
-  )
+  // ---- 统计日与跨天(契约 v1.0.2 §4)----
+  /** 统计日权威(server_today,主机本地时区 YYYY-MM-DD);未收到 → null(回退客户端本地日期)。 */
+  const serverToday = ref<string | null>(null)
+  /** 跨天计数:serverToday 变化 +1(页面据此滑动重算预设范围;自定义范围不变)。 */
+  const dayEpoch = ref(0)
+  // ---- 采集间隔与新鲜度(契约 v1.0.2 §7;hello 下发,兜底默认)----
+  /** 引擎采集间隔(ms;hello 的 engine_interval_ms,兜底 1000)。 */
+  const engineIntervalMs = ref(1000)
+  /** 硬件采集间隔(ms;hello 的 hardware_interval_ms,兜底 2000)。 */
+  const hardwareIntervalMs = ref(2000)
+  /** 最近一次引擎数据到达时刻(Unix ms;engine/snapshot 事件驱动;0 → 从未)。 */
+  const lastEngineEventAt = ref(0)
+  // ---- revision 缺口(契约 v1.0.2 §2)----
+  /** 最近一个事件是否带 revision 缺口(rev > 已应用+1):用量页据此触发完整校准。
+   *  与 lastUsageEvent 同帧写入,消费方随 usageRevision watch 一并读取。 */
+  const usageGapPending = ref(false)
   /** SSE 传输层连接状态(onopen/onclose 驱动)。 */
   const streamConnected = ref(false)
   /** 已收到 hello/snapshot(SSE 通道确认有效)。 */
@@ -78,12 +86,59 @@ export const useEngineStore = defineStore('engine', () => {
   let stream: StreamConnection | null = null
   let initialized = false
   let visibilityBound = false
+  /** 跨天低频校准定时器(全应用唯一;init 建立、teardown 释放)。 */
+  let dayBoundTimer: number | undefined
+  const DAY_BOUND_POLL_MS = 60_000
+
+  /** 应用 server_today:合法且变化 → 更新并 dayEpoch+1(跨天信号唯一入口)。 */
+  function applyServerToday(value: string | null | undefined): void {
+    if (!isDateStr(value)) return
+    if (value === serverToday.value) return
+    serverToday.value = value
+    dayEpoch.value += 1
+  }
+
+  /** 低频 /health 校准(引擎空闲/离线/SSE 断开时同样跨天:不依赖引擎与事件流)。 */
+  async function refreshServerToday(): Promise<void> {
+    try {
+      const res = await getHealth()
+      applyServerToday(res.server_today)
+    } catch {
+      // 校准失败不翻转:等下一轮 / 下次 hello / 下次回前台
+    }
+  }
+
+  /**
+   * 跨天后的轻量刷新:重取 overview(today/engine 口径按新统计日)。
+   * 与 seed 同样的事件守卫:响应到达前若已有更新的 usage_updated,统计字段不覆盖。
+   */
+  async function refreshForDayChange(): Promise<void> {
+    const revisionAtIssue = usageRevision.value
+    try {
+      const ov = await getOverview()
+      if (usageRevision.value > revisionAtIssue) return
+      engine.value = ov.engine
+      today.value = ov.today
+      live.value = ov.live
+      usageStartedAt.value = ov.usage_started_at ?? null
+      usageCompleteness.value = ov.usage_completeness ?? null
+      todayGaps.value = ov.today_gaps ?? []
+    } catch {
+      // 失败不翻转:页面侧 dayEpoch watch 仍会滑动重算范围并全量刷新
+    }
+  }
+
+  // dayEpoch 变化(首次为 0 不计):store 重取 overview(今日/引擎轻量刷新)。
+  watch(dayEpoch, (v) => {
+    if (v > 0) void refreshForDayChange()
+  })
 
   function onVisibilityChange() {
+    if (document.hidden) return
     // 回前台若断线立即重连(不等退避计时)
-    if (!document.hidden && stream && !stream.connected) {
-      stream.reconnectNow()
-    }
+    if (stream && !stream.connected) stream.reconnectNow()
+    // 回前台立即跨天校准(休眠期间可能已跨天;不等 60s 兜底)
+    void refreshServerToday()
   }
 
   function bindVisibility() {
@@ -132,35 +187,6 @@ export const useEngineStore = defineStore('engine', () => {
     trimThroughput()
   }
 
-  /**
-   * 数据源切换后的重置:清空吞吐环与请求列表,再以 REST 重拉当前状态。
-   * @deprecated 演示模式已移除(契约 v1.0.1 §6):demo_mode 恒为 false,
-   * 生产路径无调用方;仅为兼容既有测试保留。
-   */
-  async function resetForDataSourceSwitch() {
-    throughput.value = []
-    requests.value = []
-    const results = await Promise.allSettled([
-      getOverview(),
-      getSystem(),
-      getEngineRequests(),
-      getThroughput('1h'),
-    ])
-    const [ov, sys, reqs, tp] = results
-    if (ov.status === 'fulfilled') {
-      demoModeRaw.value = ov.value.demo_mode
-      engine.value = ov.value.engine
-      today.value = ov.value.today
-      live.value = ov.value.live
-      usageStartedAt.value = ov.value.usage_started_at ?? null
-      usageCompleteness.value = ov.value.usage_completeness ?? null
-      todayGaps.value = ov.value.today_gaps ?? []
-    }
-    if (sys.status === 'fulfilled') system.value = sys.value.system
-    if (reqs.status === 'fulfilled') requests.value = reqs.value.items
-    if (tp.status === 'fulfilled') mergeThroughput(tp.value.points)
-  }
-
   /** 首屏 REST 拉取:SSE 未确认且请求期间无更新事件到达时写入,避免旧数据覆盖新事件。 */
   async function seed() {
     status.value = 'loading'
@@ -179,7 +205,6 @@ export const useEngineStore = defineStore('engine', () => {
     if (!streamReady.value && !staleByEvents) {
       const [ov, sys, reqs] = results
       if (ov.status === 'fulfilled') {
-        demoModeRaw.value = ov.value.demo_mode
         if (!engine.value) engine.value = ov.value.engine
         if (!today.value) today.value = ov.value.today
         if (!live.value) live.value = ov.value.live
@@ -217,6 +242,11 @@ export const useEngineStore = defineStore('engine', () => {
     if (initialized) return
     initialized = true
     bindVisibility()
+    if (dayBoundTimer === undefined) {
+      dayBoundTimer = window.setInterval(() => {
+        if (!document.hidden) void refreshServerToday()
+      }, DAY_BOUND_POLL_MS)
+    }
     stream = connectStream({
       onOpen() {
         streamConnected.value = true
@@ -226,11 +256,19 @@ export const useEngineStore = defineStore('engine', () => {
       },
       onHello(d) {
         streamReady.value = true
-        demoModeRaw.value = d.demo_mode
         // revision 基线:服务重启计数归 1 时基线随 hello 重置,
         // 否则旧进程的高 revision 会永久阻止新实例的事件。
         usageRevision.value = d.usage_revision ?? 0
         lastUsageEvent.value = null
+        usageGapPending.value = false
+        // 跨天基线(契约 §4):hello 携带 server_today;采集间隔同步(hello 唯一来源)。
+        applyServerToday(d.server_today)
+        if (Number.isFinite(d.engine_interval_ms) && d.engine_interval_ms > 0) {
+          engineIntervalMs.value = d.engine_interval_ms
+        }
+        if (Number.isFinite(d.hardware_interval_ms) && d.hardware_interval_ms > 0) {
+          hardwareIntervalMs.value = d.hardware_interval_ms
+        }
         if (status.value === 'loading') status.value = 'ready'
       },
       onSnapshot(d) {
@@ -242,10 +280,12 @@ export const useEngineStore = defineStore('engine', () => {
         today.value = d.today
         live.value = d.live
         mergeThroughput(d.throughput)
+        lastEngineEventAt.value = Date.now()
         if (status.value === 'loading') status.value = 'ready'
       },
       onEngine(d) {
         engine.value = d
+        lastEngineEventAt.value = Date.now()
         streamReady.value = true
       },
       onRequests(d) {
@@ -263,6 +303,9 @@ export const useEngineStore = defineStore('engine', () => {
       onUsageUpdated(d) {
         // 仅当 revision 大于已应用最大值才应用(乱序/重复/重启后旧帧丢弃)。
         if (d.revision <= usageRevision.value) return
+        // 缺口检测(契约 §2):rev > 已应用+1 → 中间帧未观测(慢客户端丢帧/服务端异常),
+        // 置位供用量页除应用本事件外额外触发一次完整校准;连续 +1 只走增量。
+        usageGapPending.value = d.revision > usageRevision.value + 1
         usageRevision.value = d.revision
         lastUsageEvent.value = d
         usageUpdatedAt.value = d.updated_at || Date.now()
@@ -293,6 +336,10 @@ export const useEngineStore = defineStore('engine', () => {
       document.removeEventListener('visibilitychange', onVisibilityChange)
       visibilityBound = false
     }
+    if (dayBoundTimer !== undefined) {
+      window.clearInterval(dayBoundTimer)
+      dayBoundTimer = undefined
+    }
     initialized = false
     streamConnected.value = false
     streamReady.value = false
@@ -307,6 +354,9 @@ export const useEngineStore = defineStore('engine', () => {
     usageRevision.value = 0
     lastUsageEvent.value = null
     usageUpdatedAt.value = 0
+    usageGapPending.value = false
+    serverToday.value = null
+    dayEpoch.value = 0
   }
 
   return {
@@ -321,8 +371,13 @@ export const useEngineStore = defineStore('engine', () => {
     usageRevision,
     lastUsageEvent,
     usageUpdatedAt,
+    usageGapPending,
+    serverToday,
+    dayEpoch,
+    engineIntervalMs,
+    hardwareIntervalMs,
+    lastEngineEventAt,
     throughput,
-    demoMode,
     streamConnected,
     streamReady,
     status,
@@ -330,7 +385,5 @@ export const useEngineStore = defineStore('engine', () => {
     init,
     retry,
     teardown,
-    // 数据源切换重置(已无生产调用方;导出仅为兼容既有测试,勿在新代码使用)。
-    resetForDataSourceSwitch,
   }
 })

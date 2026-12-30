@@ -195,7 +195,7 @@ function slotText(v: unknown): string {
   align-items: baseline;
   min-width: 0;
 }
-/* Phase 2:行2(输入/缓存/已生成)与行3(槽位/速度/运行)为三列 */
+/* 布局:行2(输入/缓存/已生成)与行3(槽位/速度/运行)为三列 */
 .req-row2,
 .req-row3 {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);

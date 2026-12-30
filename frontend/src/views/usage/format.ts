@@ -99,7 +99,7 @@ export function gapKindText(kind: string | null | undefined): string {
   return map[kind] ?? kind
 }
 
-/** 完整性 → 中文(冻结文档 §6.4;Phase 3.5 §二扩词表);缺失/未知 → 「—」。 */
+/** 完整性 → 中文(冻结文档 §6.4);缺失/未知 → 「—」。 */
 export function completenessText(c: string | null | undefined): string {
   if (!c) return '—'
   const map: Record<string, string> = {
@@ -127,7 +127,9 @@ export function fmtHourLabel(hour: number | null | undefined): string {
   return `${pad2(hour)}:00`
 }
 
-/** 毫秒耗时人性化:≥1000ms → "x.x s";否则 "N ms"(请求表 TTFT/耗时列共用)。 */
+/** 毫秒耗时人性化:≥1000ms → "x.x s";否则 "N ms"(请求表 TTFT/耗时列共用)。
+ *  保留原因(v1.0.2 §8 裁定):TTFT 需亚秒精度(1.5 s 不得取整成 2 s),
+ *  formatDuration 只到整数秒,会丢信息——故不并入统一时长函数。 */
 export function fmtMsHuman(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return '—'
   if (ms >= 1000) return `${(ms / 1000).toFixed(1)} s`

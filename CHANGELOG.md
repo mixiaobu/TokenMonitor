@@ -2,6 +2,42 @@
 
 本文件记录 TokenMonitor 的所有重要变更。格式参考 Keep a Changelog。
 
+## [1.0.2] - 2026-12-30
+
+> 实时数据链路优化与跨天统计修复:用量页高频事件不再无限推迟刷新,SSE 合并帧不再丢失变化日期,断流尾帧延迟收敛,跨午夜自动切换统计日。
+
+### 新增
+
+- **`server_today` 字段**(`GET /api/v1/health` 与 SSE hello 帧,主机本地时区、与 server_time 同源):统计日唯一权威,跨天自动更新的数据源。
+- **SQLite 语句计数钩子**(`internal/storage/querycount.go`:`DB.QueryCount()`/`ResetQueryCount()`,每库独立原子计数,经 `sql.OpenDB` 注入、零调用点侵入):E2E 基准记录真实查询数。
+- **前端纯逻辑原语与测试**:`utils/daybound.ts`(跨天日期纯函数)、`views/usage/refreshMerge.ts`(全量失效三态合并+最大等待调度+单资源在途去重)、`composables/useFreshness.ts`(数据新鲜度判定);vitest 共 67 用例。
+- **E2E 专项**(`internal/app/v102_*`、`tests/v102-dom-server`、`scripts/v102-dom-timing.mjs`):15 场景 × 1/3/5 客户端矩阵、高频事件模拟(100/50/10ms)、DOM 更新计时(Playwright)、清理一致性 8 场景。
+
+### 变更
+
+- **跨天自动更新**:预设范围(今日/昨日/近7天/近30天)随 server_today 自动滑动,自定义范围不变;引擎空闲/离线/休眠恢复均正确跨天,不要求切菜单或刷新页面;全应用单一 60s /health 轮询。
+- **数据新鲜度判定**:引擎/硬件动态值在超过 3×采集间隔(下限 5s)无新采样时显示不可用,历史累计保留,未受影响子系统继续更新;单次采集失败不翻转。
+- **用量页请求去重**:按事件语义选择刷新资源(日期交集/completeness 变化/明细变化),每资源单在途+脏补发;在途慢请求不取消、不重叠、不饿死;保持筛选/分页/排序/滚动。
+- **图表绘制节流**:TrendChart setOption ≤500ms(前沿立即+尾部必刷),恢复直显最新不补播动画;use-metric-buffer 增量追加。
+- **CI/Release 质量门**:新增可复用 `quality.yml`(typecheck+vitest+build+gofmt+vet+test+race);Release 自带同 SHA 质量门,发布条件显式为 push+tag;vitest 进入 CI 与 Release;本地 build-release/publish 补 vitest。
+- **代码质量**:删除 18 个 deprecated 格式化别名与 `tokenText.ts`(零调用方);移除 demoMode 遗留透传;收敛重复的 round1/dateLayout/排序谓词;清理 Agent/Phase 标记与过期注释;main.go/webview2 重复 MessageBoxW 合并。
+
+### 修复
+
+- **用量页高频事件无限推迟刷新**:合并窗口由「每事件重置截止」改为带最大等待合并(首事件定截止、后续只合并内容);10ms 级高频下持续刷新,单事件 ≤250ms 更新,最后一条不丢。
+- **SSE 合并帧丢失变化日期**:合并帧由最新覆盖改为负载合并(affected_dates/changed_buckets 并集、全量失效粘滞、明细标志取或、标量取最新),窗口内被合并变化的日期/桶不再丢失。
+- **断流后末帧送达延迟 >800ms**:直通路径先排空旧合并槽(旧槽帧曾后于直通帧送达、revision 落后),尾延迟收敛 ≤300ms。
+- **revision 缺口不校准**:客户端收到 revision > 已应用值+1(慢客户端丢帧)时,除应用事件外执行一次完整校准,不再假设中间 revision 已处理。
+- **全量失效合并语义**:空 affected_dates(全部日期受影响)在合并窗口内粘滞,后续普通日期事件不降级。
+- **引擎部分失败静默**:在线→部分失败且错误签名稳定时不再静默(LastError 纳入事件签名),顶部栏与 last_error 准确反映采集失败。
+- **formatThroughput 低于 10000 仅 1 位小数**:改为最多 2 位小数截断(156.789→156.78 tok/s);truncatedDecimalString 整数部分补千位分隔(9999.9→9,999.9)。
+
+### 已知问题
+
+- 缺口校准的 SFC 级接线无组件级测试(vitest 无 jsdom,store 级已覆盖)。
+- 卸载后在途响应仍写已卸载组件 ref(一次性、seq 守卫兜底,未引入 abort)。
+- internal/app 套件时长 >10min(15 场景矩阵约 815s),CI 以 -timeout 30m/45m 覆盖。
+
 ## [1.0.1] - 2026-12-30
 
 ### 新增

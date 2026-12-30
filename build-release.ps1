@@ -15,7 +15,7 @@
 # 流程(每步检查 $LASTEXITCODE,失败立即停止并报错;可重复运行):
 #   1. 工具检查(go / pnpm / wails 存在性与版本)
 #   2. 依赖校验(go mod verify、pnpm install --frozen-lockfile)
-#   3. 前端类型检查(pnpm run typecheck)
+#   3. 前端类型检查 + 单元测试(pnpm run typecheck / pnpm run test,与 CI 对齐)
 #   4. 前端生产构建(pnpm run build)
 #   5. Go 测试(go test ./...)(-SkipTests 时跳过)
 #   6. go vet ./...(-SkipTests 时跳过)
@@ -145,12 +145,15 @@ try {
     Write-Ok "pnpm 依赖与 lockfile 一致"
 
     # -------------------------------------------------------------------------
-    # 3. 前端类型检查
+    # 3. 前端类型检查 + 单元测试(vitest;与 CI quality.yml 的质量门对齐)
     # -------------------------------------------------------------------------
-    Write-Step "步骤 3/10:前端类型检查"
+    Write-Step "步骤 3/10:前端类型检查 + 单元测试"
     & $PnpmCmd run typecheck
     if ($LASTEXITCODE -ne 0) { Fail "pnpm run typecheck 失败" }
     Write-Ok "typecheck 通过"
+    & $PnpmCmd run test
+    if ($LASTEXITCODE -ne 0) { Fail "pnpm run test(vitest)失败" }
+    Write-Ok "vitest 单元测试通过"
 
     # -------------------------------------------------------------------------
     # 4. 前端生产构建
@@ -173,7 +176,8 @@ if ($SkipTests) {
     Write-Host "    [SkipTests] 已跳过 go test / go vet(由调用方保证已跑)"
 } else {
     Write-Step "步骤 5/10:Go 测试"
-    & $GoExe test ./...
+    # -timeout 30m:internal/app 的 v102 场景矩阵单包约 20min,默认 10m 会截断。
+    & $GoExe test ./... -timeout 30m
     if ($LASTEXITCODE -ne 0) { Fail "go test ./... 失败" }
     Write-Ok "go test 全部通过"
 

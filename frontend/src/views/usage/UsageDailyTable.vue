@@ -1,12 +1,12 @@
 <script setup lang="ts">
-// 每日统计(契约 GET /api/v1/usage/daily + Phase 3 冻结文档 §6.2/§6.4):
+// 每日统计(契约 GET /api/v1/usage/daily + 冻结文档 §6.2/§6.4):
 // 日期/输入/输出/缓存/命中率/总 Token/请求数/加权平均生成速度/完整性。
 // partial 行可展开:显示该日缺口明细(usage/status.recent_gaps 按 day 过滤,
 // 显示 kind/note/affected_estimate;缺口=监控中断/重启/环形缓冲溢出等,
 // 缺口期间的请求无法恢复,affected_estimate 为估算值——诚实披露,不夸大覆盖)。
 // 桌面:DataTable;移动(<768):紧凑卡片列表(字段全保留,partial 卡片内联展开)。
 // 日期范围筛选跟随页面范围控制(from/to props);数字 tabular-nums;不可得值「—」。
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import DataTable from '@/components/DataTable.vue'
 import Badge from '@/components/Badge.vue'
 import { useMobile } from '@/composables/useMobile'
@@ -14,6 +14,7 @@ import { useToast } from '@/composables/useToast'
 import { ApiError, getUsageDaily } from '@/api/client'
 import { formatExactInteger, formatPercentFromRatio, formatThroughput } from '@/utils/format'
 import { completenessText, completenessTone, fmtFullDateTime, gapKindText } from './format'
+import { createDedupRunner } from './refreshMerge'
 import type { DailyStat, UsageGap } from '@/api/types'
 import UsagePager from './UsagePager.vue'
 
@@ -84,6 +85,14 @@ async function load(): Promise<void> {
   }
 }
 
+// 在途去重(契约 v1.0.2 §6):本资源同时只允许一个在途请求;在途中再触发
+// → 置脏,完成后用最新 page/sort/from/to 补发一次(不重叠、不饿死;seq 守卫防过期覆盖)。
+const runner = createDedupRunner(load)
+function triggerLoad(): void {
+  void runner.trigger()
+}
+onUnmounted(() => runner.dispose())
+
 // 排序约定与 DataTable 组件一致:首次点击某 key → desc;重复点击同 key → 切换 asc/desc。
 function onSort(key: string): void {
   if (!SORTABLE.has(key)) {
@@ -103,9 +112,9 @@ function onSort(key: string): void {
 watch([() => props.from, () => props.to], () => {
   expandedDay.value = null
   if (page.value !== 1) page.value = 1
-  else void load()
+  else triggerLoad()
 })
-watch([page, sortKey, sortOrder], () => void load())
+watch([page, sortKey, sortOrder], () => triggerLoad())
 
 // 事件驱动增量刷新:仅第一页按日期最新排序时自动刷新(保持展开行与分页);
 // 翻页/阅读旧数据时保持视口(不跳页、不重置分页、不滚顶)。
@@ -114,7 +123,7 @@ watch(
   () => {
     if (page.value !== 1) return
     if (sortKey.value !== 'date' || sortOrder.value !== 'desc') return
-    void load()
+    triggerLoad()
   },
 )
 
@@ -139,7 +148,7 @@ function gapRange(g: UsageGap): string {
   return `${start} ~ ${end}`
 }
 
-void load()
+triggerLoad()
 </script>
 
 <template>

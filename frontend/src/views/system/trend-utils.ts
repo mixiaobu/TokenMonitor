@@ -1,9 +1,9 @@
 // 系统页历史图共享工具 — 窗口换算、点合并/裁剪、TrendChart option 构建。
-// 依赖 B 的 @/utils/chart-defaults(baseLineOption/lineSeriesDefaults)与
+// 依赖 @/utils/chart-defaults(baseLineOption/lineSeriesDefaults)与
 // @/composables/useChartTheme(响应式色板 ChartColors),只读引用。
 import type { ComputedRef } from 'vue'
 import { baseLineOption, lineSeriesDefaults, dedupMinuteLabelFormatter, minuteLabelStep, gibAxisFormatter } from '@/utils/chart-defaults'
-import { fmtHourMin } from '@/utils/format'
+import { fmtHourMin, fmtTempC } from '@/utils/format'
 import type { ChartColors } from '@/composables/useChartTheme'
 
 export type TrendWindow = '5m' | '15m' | '1h'
@@ -14,8 +14,8 @@ export const WINDOW_MS: Record<TrendWindow, number> = {
   '1h': 60 * 60_000,
 }
 
-// 窗口分段标签用紧凑记法(5m/15m/1h):各分区头部控件窄,移动 320px 视口也单行放下
-// (任务书 §7 记法一致);HistoryPanel 移除后本常量为分区内嵌图表唯一窗口控件来源。
+// 窗口分段标签用紧凑记法(5m/15m/1h):各分区头部控件窄,移动 320px 视口也单行放下;
+// HistoryPanel 移除后本常量为分区内嵌图表唯一窗口控件来源。
 export const WINDOW_OPTIONS: { value: TrendWindow; label: string }[] = [
   { value: '5m', label: '5m' },
   { value: '15m', label: '15m' },
@@ -50,7 +50,7 @@ export interface TrendOptionConfig {
   name: string
   /** 折线色(取色板字段,主题切换响应式)。 */
   color: (palette: ChartColors) => string
-  /** Y 轴单位:'pct' → 0–100 + % 后缀;'c' → °C 后缀(gpu_temp,Phase 4 §4);
+  /** Y 轴单位:'pct' → 0–100 + % 后缀;'c' → °C 后缀(gpu_temp,冻结 §4);
    *  'gib' → MB 数据按 GiB 轴标签/tooltip(spec §1 禁止 MB 轴);'none' → 默认。 */
   unit: 'pct' | 'c' | 'gib' | 'none'
 }
@@ -106,7 +106,7 @@ export function buildTrendOption(
     tooltip = {
       ...baseTooltip,
       valueFormatter: (val: unknown) =>
-        typeof val === 'number' && Number.isFinite(val) ? `${Math.round(val)} °C` : '—',
+        typeof val === 'number' ? fmtTempC(val) : '—',
     }
   const baseXAxis = base.xAxis as Record<string, any>
   return {

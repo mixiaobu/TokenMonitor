@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 硬件采集状态条 — Phase 4(冻结 §4/§D3/§D7):仅真实模式渲染(SystemStatus.status 非空;
+// 硬件采集状态条 — 冻结 §4/§D3/§D7):仅真实模式渲染(SystemStatus.status 非空;
 // demo 模式后端置 nil → 父级不渲染本组件,两源不混)。
 // 内容:三子系统状态点(GPU=NVML / CPU / 内存,§D7 各自独立可降级)+ 最近错误(last_error,
 // ellipsis+title)+ 采集元信息(间隔/最近采样/次数)+「重新检测」按钮 → 父级 reinitSystem()

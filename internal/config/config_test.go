@@ -38,7 +38,7 @@ func TestDefaults(t *testing.T) {
 	if len(s.Network.LocalURLs) == 0 || s.Network.LocalURLs[0] != "http://127.0.0.1:9191" {
 		t.Errorf("local_urls = %v", s.Network.LocalURLs)
 	}
-	if s.About.Name != "TokenMonitor" || s.About.Version != "1.0.1" {
+	if s.About.Name != "TokenMonitor" || s.About.Version != "1.0.2" {
 		t.Errorf("about = %+v", s.About)
 	}
 }

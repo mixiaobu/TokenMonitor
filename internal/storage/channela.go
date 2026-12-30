@@ -567,7 +567,7 @@ func applyChannelADailyTx(tx *sql.Tx, day string, t ChannelATotals, estimated bo
 	}
 	avg = 0
 	if dayDecodeMS > 0 && out > 0 {
-		avg = round1(float64(out) / (float64(dayDecodeMS) / 1000))
+		avg = Round1(float64(out) / (float64(dayDecodeMS) / 1000))
 	}
 
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM usage_gaps WHERE day = ?`, day).Scan(&gapCount); err != nil {

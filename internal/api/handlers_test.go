@@ -97,7 +97,7 @@ func TestEndpointSmoke(t *testing.T) {
 		target string
 		keys   []string
 	}{
-		{"/api/v1/health", []string{"status", "version", "demo_mode", "server_time"}},
+		{"/api/v1/health", []string{"status", "version", "demo_mode", "server_time", "server_today"}},
 		{"/api/v1/overview", []string{"demo_mode", "engine", "today", "live", "usage_started_at", "usage_completeness", "today_gaps"}},
 		{"/api/v1/engine/status", []string{"demo_mode", "engine"}},
 		{"/api/v1/engine/requests", []string{"demo_mode", "items"}},
@@ -964,7 +964,7 @@ func TestUsageInvariantsI1ToI4(t *testing.T) {
 			}
 		}
 		if decodeMS > 0 {
-			want := round1(outSum / (decodeMS / 1000))
+			want := storage.Round1(outSum / (decodeMS / 1000))
 			if sumToday.AvgDecodeTokS == nil || *sumToday.AvgDecodeTokS != want {
 				t.Errorf("I4: summary.avg_decode_tok_s %v != computed %v", sumToday.AvgDecodeTokS, want)
 			}

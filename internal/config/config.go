@@ -28,7 +28,7 @@ const AppName = "TokenMonitor"
 // 统一版本来源:构建资源(build/windows/info.json / wails.json info)与前端
 // package.json 的版本值与此保持一致;applyDefaults 每次加载都会用本常量覆盖
 // About.Version,确保旧配置文件不会把旧版本号带进「关于」页。
-const Version = "1.0.1"
+const Version = "1.0.2"
 
 // Default values (contract §0 Settings).
 const (

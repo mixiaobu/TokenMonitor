@@ -10,7 +10,7 @@
 import { computed } from 'vue'
 import StatusDot from '@/components/StatusDot.vue'
 import { formatDuration, formatTokenCapacity } from '@/utils/format'
-import { useNowTick } from './useNowTick'
+import { useNowTick } from '@/composables/useNowTick'
 import { useOverviewData } from './useOverviewData'
 
 const { engine, engineOnline } = useOverviewData()

@@ -527,7 +527,7 @@ func (r *sseRecorder) WaitForFrames(name string, n int, timeout time.Duration) [
 	deadline := time.Now().Add(timeout)
 	for {
 		r.mu.Lock()
-		got := r.framesOfType(name)
+		got := r.framesOfTypeLocked(name)
 		r.mu.Unlock()
 		if len(got) >= n {
 			return got
@@ -539,7 +539,16 @@ func (r *sseRecorder) WaitForFrames(name string, n int, timeout time.Duration) [
 	}
 }
 
+// framesOfType 返回指定类型的帧副本（自带锁：可与 pump 并发安全使用；
+// 已持锁的调用方用 framesOfTypeLocked）。
 func (r *sseRecorder) framesOfType(name string) []sseFrame {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.framesOfTypeLocked(name)
+}
+
+// framesOfTypeLocked 是 framesOfType 的持锁版本（调用方必须已持有 r.mu）。
+func (r *sseRecorder) framesOfTypeLocked(name string) []sseFrame {
 	var got []sseFrame
 	for _, f := range r.frames {
 		if f.Name == name {

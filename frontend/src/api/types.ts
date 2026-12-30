@@ -14,7 +14,7 @@ export interface EngineStatus {
   kv: { used: number; capacity: number | null } | null
   offline_since: number | null
   last_error: string | null
-  // —— Phase 2 契约 §1(internal/model/types.go EngineStatus,全部可空,不可得→—)——
+  // —— 契约 §1(internal/model/types.go EngineStatus,全部可空,不可得→—)——
   /** Basalt/lapilli 引擎版本(实测);不可得→null→「—」。 */
   lapilli_version: string | null
   /** 量化方式(如 NVFP4);不可得→null→「—」。 */
@@ -43,7 +43,7 @@ export interface RequestInfo {
   started_at: number
   finished_at: number | null
   finish_reason: string | null
-  // —— Phase 2 契约 §1(internal/model/types.go RequestInfo,全部可空)——
+  // —— 契约 §1(internal/model/types.go RequestInfo,全部可空)——
   /** 所属槽位编号;不可得→null→「—」。 */
   slot_id: number | null
   /** 首 token 延迟(ms);不可得→null→「—」。 */
@@ -69,7 +69,7 @@ export interface GPUStatus {
   mem_clock_mhz: number | null
   fan_percent: number | null
   power_w: number | null
-  // —— Phase 4 冻结 §4(internal/model/types.go GPUStatus 扩展,additive 可空;
+  // —— 冻结 §4(internal/model/types.go GPUStatus 扩展,additive 可空;
   //     后端未上线时字段缺省 → 调用方按 null 处理,显示「—」)——
   /** NVML 设备 UUID(历史主身份键,冻结 §D4);不可得→null。 */
   uuid?: string | null
@@ -116,7 +116,7 @@ export interface SystemStatus {
   status?: HardwareStatusInfo | null
 }
 
-/** 硬件采集器健康态(Phase 4 冻结 §D3/§4;internal/model HardwareStatusInfo)。
+/** 硬件采集器健康态(冻结 §D3/§4;internal/model HardwareStatusInfo)。
  *  各子系统独立可降级:NVML 不可用 → GPU 列表空(非零值)+ nvml_available=false;
  *  CPU/内存任一失败 → 对应 *_ok=false,另一照常(§D7)。 */
 export interface HardwareStatusInfo {
@@ -144,7 +144,7 @@ export interface TodayStats {
   output_tokens: number
   cached_tokens: number
   request_count: number
-  /** 加权平均生成速度;无有效解码样本→null(Go *float64,Phase 3.5 核对修正)。 */
+  /** 加权平均生成速度;无有效解码样本→null(Go *float64,核对修正)。 */
   avg_decode_tok_s: number | null
 }
 
@@ -152,7 +152,7 @@ export interface LiveState {
   state: Phase
   decode_tok_s: number | null
   prefill_tok_s: number | null
-  // —— Phase 2 契约 §1(internal/model/types.go LiveState)——
+  // —— 契约 §1(internal/model/types.go LiveState)——
   /** 排队请求数;不可得→null→「—」。 */
   queued: number | null
 }
@@ -162,9 +162,9 @@ export interface Overview {
   engine: EngineStatus
   today: TodayStats
   live: LiveState
-  /** 用量统计开始记录时间(unix ms);Phase 3 冻结文档 §6.2 新增。后端未上线时可能缺失→可选。 */
+  /** 用量统计开始记录时间(unix ms);冻结文档 §6.2 新增。后端未上线时可能缺失→可选。 */
   usage_started_at?: number
-  /** 今日统计完整性(Phase 3.5 §七/§九):complete|partial|estimated_time|empty|unknown;
+  /** 今日统计完整性(§七/§九):complete|partial|estimated_time|empty|unknown;
    *  非 complete/empty→概览显示低干扰「部分统计」标识。后端未上线→可选。 */
   usage_completeness?: UsageCompleteness
   /** 今日缺口明细(恒为数组,无缺口→[]);「部分统计」弹层用。后端未上线→可选。 */
@@ -219,10 +219,10 @@ export interface UsageSummary {
   decode_sample_count: number
   /** 用量统计开始记录时间(unix ms);0→暂无记录(冻结文档 §6.4)。 */
   first_recorded_at: number
-  /** 数据完整性(冻结文档 §6.4/§11;Phase 3.5 §二扩词表:unknown=通道A未覆盖窗口,
+  /** 数据完整性(冻结文档 §6.4/§11;§二扩词表:unknown=通道A未覆盖窗口,
    *  estimated_time=按时间估算)。 */
   completeness: UsageCompleteness
-  /** 实际预填充 Token(Phase 3.5 §七:Σ(input−cached),通道A日行聚合,同快照;
+  /** 实际预填充 Token(§七:Σ(input−cached),通道A日行聚合,同快照;
    *  通道B兜底路径→null→「—」;后端未上线→字段缺省)。 */
   prefill_tokens?: number | null
 }
@@ -237,7 +237,7 @@ export interface DailyStat {
   date: string
   input_tokens: number
   output_tokens: number
-  /** 当日缓存 token 数(Phase 3 冻结文档 §6.4 新增)。 */
+  /** 当日缓存 token 数(冻结文档 §6.4 新增)。 */
   cached_tokens: number
   /** 当日缓存命中率;Σinput==0→null→「—」。 */
   cache_hit_rate: number | null
@@ -249,7 +249,7 @@ export interface DailyStat {
   requests: number
   /** 当日加权平均生成速度;无有效解码时段→null→「—」。 */
   avg_decode_tok_s: number | null
-  /** 当日实际预填充 Token(Phase 3.5 §七:Σ(input−cached);legacy 行→null→「—」)。 */
+  /** 当日实际预填充 Token(§七:Σ(input−cached);legacy 行→null→「—」)。 */
   prefill_tokens?: number | null
 }
 
@@ -266,11 +266,11 @@ export interface RequestLogItem {
   decode_tok_s: number | null
   /** 首 token 延迟(ms);不可得→null→「—」(冻结文档 §6.4)。 */
   ttft_ms: number | null
-  /** 实际预填充 Token(Phase 3.5 §七:input−cached 派生;后端未上线→字段缺省)。 */
+  /** 实际预填充 Token(§七:input−cached 派生;后端未上线→字段缺省)。 */
   prefill_tokens?: number | null
 }
 
-/** 数据完整性(冻结文档 §6.4;Phase 3.5 §二扩词表):complete=完整;partial=存在时间缺口;
+/** 数据完整性(冻结文档 §6.4;§二扩词表):complete=完整;partial=存在时间缺口;
  *  empty=无记录;unknown=通道A无法背书(窗口无日行);estimated_time=按时间估算。 */
 export type UsageCompleteness = 'complete' | 'partial' | 'empty' | 'unknown' | 'estimated_time'
 
@@ -289,7 +289,7 @@ export interface HourlyBucket {
   decode_ms?: number
   /** 该小时数据完整性。 */
   completeness?: UsageCompleteness
-  /** 该小时实际预填充 Token(Phase 3.5 §七:stored 优先,缺失行派生 in−cached;空桶→null)。 */
+  /** 该小时实际预填充 Token(§七:stored 优先,缺失行派生 in−cached;空桶→null)。 */
   prefill_tokens?: number | null
 }
 
@@ -359,18 +359,18 @@ export interface UsageStatusResponse {
   recent_gaps?: UsageGap[]
   /** 引擎累计口径;引擎不可得→null。 */
   engine?: EngineCumulativeInfo | null
-  /** 通道A状态(Phase 3.5 §七:增量聚合驱动);后端未上线→字段缺省。 */
+  /** 通道A状态(§七:增量聚合驱动);后端未上线→字段缺省。 */
   channel_a?: ChannelAStatusInfo
-  /** 通道B状态(Phase 3.5 §七:终态请求明细);后端未上线→字段缺省。 */
+  /** 通道B状态(§七:终态请求明细);后端未上线→字段缺省。 */
   channel_b?: ChannelBStatusInfo
-  /** 受监控时段总体完整性(Phase 3.5 §七);后端未上线→字段缺省。 */
+  /** 受监控时段总体完整性(§七);后端未上线→字段缺省。 */
   completeness?: UsageCompleteness
-  /** 对账覆盖率(Phase 3.5 §六/§七:通道B明细/通道A累计,同窗口);
+  /** 对账覆盖率(§六/§七:通道B明细/通道A累计,同窗口);
    *  null 或 aligned=false→UI 渲染「—」,绝不虚构 100%。后端未上线→字段缺省。 */
   reconciliation?: ReconciliationCoverage | null
 }
 
-/** 通道A状态(Phase 3.5 §七):累计计数增量驱动聚合进 daily_usage/usage_hourly。 */
+/** 通道A状态(§七):累计计数增量驱动聚合进 daily_usage/usage_hourly。 */
 export interface ChannelAStatusInfo {
   enabled: boolean
   /** 最近一次通道A提交(unix ms);0→从未提交。 */
@@ -382,7 +382,7 @@ export interface ChannelAStatusInfo {
   last_error?: string | null
 }
 
-/** 通道B状态(Phase 3.5 §七):终态请求明细写入 request_log/request_content。 */
+/** 通道B状态(§七):终态请求明细写入 request_log/request_content。 */
 export interface ChannelBStatusInfo {
   enabled: boolean
   /** 最近一次引擎轮询(unix ms);0→从未。 */
@@ -394,7 +394,7 @@ export interface ChannelBStatusInfo {
   last_error?: string | null
 }
 
-/** 对账覆盖率(Phase 3.5 §六):同一窗口两条记账通道对比;coverage=B/A,
+/** 对账覆盖率(§六):同一窗口两条记账通道对比;coverage=B/A,
  *  分母不可靠(未对齐/缺日行/分母≤0)→null→UI「—」。 */
 export interface ReconciliationCoverage {
   from_ms: number
@@ -414,7 +414,7 @@ export interface ReconciliationCoverage {
   cached_coverage: number | null
 }
 
-/** 本机接口延迟探测结果(Phase 3.5 §八):10 次顺序 GET 的 P50/P95。 */
+/** 本机接口延迟探测结果(§八):10 次顺序 GET 的 P50/P95。 */
 export interface NetLatencyInfo {
   p50_ms: number
   p95_ms: number
@@ -423,7 +423,7 @@ export interface NetLatencyInfo {
   measured_at: number
 }
 
-/** 结构化网络地址条目(internal/model NetAddress;Phase 1.5 §8)。 */
+/** 结构化网络地址条目(internal/model NetAddress;§8)。 */
 export interface NetAddress {
   /** loopback|lan_ipv4|ipv6|virtual|vpn。 */
   kind: string
@@ -435,7 +435,7 @@ export interface NetAddress {
   virtual?: boolean
 }
 
-/** GET /api/v1/settings/network 响应(Phase 3.5 §八):异步网卡地址块。
+/** GET /api/v1/settings/network 响应(§八):异步网卡地址块。
  *  fetched_at=0→从未枚举(UI「获取中…」);refreshing=true→后台枚举中(UI 保持旧值并稍后重取)。 */
 export interface SettingsNetworkResponse {
   demo_mode: boolean
@@ -471,14 +471,14 @@ export interface Settings {
     local_urls: string[]
     lan_urls: string[]
     interfaces: { name: string; address: string; virtual: boolean }[]
-    /** 结构化地址条目(Phase 1.5 §8;后端未上线→字段缺省)。 */
+    /** 结构化地址条目(§8;后端未上线→字段缺省)。 */
     addresses?: NetAddress[]
     /** 建议的局域网 IPv4 访问入口;不适用→null。 */
     recommended?: NetAddress | null
   }
   appearance: { theme: ThemeMode }
   about: { name: string; version: string; data_dir: string }
-  /** 本机接口延迟(Phase 3.5 §八):后台探测,首次落地前→null/缺省→「测量中…」。 */
+  /** 本机接口延迟(§八):后台探测,首次落地前→null/缺省→「测量中…」。 */
   net_latency?: NetLatencyInfo | null
 }
 

@@ -1,6 +1,6 @@
 // Package api implements the REST endpoints of docs/api-contract.md §1.
 // Response bodies follow the contract field-for-field; every read response
-// carries demo_mode (phase 1 is entirely mock data).
+// carries demo_mode to identify the active data source.
 package api
 
 import (
@@ -28,7 +28,7 @@ type errorEnvelope struct {
 }
 
 // PortInUseError reports a failed hot re-listen because the target address
-// is already bound (phase 5 task 4). server.Relisten returns it (wrapping
+// is already bound. server.Relisten returns it (wrapping
 // the net.Listen error); putSettings maps it to HTTP 409 + code
 // port_in_use and rolls the persisted network config back to the
 // still-active listener. Defined HERE (not in server) because the api
@@ -73,10 +73,15 @@ func WriteError(w http.ResponseWriter, status int, code, message string) {
 // ---------------------------------------------------------------------------
 
 type healthResponse struct {
-	Status     string `json:"status"`
-	Version    string `json:"version"`
-	DemoMode   bool   `json:"demo_mode"`
-	ServerTime int64  `json:"server_time"`
+	Status   string `json:"status"`
+	Version  string `json:"version"`
+	DemoMode bool   `json:"demo_mode"`
+	// ServerTime 与 ServerToday 取自同一个 time.Now()：同一时刻渲染，
+	// 二者永不矛盾（v1.0.2 契约 §4）。
+	ServerTime int64 `json:"server_time"`
+	// ServerToday 是主机本地时区的统计日（YYYY-MM-DD）——全项目统计日的
+	// 唯一权威（v1.0.2 契约 §4）：前端跨天滑动、服务端日归属都以此为准。
+	ServerToday string `json:"server_today"`
 }
 
 type overviewResponse struct {
@@ -85,7 +90,7 @@ type overviewResponse struct {
 	Today          model.TodayStats   `json:"today"`
 	Live           model.LiveState    `json:"live"`
 	UsageStartedAt int64              `json:"usage_started_at"`
-	// —— PHASE3.5 §九: low-interference "部分统计" marker support ——
+	// —— low-interference "部分统计" marker support ——
 	// UsageCompleteness: today's accounting state (complete|partial|empty|
 	// unknown); the UI shows the 部分统计 badge unless complete/empty.
 	UsageCompleteness string `json:"usage_completeness"`
@@ -129,17 +134,17 @@ type dailyPageResponse struct {
 type requestLogPageResponse struct {
 	DemoMode bool                              `json:"demo_mode"`
 	Page     model.Paged[model.RequestLogItem] `json:"page"`
-	// —— PHASE3.5 §七: window-level accounting (independent of page filters) ——
+	// —— window-level accounting (independent of page filters) ——
 	// Recorded: channel-B detail rows inside [from,to) (unfiltered window
 	// count — the pager's total when no filter is active).
 	Recorded *int64 `json:"recorded"`
 	// Confirmable: channel-A confirmed request total for the SAME window.
 	// nil = windows not aligned / channel A has no rows for the window
-	// (PHASE3.5 §六: never fabricate the denominator).
+	// (never fabricate the denominator).
 	Confirmable *int64 `json:"confirmable"`
 }
 
-// settingsNetworkResponse is GET /api/v1/settings/network (PHASE3.5 §八):
+// settingsNetworkResponse is GET /api/v1/settings/network:
 // the async NIC-address block, separated from GET /api/v1/settings so the
 // settings page renders ordinary configuration immediately and fetches
 // addresses/latency without blocking. Manual refresh: ?refresh=1.

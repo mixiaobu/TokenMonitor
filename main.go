@@ -1,9 +1,9 @@
-// TokenMonitor — phase 1: a single-binary desktop monitor for Basalt
-// (llama.cpp fork) token usage. Wails v2 shell + built-in HTTP service
-// (default 127.0.0.1:9191) serving the embedded Web UI and REST/SSE API.
+// TokenMonitor — a single-binary desktop monitor for Basalt (llama.cpp fork)
+// token usage. Wails v2 shell + built-in HTTP service (default
+// 127.0.0.1:9191) serving the embedded Web UI and REST/SSE API.
 //
 // Startup order (docs/architecture.md §7):
-//  0. single-instance gate (phase 5 task 3): a second launch signals the
+//  0. single-instance gate: a second launch signals the
 //     first instance to raise its window and exits — no duplicate HTTP
 //     listener, NVML collector or SQLite writers ever start;
 //  1. load settings (%APPDATA%\TokenMonitor\config.json);
@@ -46,9 +46,9 @@ func main() {
 }
 
 func run() error {
-	// Phase 5 task 3: single-instance gate BEFORE anything binds or opens a
-	// window. A second launch raises the first instance's window and exits 0
-	// without touching the port, the databases or NVML.
+	// Single-instance gate BEFORE anything binds or opens a window. A second
+	// launch raises the first instance's window and exits 0 without touching
+	// the port, the databases or NVML.
 	si, err := acquireSingleInstance()
 	if err != nil {
 		// Best-effort: a failure of the gate itself (kernel object problems)
@@ -95,15 +95,15 @@ func run() error {
 		return fmt.Errorf("前端资源缺失: %w", err)
 	}
 
-	// §14:窗口创建前探测 WebView2 运行时,缺失时给可操作的提示(不阻断)。
+	// 窗口创建前探测 WebView2 运行时,缺失时给可操作的提示(不阻断)。
 	ensureWebView2()
 
 	return app.Run(app.Options{
 		Store:    store,
 		Listener: lis,
 		StaticFS: static,
-		// Phase 5 task 3: start the activation watcher only once the Wails
-		// window runtime is live (runtime.Window* calls need it).
+		// Start the activation watcher only once the Wails window runtime
+		// is live (runtime.Window* calls need it).
 		OnWailsStartup: func(ctx context.Context) {
 			if si != nil && si.first {
 				watchActivations(si, ctx)
@@ -113,7 +113,7 @@ func run() error {
 }
 
 // ---------------------------------------------------------------------------
-// Single instance (phase 5 task 3)
+// Single instance
 //
 // Wails v2 has no built-in single-instance mechanism, so the gate is built
 // from three Windows kernel objects (all in the Local\ namespace — per-user
@@ -321,28 +321,10 @@ func watchActivations(si *singleInstance, ctx context.Context) {
 	}()
 }
 
-// notifyPortInUse writes the message to stderr and, on Windows, pops a
-// message box (GUI apps have no console). Uses user32.dll MessageBoxW via
-// syscall — no CGO required.
+// notifyPortInUse writes the message to stderr and pops a message box
+// (GUI apps have no console); the MessageBoxW plumbing lives in
+// webview2_windows.go (single shared channel, no CGO required).
 func notifyPortInUse(message string) {
 	fmt.Fprintln(os.Stderr, "TokenMonitor: "+message)
-	modUser32 := syscall.NewLazyDLL("user32.dll")
-	procMessageBoxW := modUser32.NewProc("MessageBoxW")
-	titlePtr, err1 := syscall.UTF16PtrFromString("TokenMonitor")
-	textPtr, err2 := syscall.UTF16PtrFromString(message)
-	if err1 != nil || err2 != nil {
-		return
-	}
-	const (
-		mbOK        = 0x00000000
-		mbIconError = 0x00000010
-		mbTopmost   = 0x00040000
-	)
-	r1, _, _ := procMessageBoxW.Call(
-		0, // HWND(NULL): no owner
-		uintptr(unsafe.Pointer(textPtr)),
-		uintptr(unsafe.Pointer(titlePtr)),
-		uintptr(mbOK|mbIconError|mbTopmost),
-	)
-	_ = r1
+	messageBox("TokenMonitor", message, true)
 }

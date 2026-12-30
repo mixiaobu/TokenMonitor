@@ -1,4 +1,4 @@
-// 数字/时间格式化工具 — 全项目单位换算的唯一权威实现（v1.0.1 契约 §5）。
+// 数字/时间格式化工具 — 全项目单位换算的唯一权威实现（v1.0.1 契约 §5；v1.0.2 契约 §8 细化吞吐小数位并删除兼容别名）。
 //
 // 核心规则:
 // - 紧凑值（K/M/B/T、KiB/GiB…）一律向下截断（floor，禁止 toFixed 四舍五入提前进位：
@@ -11,8 +11,6 @@
 //   自带单位的函数显示 `0 <单位>`）；负数按绝对值选档、保留符号（如 -1500 → "-1.5 K"）。
 // - 完整整数值一律千位分隔（formatExactInteger）；紧凑值旁必须用 title/点击提供完整值。
 // - 百分比用原始数值计算，禁止用格式化后的字符串反算。
-//
-// 文件末尾的 @deprecated 兼容别名为迁移过渡期保留，映射关系见该区块注释。
 
 /** 可接受数值输入：number/bigint/数字字符串；null/undefined → 「—」。 */
 export type NumericInput = number | bigint | string | null | undefined
@@ -98,9 +96,10 @@ function truncatedDecimalString(p: Parsed, maxDecimals: number): string {
     return intStr === '0' ? '0' : sign + groupThousands(intStr)
   }
   if (p.scale <= maxDecimals) {
-    // 小数位不超过保留位数：原样输出（去尾零）
+    // 小数位不超过保留位数：原样输出（去尾零；整数部分同样千位分隔，如 9999.9 → "9,999.9"）
     const s = p.digits.toString().padStart(p.scale + 1, '0')
-    return sign + trimFractionZeros(`${s.slice(0, -p.scale)}.${s.slice(-p.scale)}`)
+    const frac = s.slice(-p.scale)
+    return sign + trimFractionZeros(`${groupThousands(s.slice(0, -p.scale))}.${frac}`)
   }
   // 超出保留位数：向下截断（floor）
   const unit = 10n ** BigInt(maxDecimals)
@@ -167,9 +166,10 @@ export function formatModelParams(n: NumericInput): string {
 }
 
 /**
- * 吞吐 tok/s（十进制 1000 进位）：<10000 直接显示（整数千位分隔，小数最多 1 位截断：
- * 0→"0 tok/s"；85.6→"85.6 tok/s"；1000→"1,000 tok/s"；9999→"9,999 tok/s"）；
- * ≥10000 缩写（10000→"10 K tok/s"；12567→"12.56 K tok/s"；1250000→"1.25 M tok/s"）。
+ * 吞吐 tok/s（十进制 1000 进位）：<10000 直接显示（整数千位分隔，小数最多 2 位向下截断、
+ * 去尾零：0→"0 tok/s"；85.6→"85.6 tok/s"；156.789→"156.78 tok/s"；2184.569→"2,184.56 tok/s"；
+ * 1000→"1,000 tok/s"；9999→"9,999 tok/s"）；≥10000 缩写（10000→"10 K tok/s"；
+ * 12567→"12.56 K tok/s"；1250000→"1.25 M tok/s"）。
  */
 export function formatThroughput(n: NumericInput): string {
   const p = parseDecimal(n)
@@ -177,7 +177,7 @@ export function formatThroughput(n: NumericInput): string {
   if (p.digits === 0n) return '0 tok/s'
   const body = absAtLeast(p, 10000n)
     ? compactCore(p, 1000n, DECIMAL_TIERS)
-    : truncatedDecimalString(p, 1)
+    : truncatedDecimalString(p, 2)
   return `${body} tok/s`
 }
 
@@ -378,156 +378,4 @@ export function fmtHourMin(ts: number): string {
 export function fmtTempC(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return EM_DASH
   return `${Math.round(n)} °C`
-}
-
-// ---------------------------------------------------------------------------
-// 兼容别名（@deprecated，迁移过渡期保留；.vue 调用点迁移完成后由 lead 决定删除）。
-// 映射关系（旧 → 新；「保留旧行为」者语义不变，其余为有意的规则细化）：
-//   fmtInt              → formatExactInteger（安全整数输出一致；旧版小数四舍五入，新版截断）
-//   fmtNum1             → 保留旧行为（toFixed(1)）
-//   fmtPct              → formatPercent（旧版取整，新版最多 2 位小数截断）
-//   fmtRate             → 保留旧行为（×100 取整；新代码用 formatPercentFromRatio）
-//   fmtPctPrecise       → formatPercent（旧版 toFixed(2) 四舍五入，新版向下截断）
-//   fmtRatePrecise      → formatPercentFromRatio（×100 后同上）
-//   fmtCompact          → formatTokenUsageAxis（轴观感一致；旧版 toFixed(2) 四舍五入，新版截断）
-//   fmtTokenCompact     → formatTokenUsage（旧版 ≥1e6 才紧凑且四舍五入，新版 ≥1e3 紧凑、截断）
-//   fmtTokenFull        → formatExactInteger
-//   fmtDuration         → 保留旧行为（固定 h/m/s；新代码用 formatDuration 自适应）
-//   fmtDurationAdaptive → formatDuration（同一实现）
-//   mbToGb              → 保留旧行为（÷1024 保留 1 位 GB、无单位；新代码用 formatMemFromMB）
-//   fmtGiB              → formatMemFromMB（旧版 1 位小数四舍五入，新版 ≤2 位截断）
-//   fmtGiBRatio         → formatMemRatio（成对统一单位，按 total 选档）
-//   fmtGiBAxis          → 保留旧行为（输入已是 GiB、1 位小数；新代码用 formatMemAxis，输入 MB）
-//   fmtTokPerSec        → formatThroughput（旧版恒 1 位小数，新版 <10000 直显、≥10000 缩写）
-//   fmtMHz              → formatFrequency（旧版恒整数 MHz，新版 ≥1000 升 GHz）
-//   fmtTempC            → 保留（温度无新等价函数）
-//   fmtWatt             → formatPower（旧版 1 位小数 W，新版整数 W、≥1000 升 kW）
-// ---------------------------------------------------------------------------
-
-/** @deprecated 用 formatExactInteger。 */
-export function fmtInt(n: number | null | undefined): string {
-  if (n === null || n === undefined || !Number.isFinite(n)) return EM_DASH
-  const r = Math.round(n)
-  return r === 0 ? '0' : groupThousands(String(r))
-}
-
-/** @deprecated 1 位小数场景直接 toFixed(1)；比率用 formatPercentFromRatio。 */
-export function fmtNum1(n: number | null | undefined): string {
-  if (n === null || n === undefined || !Number.isFinite(n)) return EM_DASH
-  return n.toFixed(1)
-}
-
-/** @deprecated 用 formatPercent。 */
-export function fmtPct(n: number | null | undefined): string {
-  if (n === null || n === undefined || !Number.isFinite(n)) return EM_DASH
-  return `${Math.round(n)}%`
-}
-
-/** @deprecated 用 formatPercentFromRatio（输入 0–1 分数）。 */
-export function fmtRate(n: number | null | undefined): string {
-  if (n === null || n === undefined || !Number.isFinite(n)) return EM_DASH
-  return `${Math.round(n * 100)}%`
-}
-
-/** @deprecated 用 formatPercent。 */
-export function fmtPctPrecise(n: number | null | undefined): string {
-  if (n === null || n === undefined || !Number.isFinite(n)) return EM_DASH
-  return trimFractionZeros(n.toFixed(2)) + '%'
-}
-
-/** @deprecated 用 formatPercentFromRatio。 */
-export function fmtRatePrecise(n: number | null | undefined): string {
-  if (n === null || n === undefined || !Number.isFinite(n)) return EM_DASH
-  return fmtPctPrecise(n * 100)
-}
-
-/** @deprecated 用 formatTokenUsageAxis（轴）或 formatTokenUsage（正文）。保留旧版四舍五入升档行为。 */
-export function fmtCompact(n: number): string {
-  const p = parseDecimal(n)
-  if (!p) return EM_DASH
-  const abs = Math.abs(n)
-  if (abs >= 1e9) return trimFractionZeros((n / 1e9).toFixed(2)) + 'B'
-  if (abs >= 1e6) {
-    const s = trimFractionZeros((n / 1e6).toFixed(2))
-    return Math.abs(Number(s)) >= 1000 ? trimFractionZeros((n / 1e9).toFixed(2)) + 'B' : s + 'M'
-  }
-  if (abs >= 1e3) {
-    const s = trimFractionZeros((n / 1e3).toFixed(2))
-    return Math.abs(Number(s)) >= 1000 ? trimFractionZeros((n / 1e6).toFixed(2)) + 'M' : s + 'K'
-  }
-  return Number.isInteger(n) ? String(n) : trimFractionZeros(n.toFixed(2))
-}
-
-/** @deprecated 用 formatTokenUsage。 */
-export function fmtTokenCompact(n: number | null | undefined): string {
-  if (n === null || n === undefined || !Number.isFinite(n)) return EM_DASH
-  const abs = Math.abs(n)
-  if (abs >= 1e9) return trimFractionZeros((n / 1e9).toFixed(2)) + 'B'
-  if (abs >= 1e6) {
-    const s = trimFractionZeros((n / 1e6).toFixed(2))
-    return Math.abs(Number(s)) >= 1000 ? trimFractionZeros((n / 1e9).toFixed(2)) + 'B' : s + 'M'
-  }
-  return fmtInt(n)
-}
-
-/** @deprecated 用 formatExactInteger。 */
-export function fmtTokenFull(n: number | null | undefined): string {
-  return fmtInt(n)
-}
-
-/** @deprecated 用 formatDuration（自适应，覆盖 ms 级与天级）。 */
-export function fmtDuration(ms: number | null | undefined): string {
-  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return EM_DASH
-  const totalS = Math.max(1, Math.round(ms / 1000))
-  const h = Math.floor(totalS / 3600)
-  const m = Math.floor((totalS % 3600) / 60)
-  const s = totalS % 60
-  if (h > 0) return `${h}h ${m}m`
-  if (m > 0) return `${m}m ${s}s`
-  return `${s}s`
-}
-
-/** @deprecated 用 formatDuration。 */
-export function fmtDurationAdaptive(ms: number | null | undefined): string {
-  return formatDuration(ms)
-}
-
-/** @deprecated 新代码用 formatMemFromMB（带单位、≤2 位截断）。 */
-export function mbToGb(mb: number | null | undefined): string {
-  if (mb === null || mb === undefined || !Number.isFinite(mb)) return EM_DASH
-  return (mb / 1024).toFixed(1)
-}
-
-/** @deprecated 用 formatMemFromMB。 */
-export function fmtGiB(mb: number | null | undefined): string {
-  return formatMemFromMB(mb)
-}
-
-/** @deprecated 用 formatMemRatio。 */
-export function fmtGiBRatio(usedMb: number | null | undefined, totalMb: number | null | undefined): string {
-  return formatMemRatio(usedMb, totalMb)
-}
-
-/** @deprecated 输入已是 GiB 的旧轴 helper；新代码用 formatMemAxis（输入 MB）。 */
-export function fmtGiBAxis(gib: number): string {
-  if (!Number.isFinite(gib)) return EM_DASH
-  return Number.isInteger(gib) ? `${gib} GiB` : `${gib.toFixed(1).replace(/\.0$/, '')} GiB`
-}
-
-/** @deprecated 用 formatThroughput。 */
-export function fmtTokPerSec(n: number | null | undefined): string {
-  if (n === null || n === undefined || !Number.isFinite(n)) return EM_DASH
-  return `${n.toFixed(1)} tok/s`
-}
-
-/** @deprecated 用 formatFrequency。 */
-export function fmtMHz(n: number | null | undefined): string {
-  if (n === null || n === undefined || !Number.isFinite(n)) return EM_DASH
-  return `${Math.round(n)} MHz`
-}
-
-/** @deprecated 用 formatPower。 */
-export function fmtWatt(n: number | null | undefined): string {
-  if (n === null || n === undefined || !Number.isFinite(n)) return EM_DASH
-  return `${n.toFixed(1)} W`
 }

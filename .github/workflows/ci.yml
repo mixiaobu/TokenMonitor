@@ -1,9 +1,12 @@
 # =============================================================================
-# TokenMonitor CI — 持续集成(任务书 §CI)
+# TokenMonitor CI — 持续集成(任务书 §CI / 契约 §9)
 #
-# 两个 job:
-#   test  主 job:前端构建 → Go 质量门(gofmt/vet/test)→ wails build → 产物上传
-#   race  独立 race job:go test -race(需要 CGO + gcc;失败使整个 workflow 失败)
+# 结构(v1.0.2 起,质量门收敛到可复用工作流 quality.yml):
+#   checks  call .github/workflows/quality.yml —— 前端(typecheck/vitest/build)
+#           + Go(gofmt/vet/test/test -race)全部质量门,两个 job 并行推进。
+#   build   本文件特有步骤:wails CLI 安装 → build-release.ps1 -CI -SkipTests
+#           (脚本内部自带 pnpm install/typecheck/build,产物即 EXE)→ artifact 上传。
+#           needs: checks —— 质量门不过不出构建产物。
 #
 # 测试分类(CI 环境 = windows runner,无 NVIDIA GPU、无 Basalt 引擎、9091/9191 空闲):
 #   1. 普通单元(mock/hermetic,CI 全跑):
@@ -25,8 +28,10 @@
 #      Wails 窗口行为(watchActivations 托盘/窗口激活)、WebView2 实际渲染、
 #      nvidia-smi 数值对照、真实 Basalt 引擎(127.0.0.1:9091)端到端。
 #
-# 顺序硬约束:main.go `//go:embed all:frontend/dist` → frontend/dist 必须先于
-#   任何 go build/test/vet 存在 → 前端 install+build 排在所有 go 步骤之前。
+# 顺序硬约束(quality.yml 内部保证):main.go `//go:embed all:frontend/dist` →
+#   frontend/dist 必须先于任何 go build/test/vet 存在 —— quality.yml 的 go job
+#   通过 artifact 复用 frontend job 的 dist;本文件 build job 由
+#   build-release.ps1 脚本内部先构建前端再 wails build。
 # 端口说明:测试内真实绑定一律用 :0 临时端口,9091/9191 只作配置值断言或
 #   "无监听即跳过"的探测 → runner 上无并行绑同端口冲突。
 # =============================================================================
@@ -43,7 +48,10 @@ on:
 permissions:
   contents: read
 
-# 同分支新提交取消旧 CI(group 前缀 tokenmonitor-ci- 独特,避免与 release.yml 冲突)
+# 同分支新提交取消旧 CI(普通 CI 允许被取代)。
+# 组名 tokenmonitor-ci- 与 release.yml 的 tokenmonitor-release- 前缀区分:
+# tag 推送同时触发两者时互不取消(v1.0.1 教训:同提交普通 CI 被取消而 Release
+# 成功 → release.yml 现已自带同 SHA 质量门,不再依赖本 workflow 的运行)。
 concurrency:
   group: tokenmonitor-ci-${{ github.ref }}
   cancel-in-progress: true
@@ -54,15 +62,24 @@ defaults:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # 主 job:构建 + 质量门 + 测试 + 产物
-  # 不需要 C 编译器:全项目零 `import "C"`(nvml 走 syscall.NewLazyDLL 运行时
-  # 加载 nvml.dll;modernc.org/sqlite 纯 Go),已本地实验验证无 gcc 时
-  # build/vet/test(非 race)全部通过 → 本 job 不设 CC/CGO_ENABLED 步骤。
+  # 质量门(可复用工作流):frontend(typecheck/vitest/build)+ go(gofmt/vet/
+  # test/test -race)。质量门失败 → build job 不运行(needs)。
   # ---------------------------------------------------------------------------
-  test:
+  checks:
+    name: Quality gates
+    uses: ./.github/workflows/quality.yml
+
+  # ---------------------------------------------------------------------------
+  # 本文件特有:发布形态构建(wails build → EXE)+ artifact 上传。
+  # 不需要 C 编译器:全项目零 `import "C"`(nvml 走 syscall.NewLazyDLL 运行时
+  # 加载 nvml.dll;modernc.org/sqlite 纯 Go)→ 本 job 不设 CC/CGO_ENABLED;
+  # race 检测在 quality.yml 的 go job(MinGW gcc)完成。
+  # ---------------------------------------------------------------------------
+  build:
     name: test-build (windows-2025)
+    needs: checks
     runs-on: windows-2025
-    timeout-minutes: 75
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,48 +118,7 @@ jobs:
           restore-keys: |
             pnpm-store-${{ runner.os }}-
 
-      # ---- 前端(必须先于一切 go 步骤:main.go embed frontend/dist) ----
-      - name: Frontend install (frozen lockfile)
-        working-directory: frontend
-        run: |
-          pnpm install --frozen-lockfile
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Frontend typecheck (vue-tsc)
-        working-directory: frontend
-        run: |
-          pnpm run typecheck
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Frontend build (vite → frontend/dist,供 go:embed)
-        working-directory: frontend
-        run: |
-          pnpm run build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      # ---- Go 质量门 ----
-      - name: gofmt check
-        run: |
-          $out = gofmt -l .
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($out) {
-            Write-Host "以下文件未按 gofmt 格式化:"
-            $out | ForEach-Object { Write-Host $_ }
-            exit 1
-          }
-          Write-Host "gofmt: 全部已格式化"
-
-      - name: go vet
-        run: |
-          go vet ./...
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: go test (全量,30m 超时;输出留档供 Job Summary)
-        run: |
-          go test ./... -timeout 30m 2>&1 | Tee-Object -FilePath go-test-output.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      # ---- wails CLI(锁定 v2.17.4;经与 Agent C 确认 build-release.ps1 内部
+      # ---- wails CLI(锁定 v2.17.4;经与存储代理确认 build-release.ps1 内部
       # 不装 wails、只做工具解析,故此处是唯一安装点;GOPATH\bin 追加进 PATH
       # 供后续步骤的 build-release.ps1 经 Get-Command wails 解析到) ----
       - name: Install wails CLI v2.17.4 (pinned)
@@ -154,7 +130,9 @@ jobs:
           & (Join-Path $gobin 'wails.exe') version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # ---- 发布构建(契约:-CI 非交互/尊重已设 CC+CGO_ENABLED;-SkipTests 跳过脚本内 go test/vet) ----
+      # ---- 发布构建(契约:-CI 非交互/尊重已设 CC+CGO_ENABLED;-SkipTests 跳过
+      # 脚本内 go test/vet——质量门已在 quality.yml 跑过;脚本内部自带前端
+      # install/typecheck/test/build 与 go mod verify)----
       # 用 -ExecutionPolicy Bypass -File 显式调用:任何执行策略下都稳(直接
       # ./build-release.ps1 在 Restricted 策略机器上会被拦);-File 传参 -CI/-SkipTests。
       - name: Build release (build-release.ps1 -CI -SkipTests)
@@ -219,137 +197,6 @@ jobs:
             $lines += "| EXE | (构建步骤未运行或失败,无产物) |"
           }
 
-          if (Test-Path go-test-output.txt) {
-            $t = Get-Content go-test-output.txt -Raw
-            $okCount = ([regex]::Matches($t, '(?m)^ok\s')).Count
-            $failPkgs = @([regex]::Matches($t, '(?m)^FAIL\s+(\S+)') | ForEach-Object { $_.Groups[1].Value })
-            $failTests = @([regex]::Matches($t, '(?m)^\s*--- FAIL:\s+(\S+)') | ForEach-Object { $_.Groups[1].Value })
-            $skipTests = ([regex]::Matches($t, '(?m)^\s*--- SKIP:')).Count
-            # 编译期失败时输出只有裸 "FAIL" 行(无包名),也要判 FAIL
-            $bareFail = ([regex]::Matches($t, '(?m)^FAIL\s*$')).Count
-            if ($failPkgs.Count -eq 0 -and $bareFail -eq 0) {
-              $lines += "| 测试结果 | PASS($okCount 个包通过,$skipTests 个测试跳过[无 GPU/引擎能力检测]) |"
-            } else {
-              $lines += "| 测试结果 | FAIL($okCount 包通过;失败包: $($failPkgs -join ', ')) |"
-              foreach ($ft in $failTests) { $lines += "|   失败测试 | $ft |" }
-            }
-          } else {
-            $lines += "| 测试结果 | (go test 步骤未运行) |"
-          }
-
-          $lines -join "`n" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding UTF8
-
-  # ---------------------------------------------------------------------------
-  # 独立 race job:go test -race ./...
-  # Windows race detector 需要 cgo(runtime/cgo)→ 必须 C 编译器;本机已证实
-  # MinGW gcc 可行、MSVC 会 D8021 WaitOnAddress 失败 → 这里用 gcc。
-  # runner 镜像若已带 gcc 则探测跳过安装;缺失才 choco 装。
-  # race 失败 → 本 job 失败 → 整个 workflow 失败(默认行为,无需额外配置)。
-  # 根包 embed frontend/dist → 本 job 同样要先构建前端。
-  # ---------------------------------------------------------------------------
-  race:
-    name: race (windows-2025)
-    runs-on: windows-2025
-    timeout-minutes: 90
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Go (from go.mod, module cache on)
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Setup Node 24
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-
-      - name: Enable pnpm via corepack (pinned 11.18.0)
-        id: pnpm
-        run: |
-          corepack enable
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          corepack prepare pnpm@11.18.0 --activate
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $store = pnpm store path
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "store=$store" | Add-Content $env:GITHUB_OUTPUT
-          Write-Host "pnpm $(pnpm --version) (store: $store)"
-
-      - name: Cache pnpm store
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.pnpm.outputs.store }}
-          key: pnpm-store-${{ runner.os }}-${{ hashFiles('frontend/pnpm-lock.yaml') }}
-          restore-keys: |
-            pnpm-store-${{ runner.os }}-
-
-      - name: Frontend install + build (dist 供根包 go:embed)
-        working-directory: frontend
-        run: |
-          pnpm install --frozen-lockfile
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pnpm run build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Ensure MinGW gcc (race detector 需要 cgo)
-        run: |
-          $gcc = Get-Command gcc -ErrorAction SilentlyContinue
-          if (-not $gcc) {
-            Write-Host "PATH 上无 gcc,choco 安装 MinGW..."
-            choco install mingw --no-progress -y
-            # choco 更新的是 Machine PATH,当前会话感知不到 → 从注册表刷新
-            $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-            $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-            $env:Path = "$machinePath;$userPath;$env:Path"
-            $gcc = Get-Command gcc -ErrorAction SilentlyContinue
-          }
-          if (-not $gcc) {
-            # 兜底:常见 choco mingw 安装位置
-            foreach ($dir in @('C:\ProgramData\mingw64\mingw64\bin', 'C:\ProgramData\mingw64\bin', 'C:\tools\mingw64\bin', 'C:\MinGW\bin')) {
-              if (Test-Path (Join-Path $dir 'gcc.exe')) {
-                Write-Host "在 $dir 找到 gcc"
-                $env:Path = "$dir;$env:Path"
-                break
-              }
-            }
-          }
-          $gcc = Get-Command gcc -ErrorAction SilentlyContinue
-          if (-not $gcc) {
-            Write-Host "::error::安装后仍找不到 gcc,race 测试无法进行"
-            exit 1
-          }
-          Write-Host "使用编译器: $(& gcc --version | Select-Object -First 1)"
-          "CC=gcc" | Add-Content $env:GITHUB_ENV
-          "CGO_ENABLED=1" | Add-Content $env:GITHUB_ENV
-
-      - name: go test -race (45m 超时)
-        run: |
-          Write-Host "CGO_ENABLED=$(go env CGO_ENABLED) CC=$(go env CC)"
-          go test -race ./... -timeout 45m 2>&1 | Tee-Object -FilePath go-test-race-output.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Race job summary
-        if: always()
-        run: |
-          $lines = @()
-          $lines += "## TokenMonitor race 测试结果"
           $lines += ""
-          if (Test-Path go-test-race-output.txt) {
-            $t = Get-Content go-test-race-output.txt -Raw
-            $okCount = ([regex]::Matches($t, '(?m)^ok\s')).Count
-            $failPkgs = @([regex]::Matches($t, '(?m)^FAIL\s+(\S+)') | ForEach-Object { $_.Groups[1].Value })
-            $dataRaces = ([regex]::Matches($t, 'DATA RACE')).Count
-            # 编译期失败时输出只有裸 "FAIL" 行(无包名),也要判 FAIL
-            $bareFail = ([regex]::Matches($t, '(?m)^FAIL\s*$')).Count
-            if ($failPkgs.Count -eq 0 -and $bareFail -eq 0) {
-              $lines += "- 结果:PASS($okCount 个包通过,race detector 无数据竞争)"
-            } else {
-              $lines += "- 结果:FAIL(失败包: $($failPkgs -join ', ');DATA RACE 出现 $dataRaces 次)"
-            }
-          } else {
-            $lines += "- race 测试步骤未运行(前置步骤失败)"
-          }
+          $lines += "质量门(typecheck/vitest/gofmt/vet/go test/go test -race)见 checks job(quality.yml);逐包结果在其 Job Summary。"
           $lines -join "`n" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding UTF8

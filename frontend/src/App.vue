@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 应用外壳 — Phase 1.5 spec §2:
+// 应用外壳 — spec §2:
 // 桌面(≥768):顶导 56px sticky(bg-surface/border-bottom/z-50)——左 logo(内联 SVG,单色 brand)+
 // 「TokenMonitor」15px/600;中 4 菜单(router-link,14px,active=brand/600/项底 2px brand 细线,
 // 其余 text-2 hover text-1);右 引擎状态(StatusDot+12px text-2 文字)+ 主题切换(循环

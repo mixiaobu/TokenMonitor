@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// MiniTrend — 系统页内嵌单指标趋势图(Phase 6 §5.2/§5.3/§5.4 精修):
+// MiniTrend — 系统页内嵌单指标趋势图(§5.2/§5.3/§5.4 精修):
 // 180px 直折线图(animation:false),时间窗口由父级控制(同一分区多图表共用一组
 // 5m/15m/1h SegmentedControl),REST 历史 + SSE 实时追加(use-metric-buffer;
 // 缺口断线、不补 0,§D9)。序列身份键 uuid 优先(重枚举清缓冲,§D4)。

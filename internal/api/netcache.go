@@ -1,4 +1,4 @@
-// NIC-address cache + loopback latency probe (PHASE3.5 §八).
+// NIC-address cache + loopback latency probe.
 //
 // The settings cold endpoint used to cost ~733ms because every GET /settings
 // ran OS adapter enumeration (config.RefreshNetwork) inside the request path.
@@ -26,9 +26,9 @@ import (
 	"tokenmonitor/internal/model"
 )
 
-// netTTL is how long a NIC-address snapshot stays "fresh" (PHASE3.5 §八:
-// 缓存有效期). Stale snapshots are still served (never blank the settings
-// page) but trigger a background refresh.
+// netTTL is how long a NIC-address snapshot stays "fresh" (缓存有效期).
+// Stale snapshots are still served (never blank the settings page) but
+// trigger a background refresh.
 const netTTL = 5 * time.Minute
 
 // netSnap is one completed enumeration result.
@@ -189,17 +189,17 @@ func (c *netCache) startRefreshLocked(cfg *config.Store) {
 }
 
 // ---------------------------------------------------------------------------
-// Loopback latency probe (PHASE3.5 §八: net_latency P50/P95)
+// Loopback latency probe (net_latency P50/P95)
 // ---------------------------------------------------------------------------
 
 // latencyProbeSamples is how many sequential GETs one probe run performs
 // (enough for a stable P50/P95 at loopback scale; ~10×a few ms total).
 const latencyProbeSamples = 10
 
-// netProbeInterval is the background re-probe cadence (PHASE3.5 §八). The
-// first run is triggered lazily on the first settings read (the listener is
-// only up once a request can be served), then this ticker keeps the number
-// fresh for the settings page.
+// netProbeInterval is the background re-probe cadence. The first run is
+// triggered lazily on the first settings read (the listener is only up once
+// a request can be served), then this ticker keeps the number fresh for the
+// settings page.
 const netProbeInterval = 30 * time.Second
 
 // latencyProbe measures the round-trip of the built-in service itself

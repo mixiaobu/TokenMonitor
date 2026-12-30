@@ -13,7 +13,8 @@ import { formatMemFromMB, formatPercent } from './na-format'
 import { WINDOW_OPTIONS, type TrendWindow } from './trend-utils'
 import type { SystemStatus } from '@/api/types'
 
-const props = defineProps<{ system: SystemStatus }>()
+// stale:硬件采集新鲜度过期(契约 v1.0.2 §7)→ 已用/使用率实时值「—」;总量/可用保留。
+const props = withDefaults(defineProps<{ system: SystemStatus; stale?: boolean }>(), { stale: false })
 
 const mem = computed(() => props.system.mem)
 
@@ -25,9 +26,9 @@ function onWin(v: string | number): void {
 
 const tiles = computed(() => [
   { label: '总量', value: formatMemFromMB(mem.value.total_mb) },
-  { label: '已用', value: formatMemFromMB(mem.value.used_mb) },
+  { label: '已用', value: props.stale ? '—' : formatMemFromMB(mem.value.used_mb) },
   { label: '可用', value: formatMemFromMB(mem.value.available_mb) },
-  { label: '使用率', value: formatPercent(mem.value.percent) },
+  { label: '使用率', value: props.stale ? '—' : formatPercent(mem.value.percent) },
 ])
 </script>
 
@@ -38,7 +39,11 @@ const tiles = computed(() => [
         <MetricTile v-for="t in tiles" :key="t.label" :label="t.label" :value="t.value" />
       </MetricGrid>
 
-      <ProgressBar label="使用率" :value-text="formatPercent(mem.percent)" :percent="mem.percent" />
+      <ProgressBar
+        label="使用率"
+        :value-text="props.stale ? '—' : formatPercent(mem.percent)"
+        :percent="props.stale ? null : mem.percent"
+      />
 
       <!-- 趋势图:180px 直折线(缺口断线不补 0);窗口分段 5m/15m/1h -->
       <div class="charts">

@@ -1,0 +1,220 @@
+# =============================================================================
+# TokenMonitor 可复用质量工作流(v1.0.2 契约 §9)
+#
+# on: workflow_call —— 由 ci.yml 与 release.yml 以 jobs.<id>.uses 调用。
+# 发布自带同 SHA 质量门(v1.0.1 教训:同提交普通 CI 被取消而 Release 成功),
+# 因此 release 流水线不再依赖 ci.yml 的并行运行,质量门在本文件内自包含。
+#
+# 两个 job:
+#   frontend  setup-node + corepack pnpm + 缓存 → install(frozen lockfile)
+#             → typecheck(vue-tsc)→ test(vitest,新增质量门)→ build(vite →
+#             frontend/dist,供 main.go go:embed);dist 以 artifact 传给 go job。
+#   go        复用 frontend 的 dist(根包 `//go:embed all:frontend/dist` 要求
+#             任何 go build/vet/test 之前 dist 必须存在)→ gofmt 检查 →
+#             go vet → go test → go test -race(MinGW gcc,race detector 需 cgo;
+#             与 ci.yml 原 race job 同环境策略:镜像自带 gcc 则探测跳过安装,
+#             缺失才 choco 装,并显式 CC=gcc / CGO_ENABLED=1)。
+#
+# 最小权限:本 workflow 只读代码,不上传/下载 Release 之外的任何东西。
+# 所有官方 action 固定完整 commit SHA(与 ci.yml / release.yml 同一策略)。
+# =============================================================================
+name: Quality
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 前端质量门:install → typecheck → vitest → build(dist 供 go:embed)
+  # ---------------------------------------------------------------------------
+  frontend:
+    name: frontend quality (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          # 不用 setup-node 内置 cache: pnpm —— 它需要 pnpm 已在 PATH 上才能跑
+          # `pnpm store path`,而 pnpm 由后面的 corepack 步骤提供;内置 cache
+          # 步骤又排在 corepack 之前,顺序冲突。改用下方手动 actions/cache。
+
+      - name: Enable pnpm via corepack (pinned 11.18.0)
+        id: pnpm
+        run: |
+          corepack enable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          corepack prepare pnpm@11.18.0 --activate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $store = pnpm store path
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "store=$store" | Add-Content $env:GITHUB_OUTPUT
+          Write-Host "pnpm $(pnpm --version) (store: $store)"
+
+      - name: Cache pnpm store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('frontend/pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-
+
+      - name: Frontend install (frozen lockfile)
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Frontend typecheck (vue-tsc)
+        working-directory: frontend
+        run: |
+          pnpm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Frontend unit tests (vitest)
+        working-directory: frontend
+        run: |
+          pnpm run test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Frontend build (vite → frontend/dist,供 go:embed)
+        working-directory: frontend
+        run: |
+          pnpm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # dist 传给 go job:根包 go vet/test/build 都要求 frontend/dist 存在
+      # (main.go `//go:embed all:frontend/dist`),避免 go job 重复整套前端安装/构建。
+      - name: Upload frontend dist (for go job embed)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-frontend-dist
+          path: frontend/dist
+          retention-days: 1
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Go 质量门:gofmt → vet → test → test -race(与调用方无关,自包含)
+  # ---------------------------------------------------------------------------
+  go:
+    name: go quality (windows-2025)
+    needs: frontend
+    runs-on: windows-2025
+    timeout-minutes: 110   # go test(30m)+ go test -race(45m)+ 工具链安装余量
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go (from go.mod, module cache on)
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download frontend dist (root package go:embed requires it)
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: quality-frontend-dist
+          path: frontend/dist
+
+      - name: gofmt check
+        run: |
+          $out = gofmt -l .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($out) {
+            Write-Host "以下文件未按 gofmt 格式化:"
+            $out | ForEach-Object { Write-Host $_ }
+            exit 1
+          }
+          Write-Host "gofmt: 全部已格式化"
+
+      - name: go vet
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: go test (全量,30m 超时;输出留档供 Job Summary)
+        run: |
+          go test ./... -timeout 30m 2>&1 | Tee-Object -FilePath go-test-output.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Windows race detector 需要 cgo(runtime/cgo)→ 必须 C 编译器;已证实
+      # MinGW gcc 可行、MSVC 会 D8021 WaitOnAddress 失败 → 用 gcc。
+      # runner 镜像若已带 gcc 则探测跳过安装;缺失才 choco 装。
+      - name: Ensure MinGW gcc (race detector 需要 cgo)
+        run: |
+          $gcc = Get-Command gcc -ErrorAction SilentlyContinue
+          if (-not $gcc) {
+            Write-Host "PATH 上无 gcc,choco 安装 MinGW..."
+            choco install mingw --no-progress -y
+            # choco 更新的是 Machine PATH,当前会话感知不到 → 从注册表刷新
+            $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+            $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+            $env:Path = "$machinePath;$userPath;$env:Path"
+            $gcc = Get-Command gcc -ErrorAction SilentlyContinue
+          }
+          if (-not $gcc) {
+            # 兜底:常见 choco mingw 安装位置
+            foreach ($dir in @('C:\ProgramData\mingw64\mingw64\bin', 'C:\ProgramData\mingw64\bin', 'C:\tools\mingw64\bin', 'C:\MinGW\bin')) {
+              if (Test-Path (Join-Path $dir 'gcc.exe')) {
+                Write-Host "在 $dir 找到 gcc"
+                $env:Path = "$dir;$env:Path"
+                break
+              }
+            }
+          }
+          $gcc = Get-Command gcc -ErrorAction SilentlyContinue
+          if (-not $gcc) {
+            Write-Host "::error::安装后仍找不到 gcc,race 测试无法进行"
+            exit 1
+          }
+          Write-Host "使用编译器: $(& gcc --version | Select-Object -First 1)"
+          "CC=gcc" | Add-Content $env:GITHUB_ENV
+          "CGO_ENABLED=1" | Add-Content $env:GITHUB_ENV
+
+      - name: go test -race (45m 超时)
+        run: |
+          Write-Host "CGO_ENABLED=$(go env CGO_ENABLED) CC=$(go env CC)"
+          go test -race ./... -timeout 45m 2>&1 | Tee-Object -FilePath go-test-race-output.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Quality job summary
+        if: always()
+        run: |
+          $lines = @()
+          $lines += "## TokenMonitor Go 质量门结果"
+          $lines += ""
+          function Summarize([string]$file, [string]$title, [bool]$race) {
+            if (-not (Test-Path $file)) { return "- $title : 未运行(前置步骤失败)" }
+            $t = Get-Content $file -Raw
+            $okCount = ([regex]::Matches($t, '(?m)^ok\s')).Count
+            $failPkgs = @([regex]::Matches($t, '(?m)^FAIL\s+(\S+)') | ForEach-Object { $_.Groups[1].Value })
+            # 编译期失败时输出只有裸 "FAIL" 行(无包名),也要判 FAIL
+            $bareFail = ([regex]::Matches($t, '(?m)^FAIL\s*$')).Count
+            $skipTests = ([regex]::Matches($t, '(?m)^\s*--- SKIP:')).Count
+            if ($race) {
+              $dataRaces = ([regex]::Matches($t, 'DATA RACE')).Count
+              if ($failPkgs.Count -eq 0 -and $bareFail -eq 0) {
+                return "- $title : PASS($okCount 个包通过,race detector 无数据竞争)"
+              }
+              return "- $title : FAIL(失败包: $($failPkgs -join ', ');DATA RACE 出现 $dataRaces 次)"
+            }
+            if ($failPkgs.Count -eq 0 -and $bareFail -eq 0) {
+              return "- $title : PASS($okCount 个包通过,$skipTests 个测试跳过[无 GPU/引擎能力检测])"
+            }
+            return "- $title : FAIL($okCount 包通过;失败包: $($failPkgs -join ', '))"
+          }
+          $lines += Summarize 'go-test-output.txt' 'go test' $false
+          $lines += Summarize 'go-test-race-output.txt' 'go test -race' $true
+          $lines -join "`n" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding UTF8

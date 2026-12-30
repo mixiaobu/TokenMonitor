@@ -2,7 +2,7 @@
 
 package main
 
-// §14 WebView2 依赖核实与友好提示。
+// WebView2 依赖核实与友好提示。
 //
 // Wails v2 的 Windows 桌面渲染依赖 Microsoft Edge WebView2 Runtime:
 //   - Win11 自带(系统组件,随 Windows 更新);
@@ -136,12 +136,13 @@ func ensureWebView2() {
 		"https://developer.microsoft.com/microsoft-edge/webview2/\n\n" +
 		"(安装约 2MB 引导程序,会自动下载并安装运行时,无需管理员权限也可按用户安装。)"
 	fmt.Fprintln(os.Stderr, "TokenMonitor: "+msg)
-	messageBox("TokenMonitor", msg)
+	messageBox("TokenMonitor", msg, false)
 }
 
-// messageBox 弹一个无所有者的提示框(GUI 程序无控制台);编码/转换失败
-// 时静默返回。与 notifyPortInUse 同样的 user32 MessageBoxW 通道。
-func messageBox(title, text string) {
+// messageBox 弹一个无所有者的提示框(GUI 程序无控制台);全项目唯一的
+// user32 MessageBoxW 通道(notifyPortInUse 与 ensureWebView2 共用)。
+// asError 选择错误/信息图标;编码/转换失败时静默返回。
+func messageBox(title, text string, asError bool) {
 	modUser32 := syscall.NewLazyDLL("user32.dll")
 	procMessageBoxW := modUser32.NewProc("MessageBoxW")
 	titlePtr, err1 := syscall.UTF16PtrFromString(title)
@@ -149,15 +150,14 @@ func messageBox(title, text string) {
 	if err1 != nil || err2 != nil {
 		return
 	}
-	const (
-		mbOK       = 0x00000000
-		mbIconInfo = 0x00000040
-		mbTopmost  = 0x00040000
-	)
+	icon := uintptr(0x00000040) // MB_ICONINFORMATION
+	if asError {
+		icon = 0x00000010 // MB_ICONERROR
+	}
 	procMessageBoxW.Call(
 		0, // HWND(NULL): no owner
 		uintptr(unsafe.Pointer(textPtr)),
 		uintptr(unsafe.Pointer(titlePtr)),
-		uintptr(mbOK|mbIconInfo|mbTopmost),
+		uintptr(0x00040000|icon), // MB_TOPMOST | icon
 	)
 }

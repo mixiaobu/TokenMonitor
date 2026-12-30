@@ -5,6 +5,7 @@
 // 分页由页面自绘(组件无分页 props);移动端转列表由页面用 useMobile() 处理。
 import { ArrowDown, ArrowUp } from 'lucide-vue-next'
 import { ref } from 'vue'
+import { formatExactInteger } from '@/utils/format'
 
 export interface DataTableColumn {
   key: string
@@ -47,7 +48,7 @@ function onSortClick(col: DataTableColumn) {
 function cellText(value: unknown): string {
   if (value === null || value === undefined) return '—'
   if (typeof value === 'number') {
-    return Number.isInteger(value) ? value.toLocaleString('zh-CN') : String(value)
+    return Number.isInteger(value) ? formatExactInteger(value) : String(value)
   }
   return String(value)
 }

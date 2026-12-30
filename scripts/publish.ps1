@@ -14,7 +14,7 @@
 #   6. 调 scripts/set-version.ps1 更新版本源;CHANGELOG.md 无对应小节
 #      → 自动插入 "## [x.y.z] - yyyy-MM-dd" 空骨架(提示人工填写;
 #      release.yml 提取不到小节时也会 --generate-notes 兜底)
-#   7. 本地必要检查:gofmt + go vet + go test ./...(计时)+ 前端 typecheck
+#   7. 本地必要检查:gofmt + go vet + go test ./...(计时)+ 前端 typecheck + vitest
 #   8. 只提交版本相关文件(git add 显式清单)+ git commit -m "release: v<ver>"
 #   9. git push origin main(禁止 force;被拒 → 报错让用户先 pull)
 #  10. git tag v<ver>(本地已存在 → 报错)
@@ -146,7 +146,7 @@ if (-not @($after | Where-Object { $_.Trim() -ne '' })) {
 }
 
 # ---- 7. 本地必要检查 ----
-Step "本地检查:gofmt / go vet / go test / 前端 typecheck"
+Step "本地检查:gofmt / go vet / go test / 前端 typecheck / vitest"
 $fmtOut = & $GoExe fmt ./...
 if ($LASTEXITCODE -ne 0) { Fail "go fmt 执行失败" }
 Write-Ok "go fmt 完成"
@@ -154,7 +154,8 @@ Write-Ok "go fmt 完成"
 if ($LASTEXITCODE -ne 0) { Fail "go vet 失败" }
 Write-Ok "go vet 通过"
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
-& $GoExe test ./...
+# -timeout 30m:internal/app 的 v102 场景矩阵单包约 20min,默认 10m 会截断。
+& $GoExe test ./... -timeout 30m
 $testExit = $LASTEXITCODE
 $sw.Stop()
 if ($testExit -ne 0) { Fail "go test ./... 失败(耗时 $([math]::Round($sw.Elapsed.TotalSeconds,1))s)" }
@@ -163,8 +164,10 @@ Push-Location (Join-Path $ProjectRoot 'frontend')
 try {
     & $PnpmCmd run typecheck
     if ($LASTEXITCODE -ne 0) { Fail "前端 typecheck 失败" }
+    & $PnpmCmd run test
+    if ($LASTEXITCODE -ne 0) { Fail "前端 vitest 单元测试失败" }
 } finally { Pop-Location }
-Write-Ok "前端 typecheck 通过"
+Write-Ok "前端 typecheck + vitest 通过"
 
 # ---- 8. 只提交版本相关文件 ----
 Step "提交版本相关文件"

@@ -15,7 +15,6 @@ export function useOverviewData() {
     usageStartedAt,
     usageCompleteness,
     todayGaps,
-    demoMode,
     streamConnected,
     streamReady,
     throughput,
@@ -26,7 +25,7 @@ export function useOverviewData() {
   /** 引擎在线(SSE engine 事件驱动;离线→恢复自动反映)。 */
   const engineOnline = computed(() => engine.value?.online === true)
 
-  /** Phase 3.5 §九:今日用量统计不完整(partial/estimated_time/unknown)→显示「部分统计」标识。
+  /** §九:今日用量统计不完整(partial/estimated_time/unknown)→显示「部分统计」标识。
    *  complete/empty/null(旧后端无字段)→不显示(向后兼容)。 */
   const statsIncomplete = computed(
     () =>
@@ -45,7 +44,6 @@ export function useOverviewData() {
     usageStartedAt,
     usageCompleteness,
     todayGaps,
-    demoMode,
     streamConnected,
     streamReady,
     throughput,

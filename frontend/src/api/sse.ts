@@ -18,6 +18,8 @@ export interface StreamHandlers {
     engine_interval_ms: number
     hardware_interval_ms: number
     usage_revision?: number
+    /** 统计日权威(主机本地时区 YYYY-MM-DD;契约 v1.0.2 §4);旧后端缺省 → 忽略。 */
+    server_today?: string
   }) => void
   onSnapshot?: (d: {
     engine: EngineStatus

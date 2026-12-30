@@ -10,4 +10,4 @@ package main
 func ensureWebView2() {}
 
 // messageBox 空操作。
-func messageBox(title, text string) {}
+func messageBox(title, text string, asError bool) {}

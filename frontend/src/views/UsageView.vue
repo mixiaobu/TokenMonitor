@@ -1,10 +1,15 @@
 <script setup lang="ts">
 // 用量页:日期范围筛选 → 汇总卡 → 今日小时趋势 → Token 趋势 → 明细(每日统计/请求记录)
 // → 引擎累计 vs 监控记录口径面板。数据全部来自契约 usage 端点,前端只渲染不重算。
-// 实时刷新(契约 v1.0.1 §4):SSE usage_updated 事件驱动——affected_dates 与当前查询
-// 范围有交集时合并重取摘要/趋势/小时图/口径;无交集(看历史日期)不重取。
-// 60s 低频校准仅兜底(页面可见时);回前台立即校准一次。明细表按「第一页最新排序」
-// 条件自动刷新,翻页/筛选/阅读旧记录时视口稳定。
+// 实时刷新(契约 v1.0.2 §2/§5/§6):SSE usage_updated 事件驱动——
+// 合并:带最大等待(首事件定截止,后续事件只合并内容不推迟),三态失效缓冲
+// (全量失效粘滞 + 具体日期累加 + historyChanged 取或);
+// 资源选择:与查询范围有交集 → summary+trend+daily;含今日或全量 → hourly;
+// completeness 变化 → status;request_history_changed 且请求记录 tab 激活 → requests。
+// 在途:每资源同时一个请求,在途中再触发 → 置脏,完成后用最新状态补发(不重叠、不饿死)。
+// revision 缺口(rev > 已应用+1)→ 除应用事件外额外一次完整校准。
+// 跨天(§4):dayEpoch 变化 → 预设范围按新 serverToday 滑动重算(自定义不变)+ 全量刷新。
+// 明细表按「第一页最新排序」条件自动刷新,翻页/筛选/阅读旧记录时视口稳定。
 // usage/hourly 与 usage/status 端点未上线(404)→ 占位文案,不白屏不报错。
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
@@ -23,6 +28,7 @@ import { useEngineStore } from '@/stores/engine'
 import type {
   HourlyBucket,
   TrendPoint,
+  UsageCompleteness,
   UsageQuery,
   UsageStatusResponse,
   UsageSummary,
@@ -35,7 +41,14 @@ import UsageHourlyChart from './usage/UsageHourlyChart.vue'
 import UsageDailyTable from './usage/UsageDailyTable.vue'
 import UsageRequestsTable from './usage/UsageRequestsTable.vue'
 import UsageEnginePanel from './usage/UsageEnginePanel.vue'
-import { presetRangeDates, todayStr, type PresetRange, type RangeKey } from './usage/format'
+import { presetRangeFor } from '@/utils/daybound'
+import { todayStr, type RangeKey } from './usage/format'
+import {
+  createDedupRunner,
+  createInvalidationBuffer,
+  createMergeScheduler,
+  intersectsQueryRange,
+} from './usage/refreshMerge'
 
 const isMobile = useMobile()
 
@@ -46,6 +59,8 @@ const query = ref<UsageQuery>({ range: 'today' })
 
 // ---------------------------------------------------------------------------
 // 摘要 + 趋势(随范围查询变化)
+// 每资源一个在途去重 runner:在途中再触发 → 置脏,完成后用最新状态补发一次
+// (不取消慢请求、不重叠并发、不饿死;seq 守卫防过期响应覆盖新状态)。
 // ---------------------------------------------------------------------------
 const summary = ref<UsageSummary | null>(null)
 const summaryLoading = ref(false)
@@ -95,9 +110,19 @@ async function loadTrend(): Promise<void> {
   }
 }
 
+const summaryRunner = createDedupRunner(loadSummary)
+const trendRunner = createDedupRunner(loadTrend)
+
+function triggerSummary(): void {
+  void summaryRunner.trigger()
+}
+function triggerTrend(): void {
+  void trendRunner.trigger()
+}
+
 function reloadAll(): void {
-  void loadSummary()
-  void loadTrend()
+  triggerSummary()
+  triggerTrend()
 }
 
 watch(query, reloadAll)
@@ -105,7 +130,7 @@ watch(query, reloadAll)
 // ---------------------------------------------------------------------------
 // 今日小时趋势(冻结文档 §6.2:GET /api/v1/usage/hourly?date=YYYY-MM-DD)
 // 端点未上线(404)→ unavailable 占位;空数据 → 组件内「暂无数据」空态。
-// date 每次加载时重算:跨午夜后自动切到新的一天。
+// date 用统计日权威 serverToday(缺失回退客户端本地日期):跨天后自动切到新的一天。
 // ---------------------------------------------------------------------------
 const hourlyBuckets = ref<HourlyBucket[]>([])
 const hourlyLoading = ref(false)
@@ -117,7 +142,7 @@ async function loadHourly(): Promise<void> {
   const my = ++hourlySeq
   hourlyLoading.value = true
   try {
-    const res = await getUsageHourly(todayStr())
+    const res = await getUsageHourly(statsToday.value)
     if (my !== hourlySeq) return
     hourlyBuckets.value = normalizeHourly(res)
     hourlyUnavailable.value = false
@@ -136,6 +161,11 @@ async function loadHourly(): Promise<void> {
   }
 }
 
+const hourlyRunner = createDedupRunner(loadHourly)
+function triggerHourly(): void {
+  void hourlyRunner.trigger()
+}
+
 // ---------------------------------------------------------------------------
 // 引擎累计 vs 监控记录(usage/status;404 容错)+ 每日表 gap 明细数据源
 // ---------------------------------------------------------------------------
@@ -143,6 +173,8 @@ const usageStatus = ref<UsageStatusResponse | null>(null)
 const statusLoading = ref(false)
 const statusUnavailable = ref(false)
 const statusUnavailableText = ref<string | undefined>(undefined)
+/** 当前 status 响应反映的今日完整性(事件 completeness 与之不同才重取 status,契约 §6)。 */
+let statusCompleteness: UsageCompleteness | undefined = undefined
 
 let statusSeq = 0
 async function loadStatus(): Promise<void> {
@@ -152,6 +184,7 @@ async function loadStatus(): Promise<void> {
     const res = await getUsageStatus()
     if (my !== statusSeq) return
     usageStatus.value = res
+    statusCompleteness = res.completeness
     statusUnavailable.value = false
     statusUnavailableText.value = undefined
   } catch (e) {
@@ -167,9 +200,24 @@ async function loadStatus(): Promise<void> {
   }
 }
 
+const statusRunner = createDedupRunner(loadStatus)
+function triggerStatus(): void {
+  void statusRunner.trigger()
+}
+
 // ---------------------------------------------------------------------------
-// 事件驱动增量刷新(契约 v1.0.1 §4):usage_revision 变化 → 合并窗口内的事件
-// 一次性应用(affected_dates 取并集、request_history_changed 取或);
+// 事件驱动增量刷新(契约 v1.0.2 §2/§5/§6)
+//
+// 合并机制选型:带最大等待的合并——首事件建立计时器,后续事件只合并内容、
+// 不重置截止(对比旧实现的每事件 clearTimeout+setTimeout:高频事件下截止被
+// 无限推迟,刷新永远不发生)。由此保证:
+// - 单事件及时更新(≤ MERGE_WINDOW_MS 后 flush);
+// - 高频持续更新(每窗口一次 flush,不饿死);
+// - 最后一条不丢(flush 后新事件开新窗口;隐藏期间的事件由回前台全量校准兜底);
+// - 无重复累计(三态缓冲合并语义:全量粘滞、日期并集、historyChanged 取或);
+// - 无重叠 HTTP 请求(每资源在途去重 runner + seq 守卫);
+// - 卸载释放计时器与 runner(onUnmounted dispose)。
+//
 // 与查询范围有交集才重取,避免看历史日期时被无关事件打断。
 // 明细表通过 refreshToken 通知:组件内仅「第一页 + 最新排序」时自动刷新,
 // 翻页/筛选/阅读旧记录时保持视口(不跳页、不清筛选、不滚顶、不重置分页)。
@@ -182,63 +230,91 @@ const CALIBRATION_MS = 60_000
 const dailyRefreshToken = ref(0)
 const requestsRefreshToken = ref(0)
 
-/** 待合并事件状态:同窗口内 affected_dates 取并集、request_history_changed 取或。 */
-let pendingAffectedDates: Set<string> | null = null
-let pendingHistoryChanged = false
-let refreshTimer: number | undefined
+/** 三态失效缓冲(全量粘滞 + 日期累加 + historyChanged 取或),见 refreshMerge.ts。 */
+const invalidationBuffer = createInvalidationBuffer()
+/** 窗口内最新一个带 completeness 的事件值(与 status 反映值不同才重取 status)。 */
+let pendingCompleteness: UsageCompleteness | undefined = undefined
 let calibrationTimer: number | undefined
 
+const scheduler = createMergeScheduler({
+  windowMs: MERGE_WINDOW_MS,
+  onFlush: flushIncrementalRefresh,
+})
+
 function scheduleIncrementalRefresh(event: UsageUpdatedEvent): void {
-  if (document.hidden) return // 隐藏时跳过;回前台立即校准兜底
-  pendingAffectedDates = pendingAffectedDates
-    ? new Set([...pendingAffectedDates, ...event.affected_dates])
-    : new Set(event.affected_dates)
-  pendingHistoryChanged = pendingHistoryChanged || event.request_history_changed
-  if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
-  refreshTimer = window.setTimeout(flushIncrementalRefresh, MERGE_WINDOW_MS)
+  if (document.hidden) return // 隐藏时跳过;回前台立即全量校准兜底
+  invalidationBuffer.merge(event)
+  if (event.completeness !== undefined) pendingCompleteness = event.completeness
+  scheduler.push() // 首事件建立截止;后续事件不推迟(最大等待)
 }
 
 function flushIncrementalRefresh(): void {
-  refreshTimer = undefined
-  const affected = pendingAffectedDates ?? new Set<string>()
-  const historyChanged = pendingHistoryChanged
-  pendingAffectedDates = null
-  pendingHistoryChanged = false
-  if (document.hidden) return
+  const snap = invalidationBuffer.take()
+  const completenessChanged =
+    pendingCompleteness !== undefined && pendingCompleteness !== statusCompleteness
+  pendingCompleteness = undefined
+  if (document.hidden) return // 隐藏期间放弃合并;回前台全量校准兜底
   const { from, to } = effectiveDates.value
-  // 日期字符串为 YYYY-MM-DD,字典序即时间序,可直接比较交集;
-  // affected_dates 为空 = 全部日期受影响(清理 type=all 的契约语义,契约 v1.0.1 §3)。
-  const intersects =
-    affected.size === 0 || [...affected].some((day) => day >= from && day <= to)
+  // 交集判定:全量失效,或任一具体日期落在查询范围内(日期字符串字典序=时间序)。
+  const intersects = intersectsQueryRange(snap, from, to)
+  const today = statsToday.value
+  const rangeHasToday = from <= today && today <= to
   if (intersects) {
-    void loadSummary()
-    void loadTrend()
-    void loadHourly()
-    void loadStatus()
+    triggerSummary()
+    triggerTrend()
+    if (snap.allInvalidated || rangeHasToday) triggerHourly()
+    if (snap.allInvalidated || completenessChanged) triggerStatus()
     dailyRefreshToken.value += 1
+  } else if (snap.allInvalidated || completenessChanged) {
+    // 全量失效/completeness 变化与范围无关:口径面板与完整性徽标仍需刷新。
+    triggerStatus()
   }
-  if (historyChanged && detailTab.value === 'requests') {
+  if (snap.historyChanged && detailTab.value === 'requests') {
     requestsRefreshToken.value += 1
   }
 }
 
+/** 完整校准:四资源 + 明细表刷新信号(回前台/跨天/缺口/兜底轮询共用)。 */
 function fullRefresh(): void {
-  void loadSummary()
-  void loadTrend()
-  void loadHourly()
-  void loadStatus()
+  triggerSummary()
+  triggerTrend()
+  triggerHourly()
+  triggerStatus()
+  dailyRefreshToken.value += 1
+  requestsRefreshToken.value += 1
 }
 
 // revision 变化(含 hello 基线重置:服务重启/断线重连)→ 增量刷新;
 // 基线重置时无事件可依据(lastUsageEvent=null),直接全量校准。
+// 缺口(rev > 已应用+1,store 检测)→ 除应用事件外额外一次完整校准(契约 §2)。
 // 隐藏时跳过(回前台的 visibilitychange 校准兜底)。
 watch(
   () => engineStore.usageRevision,
   () => {
     if (document.hidden) return
     const event = engineStore.lastUsageEvent
-    if (event) scheduleIncrementalRefresh(event)
-    else fullRefresh()
+    if (!event) {
+      fullRefresh()
+      return
+    }
+    scheduleIncrementalRefresh(event)
+    if (engineStore.usageGapPending) fullRefresh()
+  },
+)
+
+// 跨天(契约 §4):dayEpoch 变化 → 预设范围按新 serverToday 滑动重算,
+// 自定义范围保持不变;小时图/明细过滤随 effectiveDates/statsToday 同步,并全量刷新。
+watch(
+  () => engineStore.dayEpoch,
+  (v) => {
+    if (v <= 0) return
+    const q = query.value
+    if (q.range !== 'custom') {
+      // 预设范围:重设查询(触发 watch(query) 重取 summary/trend);
+      // 明细表 from/to 由 effectiveDates 按新 serverToday 自动滑动。
+      query.value = { range: q.range }
+    }
+    fullRefresh()
   },
 )
 
@@ -257,10 +333,13 @@ onMounted(() => {
 onUnmounted(() => {
   if (calibrationTimer !== undefined) window.clearInterval(calibrationTimer)
   calibrationTimer = undefined
-  if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
-  refreshTimer = undefined
-  pendingAffectedDates = null
-  pendingHistoryChanged = false
+  scheduler.dispose()
+  invalidationBuffer.reset()
+  pendingCompleteness = undefined
+  summaryRunner.dispose()
+  trendRunner.dispose()
+  hourlyRunner.dispose()
+  statusRunner.dispose()
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 
@@ -272,11 +351,14 @@ const isSingleDay = computed<boolean>(() => {
   return false
 })
 
-// 明细表的日期过滤:自定义用查询日期;预设用本地推算的等价区间。
+/** 统计日权威:serverToday(主机本地时区,契约 §4);未收到 → 客户端本地日期。 */
+const statsToday = computed<string>(() => engineStore.serverToday ?? todayStr())
+
+// 明细表的日期过滤:自定义用查询日期;预设按 serverToday 滑动重算(纯日期函数)。
 const effectiveDates = computed<{ from: string; to: string }>(() => {
   const q = query.value
   if (q.range === 'custom' && q.from && q.to) return { from: q.from, to: q.to }
-  return presetRangeDates(q.range as PresetRange)
+  return presetRangeFor(q.range, statsToday.value) ?? { from: q.from ?? '', to: q.to ?? '' }
 })
 
 const granularityHint = computed(() => {

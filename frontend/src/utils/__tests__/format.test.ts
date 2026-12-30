@@ -1,5 +1,6 @@
 // 单位格式化测试 — 覆盖 v1.0.1 契约 §5 全部示例向量与边界
-// （0/999/999999/999999999/1e12/null/NaN/负数/超安全整数/截断不进位/去尾零/千位分隔）。
+// （0/999/999999/999999999/1e12/null/NaN/负数/超安全整数/截断不进位/去尾零/千位分隔），
+// 以及 v1.0.2 契约 §8 严格向量（吞吐 <10000 直显 2 位小数截断、999999/1048576/131072 截断族）。
 import { describe, expect, it } from 'vitest'
 import {
   formatBytes,
@@ -17,8 +18,6 @@ import {
   formatTokenCapacity,
   formatTokenUsage,
   formatTokenUsageAxis,
-  fmtCompact,
-  fmtInt,
 } from '../format'
 
 describe('formatTokenUsage（十进制 1000 进位）', () => {
@@ -82,19 +81,27 @@ describe('formatTokenCapacity（二进制 1024 进位）', () => {
     expect(formatTokenCapacity(4194304)).toBe('4 M')
     expect(formatTokenCapacity(0)).toBe('0')
     expect(formatTokenCapacity(null)).toBe('—')
+    expect(formatTokenCapacity(undefined)).toBe('—')
+    expect(formatTokenCapacity(NaN)).toBe('—')
   })
 })
 
 describe('formatThroughput', () => {
-  it('契约 §5 示例向量', () => {
+  it('契约 §8 向量：<10000 直显（最多 2 位小数向下截断、去尾零），≥10000 缩写', () => {
     expect(formatThroughput(0)).toBe('0 tok/s')
-    expect(formatThroughput(85.6)).toBe('85.6 tok/s')
+    expect(formatThroughput(85.6)).toBe('85.6 tok/s') // 去尾零
+    expect(formatThroughput(156.789)).toBe('156.78 tok/s') // 向下截断，非四舍五入
+    expect(formatThroughput(2184.569)).toBe('2,184.56 tok/s')
     expect(formatThroughput(1000)).toBe('1,000 tok/s')
-    expect(formatThroughput(9999)).toBe('9,999 tok/s')
+    expect(formatThroughput(9999)).toBe('9,999 tok/s') // 整数不带小数
+    expect(formatThroughput(9999.9)).toBe('9,999.9 tok/s') // 直显上限内仍带小数
     expect(formatThroughput(10000)).toBe('10 K tok/s')
     expect(formatThroughput(12567)).toBe('12.56 K tok/s')
+    expect(formatThroughput(999999)).toBe('999.99 K tok/s') // 缩写族绝不进位到 M
     expect(formatThroughput(1250000)).toBe('1.25 M tok/s')
     expect(formatThroughput(null)).toBe('—')
+    expect(formatThroughput(NaN)).toBe('—')
+    expect(formatThroughput(Infinity)).toBe('—')
     expect(formatThroughput(-85.6)).toBe('-85.6 tok/s')
   })
 })
@@ -192,13 +199,5 @@ describe('图表轴变体', () => {
     expect(formatTokenUsageAxis(1234567890)).toBe('1.23B')
     expect(formatTokenUsageAxis(12567)).toBe('12.56K')
     expect(formatTokenUsageAxis(null)).toBe('—')
-  })
-})
-
-describe('兼容别名（迁移过渡期）', () => {
-  it('旧导出仍可用', () => {
-    expect(fmtInt(1234567)).toBe('1,234,567')
-    expect(fmtCompact(999999)).toBe('1M') // 旧版四舍五入升档行为保留
-    expect(fmtCompact(12500)).toBe('12.5K')
   })
 })

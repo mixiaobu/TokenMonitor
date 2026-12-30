@@ -56,7 +56,8 @@ const meta = computed(() => {
   if (s.monitor_db) out.push({ label: '监控数据库', value: s.monitor_db, title: s.monitor_db })
   const c = s.collector
   if (c?.mode) {
-    out.push({ label: '采集模式', value: c.mode === 'demo' ? '演示' : c.mode === 'real' ? '真实' : c.mode })
+    // 正式版恒 real(v1.0.1 移除演示模式);未知模式原样显示,不吞信息。
+    out.push({ label: '采集模式', value: c.mode === 'real' ? '真实' : c.mode })
   }
   if (c?.last_poll_at && c.last_poll_at > 0) {
     out.push({ label: '最后采集', value: fmtFullDateTime(c.last_poll_at) })

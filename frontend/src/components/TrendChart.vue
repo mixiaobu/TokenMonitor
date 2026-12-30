@@ -8,6 +8,9 @@
 // - 线系列 connectNulls 未显式设置时强制 false(数据缺口不连线);
 // - option 变化 → setOption(notMerge:false, lazyUpdate:true) 增量更新,刷新不整图重建;
 //   series/yAxis 数量减少时对该组件 replaceMerge,防旧序列残留;
+// - 绘图频率限制(v1.0.2 契约 §8):可见且已初始化时 setOption 节流 ≤500ms——
+//   首次变化立即投(前沿),窗口内的后续变化只更新待投槽、窗口结束补投最新(尾部必刷,
+//   不丢最后一次更新);隐藏/零尺寸期间暂存不计时,恢复(尺寸就绪/可见)立即直显最新;
 // - 主题切换:父级以 computed(依赖 useChartTheme(),themeEpoch 驱动)重传新 option,
 //   本组件不感知主题,colors 部分随 option 重建(spec §3「主题重取色」);
 // - document.hidden 时暂停 setOption(暂存),恢复可见一次性刷新;
@@ -40,6 +43,10 @@ let prevYAxisCount = 0
 let pendingOption: Record<string, any> | null = null
 /** 有尚未应用到图表的 option(图表未创建或页面隐藏期间)。 */
 let optionDirty = false
+/** setOption 节流窗口定时器(null = 窗口空闲);窗口内新 option 只更新 pendingOption。 */
+let throttleTimer: ReturnType<typeof setTimeout> | null = null
+/** 节流窗口(ms):绘图频率上限 = 每窗口至多 1 次 setOption + 1 次尾部补投。 */
+const THROTTLE_MS = 500
 
 function hasSize(): boolean {
   return !!el.value && el.value.clientWidth > 0 && el.value.clientHeight > 0
@@ -74,9 +81,40 @@ function applyOption(opt: Record<string, any>) {
   chart.setOption({ ...prepared, animation: false }, setOpts)
 }
 
+/** 丢弃待投 option 与节流定时器(恢复路径立即应用最新 option 后调用,防陈旧补投)。 */
+function resetOptionThrottle() {
+  if (throttleTimer !== null) {
+    clearTimeout(throttleTimer)
+    throttleTimer = null
+  }
+}
+
+/**
+ * 节流提交 option:窗口空闲 → 立即应用(前沿,保首条实时性)并开启窗口;
+ * 窗口内 → 仅更新待投槽,窗口结束补投最新(尾部必刷)。
+ * 前置条件:图表已初始化且页面可见(否则调用方走暂存路径)。
+ */
+function scheduleOption(opt: Record<string, any>) {
+  pendingOption = opt
+  optionDirty = true
+  if (throttleTimer !== null) return // 窗口进行中:尾部补投时自然取到最新待投 option
+  pendingOption = null
+  optionDirty = false
+  applyOption(opt)
+  throttleTimer = setTimeout(() => {
+    throttleTimer = null
+    if (!optionDirty || !pendingOption || !chart || document.hidden) return
+    const opt1 = pendingOption
+    pendingOption = null
+    optionDirty = false
+    applyOption(opt1)
+  }, THROTTLE_MS)
+}
+
 /**
  * 同步图表状态:容器非零尺寸且未初始化 → init 并应用待投 option;
- * 已有 option 待投 → 应用;否则 resize。每次调用后触发 onResize 回调。
+ * 已有 option 待投 → 应用(并丢弃节流窗口,该路径要求立即直显最新);否则 resize。
+ * 每次调用后触发 onResize 回调。
  */
 function syncChart() {
   if (!chart) {
@@ -84,6 +122,7 @@ function syncChart() {
     chart = init(el.value as HTMLDivElement, undefined, { renderer: 'canvas' })
   }
   if (optionDirty) {
+    resetOptionThrottle() // 立即直显最新,窗口内残余的补投不再需要
     const opt = pendingOption ?? props.option
     pendingOption = null
     optionDirty = false
@@ -128,7 +167,7 @@ watch(
       optionDirty = true
       return
     }
-    applyOption(opt)
+    scheduleOption(opt)
   },
 )
 
@@ -141,6 +180,10 @@ defineExpose({ resize })
 
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  if (throttleTimer !== null) {
+    clearTimeout(throttleTimer)
+    throttleTimer = null
+  }
   ro?.disconnect()
   ro = null
   chart?.dispose()

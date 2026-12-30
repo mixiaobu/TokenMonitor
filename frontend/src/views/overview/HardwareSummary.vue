@@ -6,15 +6,30 @@
 // 头部 actions 硬件采集状态点随 SSE system 事件的 system.status 更新;
 // 硬件采集独立于 Basalt 引擎——引擎离线时本卡片照常更新。
 // 显存条占比优先后端 mem_percent(容量口径),缺失→used/total 派生。
+// 新鲜度(契约 v1.0.2 §7):硬件采集停摆超阈值 → 实时动态值(利用率/显存/温度)「—」,
+// 核心数/线程数等静态信息与历史曲线不受影响。
 // 全部字段由 store.system 响应式驱动(SSE system/snapshot 事件)。
 import { computed } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
 import StatusDot from '@/components/StatusDot.vue'
 import { formatMemRatio, formatPercent, fmtTempC } from '@/utils/format'
+import { useFreshness } from '@/composables/useFreshness'
 import { useOverviewData } from './useOverviewData'
 
 const { system, status } = useOverviewData()
+const { hardwareStale } = useFreshness()
+
+/** 新鲜度门控:过期 → 动态值「—」/条留空;未过期 → 原格式化。 */
+function pctText(v: number | null | undefined): string {
+  return hardwareStale.value ? '—' : formatPercent(v)
+}
+function memText(used: number | null | undefined, total: number | null | undefined): string {
+  return hardwareStale.value ? '—' : formatMemRatio(used, total)
+}
+function pctOrNull(v: number | null | undefined): number | null {
+  return hardwareStale.value ? null : (v ?? null)
+}
 
 // ---- 硬件采集状态点(§4 SystemStatus.status;demo/旧后端→nil→不渲染)----
 const hwStatus = computed(() => system.value?.status ?? null)
@@ -110,18 +125,18 @@ const loadingSkeleton = computed(() => status.value === 'loading' && !system.val
         <div class="hw-name" :title="gpuTitle(gpu)">{{ gpuTitle(gpu) }}</div>
         <ProgressBar
           label="利用率"
-          :value-text="formatPercent(gpu.util)"
-          :percent="utilPercent(gpu.util)"
+          :value-text="pctText(gpu.util)"
+          :percent="utilPercent(pctOrNull(gpu.util))"
           tone="auto"
         />
         <ProgressBar
           label="显存"
-          :value-text="formatMemRatio(gpu.mem_used_mb, gpu.mem_total_mb)"
-          :percent="gpuMemPercent(gpu)"
+          :value-text="memText(gpu.mem_used_mb, gpu.mem_total_mb)"
+          :percent="hardwareStale ? null : gpuMemPercent(gpu)"
           tone="auto"
         />
         <!-- 温度:文本行(12px text-3,design-system §5(4));不可得 →「温度 —」 -->
-        <div class="hw-temp tnum">温度 {{ fmtTempC(gpu.temp_c) }}</div>
+        <div class="hw-temp tnum">温度 {{ fmtTempC(hardwareStale ? null : gpu.temp_c) }}</div>
       </div>
       <p v-if="system.gpus.length === 0" class="hw-none">未检测到 GPU</p>
 
@@ -131,8 +146,8 @@ const loadingSkeleton = computed(() => status.value === 'loading' && !system.val
         <div class="hw-sub tnum">{{ cpuSub }}</div>
         <ProgressBar
           label="利用率"
-          :value-text="formatPercent(system.cpu.percent)"
-          :percent="utilPercent(system.cpu.percent)"
+          :value-text="pctText(system.cpu.percent)"
+          :percent="utilPercent(pctOrNull(system.cpu.percent))"
           tone="auto"
         />
       </div>
@@ -142,7 +157,7 @@ const loadingSkeleton = computed(() => status.value === 'loading' && !system.val
         <div class="hw-name">内存</div>
         <ProgressBar
           label="已用"
-          :value-text="formatMemRatio(system.mem.used_mb, system.mem.total_mb)"
+          :value-text="memText(system.mem.used_mb, system.mem.total_mb)"
           :percent="ratioPercent(system.mem.used_mb, system.mem.total_mb)"
           tone="auto"
         />

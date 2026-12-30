@@ -1,8 +1,8 @@
 // Package storage implements the SQLite persistence layer (docs/architecture.md §6).
 //
 // Two databases live side by side and are strictly separated:
-//   - mock.db    — phase-1 demo data (everything the UI shows today)
-//   - monitor.db — phase-2 real history (schema created, never written in phase 1)
+//   - mock.db    — demo data (demo_mode=true 时的全部展示数据)
+//   - monitor.db — real history (demo_mode=false 时的生产数据)
 //
 // The driver is modernc.org/sqlite (pure Go, no CGO).
 package storage
@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -23,6 +24,9 @@ import (
 type DB struct {
 	db   *sql.DB
 	path string
+	// queryCount 统计本库执行的 SQL 语句次数（QueryCount/ResetQueryCount，
+	// 供 E2E 基准度量；原子计数，未读取时近零开销）。
+	queryCount *atomic.Int64
 }
 
 // Open opens (creating if needed) the SQLite database at path and ensures the
@@ -31,10 +35,8 @@ func Open(path string) (*DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("创建数据库目录失败: %w", err)
 	}
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		return nil, fmt.Errorf("打开数据库失败 %s: %w", path, err)
-	}
+	var counter atomic.Int64
+	db := sql.OpenDB(&countingConnector{dsn: path, counter: &counter})
 	// Pure-Go driver: one writer at a time keeps things simple and safe.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
@@ -52,11 +54,20 @@ func Open(path string) (*DB, error) {
 		db.Close()
 		return nil, err
 	}
-	return &DB{db: db, path: path}, nil
+	return &DB{db: db, path: path, queryCount: &counter}, nil
 }
 
 // Path returns the database file path.
 func (d *DB) Path() string { return d.path }
+
+// QueryCount returns the number of SQL statements this database has executed
+// since it was opened (or since the last ResetQueryCount). Used by the E2E
+// benchmarks to measure SQLite query load (v1.0.2 任务书 §12).
+func (d *DB) QueryCount() int64 { return d.queryCount.Load() }
+
+// ResetQueryCount zeroes the statement counter (call right before a measured
+// interval so the reading reflects only that interval).
+func (d *DB) ResetQueryCount() { d.queryCount.Store(0) }
 
 // Close closes the database.
 func (d *DB) Close() error { return d.db.Close() }
@@ -137,7 +148,7 @@ CREATE TABLE IF NOT EXISTS request_content (
 	tool_calls_json TEXT,
 	created_at      INTEGER
 );
--- Phase 5: CleanupExpired deletes request_content by created_at in batches;
+-- CleanupExpired deletes request_content by created_at in batches;
 -- without this index every batch is a full table scan (EXPLAIN QUERY PLAN:
 -- SCAN request_content). CREATE IF NOT EXISTS ⇒ existing user DBs heal on
 -- the next Open.
@@ -472,7 +483,7 @@ func (a AggTotals) WeightedAvgDecodeTokS() *float64 {
 	if a.decodeSamples == 0 || a.decodeSumMS <= 0 {
 		return nil
 	}
-	v := round1(a.decodeOutputSum / (a.decodeSumMS / 1000))
+	v := Round1(a.decodeOutputSum / (a.decodeSumMS / 1000))
 	return &v
 }
 
@@ -484,7 +495,7 @@ func (a AggTotals) AvgDecodeTokS() float64 { return derefF64Or0(a.WeightedAvgDec
 func (a AggTotals) DecodeSampleCount() int64 { return a.decodeSamples }
 
 // CacheHitRate is Σcached / Σinput; nil when Σinput == 0 (freeze doc §3.3).
-// Phase 5: Σcached > Σinput (a counter whose statistical scope differs from
+// Σcached > Σinput (a counter whose statistical scope differs from
 // input — the historical cache_hit_rate>1 pollution) is reported as nil
 // (unavailable), NOT truncated to 1 and NOT rendered as a >1 ratio: the raw
 // cached/input columns keep the truth and callers render "—".
@@ -503,7 +514,9 @@ func derefF64Or0(v *float64) float64 {
 	return *v
 }
 
-func round1(v float64) float64 {
+// Round1 rounds to one decimal place (half away from zero). 统计口径中所有
+// 「保留一位小数」的平均值（日均 Token、加权解码速度）共用此实现。
+func Round1(v float64) float64 {
 	if v == 0 {
 		return 0
 	}
@@ -726,7 +739,7 @@ func (d *DB) DailyPage(from, to string, page, pageSize int, sort, order string) 
 		if avg > 0 {
 			s.AvgDecodeTokS = &avg
 		}
-		// Phase 5: cached > input ⇒ unavailable (nil), never a truncated or
+		// cached > input ⇒ unavailable (nil), never a truncated or
 		// >1 ratio; the raw columns above keep the truth.
 		if s.InputTokens > 0 && s.CachedTokens <= s.InputTokens {
 			rate := float64(s.CachedTokens) / float64(s.InputTokens)
@@ -833,6 +846,15 @@ var requestSorts = map[string]bool{
 func validSort(sort string, allowed map[string]bool) bool {
 	return allowed[sort]
 }
+
+// IsValidDailySort reports whether sort is a valid daily_usage sort field.
+// The valid set is the single source of truth shared with the API layer
+// (GET /api/v1/usage/daily validates its sort param against it).
+func IsValidDailySort(sort string) bool { return dailySorts[sort] }
+
+// IsValidRequestSort reports whether sort is a valid request_log sort field
+// (shared with GET /api/v1/usage/requests param validation).
+func IsValidRequestSort(sort string) bool { return requestSorts[sort] }
 
 // Prune deletes expired rows from both retention families (request details:
 // request_log + request_content; history aggregates: daily_usage +

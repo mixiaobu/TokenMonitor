@@ -1,7 +1,9 @@
 // 历史指标滚动缓冲 — REST 历史(getSystemHistory)+ SSE 实时点追加,按 ts 去重合并、按窗口裁剪。
+// 有界+增量(v1.0.2 契约 §8):缓冲按窗口时长有界;SSE 追加点在 ts 递增(常态)时就地
+// push + 头部裁剪,不每点复制全量历史到响应式数组;乱序/回退点(罕见)才走全量合并慢路径。
 // 数据流(fe-foundation 约定):全应用仅 engine store 持有一条 SSE 连接;
 // 本组合式只负责「窗口切换/初次进入拉历史」与「store.system 变化时追加点」。
-// Phase 4(冻结 §4/§D9):metric 扩展 gpu_temp;metric/window/gpu 一律响应式 ref——
+// 冻结 §4/§D9):metric 扩展 gpu_temp;metric/window/gpu 一律响应式 ref——
 // 序列键(metric+gpu)变化时清空缓冲再拉取(不同设备/指标曲线不混串,§D4),
 // 窗口切换仅合并裁剪(保留窗口内旧点,与 REST 历史去重合并)。
 import { ref, watch, type Ref } from 'vue'
@@ -80,10 +82,25 @@ export function useMetricBuffer(opts: MetricBufferOptions): MetricBuffer {
   }
 
   function append(ts: number, value: number | null): void {
-    points.value = prunePoints(
-      mergePoints(points.value, [{ ts, value }]),
-      WINDOW_MS[opts.windowRef.value],
-    )
+    const windowMs = WINDOW_MS[opts.windowRef.value]
+    const cutoff = Date.now() - windowMs
+    const arr = points.value
+    const last = arr[arr.length - 1]
+    if (last && ts > last.ts) {
+      // 快路径:SSE 时间戳递增——就地 O(1) 追加,不复制全量历史到响应式数组
+      arr.push({ ts, value })
+    } else if (last && last.ts === ts) {
+      // 同一采样点重复上报:覆盖值,不重复追加
+      if (last.value !== value) last.value = value
+    } else {
+      // 慢路径:乱序/回退点(罕见)——全量去重合并,维持 ts 升序不变式
+      points.value = prunePoints(mergePoints(arr, [{ ts, value }]), windowMs)
+      return
+    }
+    // 有界:就地裁剪窗口外头部点(只移动越界前缀,不复制剩余历史)
+    let drop = 0
+    while (drop < arr.length && arr[drop].ts < cutoff) drop += 1
+    if (drop > 0) arr.splice(0, drop)
   }
 
   watch(

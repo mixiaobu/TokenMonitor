@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 实时推理趋势 — Phase 1.5 spec §5:Panel 包裹;头部桌面=标题左、时间范围+指标切换右;
+// 实时推理趋势 — spec §5:Panel 包裹;头部桌面=标题左、时间范围+指标切换右;
 // 移动两行:行1 标题+时间范围,行2 指标切换(独立成行,子项均分)。
 // 切换控件一律 SegmentedControl(ui 契约,可换行、触控达标),禁止裸 nowrap 按钮行。
 // TrendChart(ui):高度桌面 280px(design-system §4 概览主图)/ 移动 220px(200–240);
@@ -14,7 +14,7 @@ import { getThroughput } from '@/api/client'
 import type { ThroughputPoint } from '@/api/types'
 import { useChartTheme } from '@/composables/useChartTheme'
 import { buildThroughputOption, type ThroughputMode } from './throughputOption'
-import { useNowTick } from './useNowTick'
+import { useNowTick } from '@/composables/useNowTick'
 import { useOverviewData } from './useOverviewData'
 
 const WINDOWS = [

@@ -593,13 +593,6 @@ func (d *DB) UpsertCheckpoint(cp Checkpoint) error {
 	return upsertCheckpoint(d.db, cp)
 }
 
-// LoadCheckpoint is the channel-A alias of GetCheckpoint (contract §三):
-// returns the persisted baseline for one instance, sql.ErrNoRows when the
-// instance has never been checkpointed (first observation → zero baseline).
-func (d *DB) LoadCheckpoint(instanceID string) (Checkpoint, error) {
-	return d.GetCheckpoint(instanceID)
-}
-
 // upsertCheckpoint is the shared implementation of SetCheckpoint /
 // UpsertCheckpoint. Generation is never downgraded: a writer that carries an
 // older generation keeps the stored (newer) one — counter generations only

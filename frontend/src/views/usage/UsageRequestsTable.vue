@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 请求记录(契约 GET /api/v1/usage/requests + 冻结文档 §6.2/§6.4 + design-system §6):
 // 桌面列序(任务书 §6):时间/模型/输入/输出/缓存/[总 Token]/速度/耗时/[TTFT]/状态——
-// 规格 8 列按规格相对顺序,Phase 3.5 扩展列(总 Token、TTFT)就近保留;分页 page_size 20+服务端排序。
+// 规格 8 列按规格相对顺序,扩展列(总 Token、TTFT)就近保留;分页 page_size 20+服务端排序。
 // 筛选:model、status(completed|interrupted|failed)下拉→查询参数(后端未上线该参数时
 // Go 侧忽略未知参数,行为不变,筛选暂不生效——不报错)。
 // 可排序列以后端 requestSorts 为准:started_at|input_tokens|output_tokens|total_tokens|
@@ -9,7 +9,7 @@
 // 移动(<768,design-system §6):卡片折叠态=时间+状态;次要 KV(模型+指标)默认收起,
 // <details> 行内展开(原生 details,无额外 JS)。
 // 长模型名 ellipsis+title;数字 tabular-nums;不可得值「—」;TTFT=null→「—」(title 给完整 ms)。
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import DataTable from '@/components/DataTable.vue'
 import Badge from '@/components/Badge.vue'
 import { useMobile } from '@/composables/useMobile'
@@ -18,6 +18,7 @@ import { useEngineStore } from '@/stores/engine'
 import { ApiError, getUsageRequests } from '@/api/client'
 import { formatDuration, formatExactInteger, formatThroughput } from '@/utils/format'
 import { fmtDateTime, fmtMsHuman, REQUEST_STATUS_TEXT } from './format'
+import { createDedupRunner } from './refreshMerge'
 import type { RequestLogItem } from '@/api/types'
 import UsagePager from './UsagePager.vue'
 
@@ -44,7 +45,7 @@ const sortOrder = ref<'asc' | 'desc'>('desc')
 const loading = ref(false)
 const error = ref<string | null>(null)
 
-// Phase 3.5 §七/§九:窗口级记账字段(usage/requests 响应新增;旧后端→字段缺省→不显示)。
+// §七/§九:窗口级记账字段(usage/requests 响应新增;旧后端→字段缺省→不显示)。
 // recorded=同窗口通道B明细计数(不受 model/status 过滤影响);
 // confirmable=同窗口通道A确认请求数;窗口未对齐/通道A无行→null→只显「已记录」。
 const recorded = ref<number | null>(null)
@@ -139,6 +140,14 @@ async function load(): Promise<void> {
   }
 }
 
+// 在途去重(契约 v1.0.2 §6):本资源同时只允许一个在途请求;在途中再触发
+// → 置脏,完成后用最新 page/sort/筛选 补发一次(不重叠、不饿死;seq 守卫防过期覆盖)。
+const runner = createDedupRunner(load)
+function triggerLoad(): void {
+  void runner.trigger()
+}
+onUnmounted(() => runner.dispose())
+
 // 排序约定与 DataTable 组件一致:首次点击某 key → desc;重复点击同 key → 切换 asc/desc。
 function onSort(key: string): void {
   if (!SORTABLE.has(key)) {
@@ -162,9 +171,9 @@ function clearFilters(): void {
 
 watch([() => props.from, () => props.to, modelFilter, statusFilter], () => {
   if (page.value !== 1) page.value = 1
-  else void load()
+  else triggerLoad()
 })
-watch([page, sortKey, sortOrder], () => void load())
+watch([page, sortKey, sortOrder], () => triggerLoad())
 
 // 事件驱动增量刷新:仅第一页按最新排序时允许自动插入/刷新最新记录;
 // 翻页/筛选/阅读旧记录时保持视口(不跳页、不清筛选、不滚顶、不重置分页)。
@@ -173,11 +182,11 @@ watch(
   () => {
     if (page.value !== 1) return
     if (sortKey.value !== 'started_at' || sortOrder.value !== 'desc') return
-    void load()
+    triggerLoad()
   },
 )
 
-void load()
+triggerLoad()
 </script>
 
 <template>
@@ -208,7 +217,7 @@ void load()
       >
         清除筛选
       </button>
-      <!-- Phase 3.5 §九:「已记录 N / 可确认 M」(仅窗口一致且后端返回时显示;可确认=null→只显已记录) -->
+      <!-- §九:「已记录 N / 可确认 M」(仅窗口一致且后端返回时显示;可确认=null→只显已记录) -->
       <span
         v-if="recordHint"
         class="record-hint"

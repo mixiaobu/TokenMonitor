@@ -6,6 +6,7 @@ import { computed, ref } from 'vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import FormField from '@/components/FormField.vue'
 import { useToast } from '@/composables/useToast'
+import { useEngineStore } from '@/stores/engine'
 import type { UsageQuery } from '@/api/types'
 import { daySpanInclusive, presetRangeDates, todayStr, type RangeKey } from './format'
 
@@ -16,6 +17,7 @@ const emit = defineEmits<{
 }>()
 
 const toast = useToast()
+const engineStore = useEngineStore()
 
 const OPTIONS: { label: string; value: RangeKey }[] = [
   { label: '今日', value: 'today' },
@@ -28,7 +30,8 @@ const OPTIONS: { label: string; value: RangeKey }[] = [
 const initCustom = presetRangeDates('30d')
 const customFrom = ref(initCustom.from)
 const customTo = ref(initCustom.to)
-const maxDate = todayStr()
+// 自定义日期上限:统计日权威 serverToday(跨天后自动推进;未收到→本地日期)。
+const maxDate = computed(() => engineStore.serverToday ?? todayStr())
 
 const fromError = computed<string>(() => {
   if (!customFrom.value) return '请选择开始日期'

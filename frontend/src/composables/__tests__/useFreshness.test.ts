@@ -1,0 +1,342 @@
+// 新鲜度判定(契约 v1.0.2 §7)+ engine store 跨天/缺口/基线集成测试。
+// node 环境:最小 DOM 桩(window/document/EventSource/fetch),假时钟,不请求真实后端。
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+
+// ---------------------------------------------------------------------------
+// DOM 桩(useNowTick / sse.ts / client.ts 只用到这些最小面)
+// ---------------------------------------------------------------------------
+const docListeners = new Set<() => void>()
+
+class FakeEventSource {
+  static instances: FakeEventSource[] = []
+  closed = false
+  onopen: (() => void) | null = null
+  onerror: (() => void) | null = null
+  private listeners = new Map<string, Set<(e: { data: string }) => void>>()
+  constructor(public url: string) {
+    FakeEventSource.instances.push(this)
+  }
+  addEventListener(name: string, fn: (e: { data: string }) => void): void {
+    let set = this.listeners.get(name)
+    if (!set) {
+      set = new Set()
+      this.listeners.set(name, set)
+    }
+    set.add(fn)
+  }
+  close(): void {
+    this.closed = true
+  }
+  emit(name: string, data: unknown): void {
+    const payload = JSON.stringify(data)
+    for (const fn of this.listeners.get(name) ?? []) fn({ data: payload })
+  }
+  last(): FakeEventSource {
+    return FakeEventSource.instances[FakeEventSource.instances.length - 1]
+  }
+}
+
+let healthToday = '2026-12-30'
+const fetchCalls: string[] = []
+
+function installFetchStub(): void {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      fetchCalls.push(url)
+      const json = (body: unknown) =>
+        new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (url.startsWith('/api/v1/overview')) {
+        return json({
+          demo_mode: false,
+          engine: { online: true, name: 'Basalt', model: 'm', version: '1', max_context: null, uptime_s: 1, started_at: null, concurrency: null, kv: null, offline_since: null, last_error: null, lapilli_version: null, quant: null, kv_type: null, batch_slots: null, instance_since: null, commit: null, preempted: null },
+          today: { total_tokens: 1, input_tokens: 1, output_tokens: 0, cached_tokens: 0, request_count: 1, avg_decode_tok_s: null },
+          live: { state: 'completed', decode_tok_s: null, prefill_tok_s: null, queued: null },
+        })
+      }
+      if (url.startsWith('/api/v1/system')) {
+        return json({ demo_mode: false, system: { gpus: [], cpu: { name: null, cores: null, threads: null, percent: null }, mem: { total_mb: null, used_mb: null, available_mb: null, percent: null }, collected_at: Date.now() } })
+      }
+      if (url.startsWith('/api/v1/engine/requests')) return json({ demo_mode: false, items: [] })
+      if (url.startsWith('/api/v1/engine/throughput')) return json({ demo_mode: false, window: '1h', points: [] })
+      if (url.startsWith('/api/v1/health')) {
+        return json({ status: 'ok', version: 't', demo_mode: false, server_time: Date.now(), server_today: healthToday })
+      }
+      return json({})
+    }),
+  )
+}
+
+beforeAll(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-30T12:00:00Z').getTime())
+  const g = globalThis as unknown as Record<string, unknown>
+  g.window = {
+    location: { protocol: 'http:', hostname: 'test.local', port: '', pathname: '/', search: '', hash: '' },
+    setInterval: (fn: () => void, ms: number) => setInterval(fn, ms),
+    clearInterval: (id: number) => clearInterval(id),
+    setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+    clearTimeout: (id: number) => clearTimeout(id),
+    // theme.ts(settings store 依赖链)模块级使用 matchMedia。
+    matchMedia: (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  }
+  g.document = {
+    hidden: false,
+    documentElement: { dataset: {} },
+    addEventListener: (_t: string, fn: () => void) => docListeners.add(fn),
+    removeEventListener: (_t: string, fn: () => void) => docListeners.delete(fn),
+  }
+  g.EventSource = FakeEventSource
+  installFetchStub()
+})
+
+afterEach(() => {
+  FakeEventSource.instances = []
+  fetchCalls.length = 0
+  healthToday = '2026-12-30'
+})
+
+// ---------------------------------------------------------------------------
+// 纯判定函数
+// ---------------------------------------------------------------------------
+describe('isSampleStale(新鲜度纯判定,契约 §7)', () => {
+  it('阈值 = max(3×间隔, 5s 下限)', async () => {
+    const { isSampleStale } = await import('@/composables/useFreshness')
+    const now = 1_000_000
+    // 间隔 1000 → 阈值 5s(下限生效):4999/5000 不过期,5001 过期。
+    expect(isSampleStale(now - 4999, now, 1000, 1000)).toBe(false)
+    expect(isSampleStale(now - 5000, now, 1000, 1000)).toBe(false)
+    expect(isSampleStale(now - 5001, now, 1000, 1000)).toBe(true)
+    // 间隔 10000 → 阈值 30s(3× 生效):29999 不过期,30001 过期。
+    expect(isSampleStale(now - 29_999, now, 10_000, 1000)).toBe(false)
+    expect(isSampleStale(now - 30_001, now, 10_000, 1000)).toBe(true)
+  })
+
+  it('单次失败不翻转:偶发一次迟到采样(2×间隔)不过期', async () => {
+    const { isSampleStale } = await import('@/composables/useFreshness')
+    const now = 1_000_000
+    expect(isSampleStale(now - 2000, now, 1000, 1000)).toBe(false) // 2× 间隔 < 阈值
+    expect(isSampleStale(now - 6000, now, 2000, 2000)).toBe(false) // 3× 间隔,未超
+    expect(isSampleStale(now - 6001, now, 2000, 2000)).toBe(true)
+  })
+
+  it('从未采样(0)/非法输入 → 不过期(加载态不误判)', async () => {
+    const { isSampleStale } = await import('@/composables/useFreshness')
+    expect(isSampleStale(0, 1_000_000, 1000, 1000)).toBe(false)
+    expect(isSampleStale(-5, 1_000_000, 1000, 1000)).toBe(false)
+    expect(isSampleStale(NaN, 1_000_000, 1000, 1000)).toBe(false)
+  })
+
+  it('新数据到达立即恢复;非法间隔用兜底默认', async () => {
+    const { isSampleStale } = await import('@/composables/useFreshness')
+    const now = 1_000_000
+    expect(isSampleStale(now - 60_000, now, 1000, 1000)).toBe(true) // 过期
+    expect(isSampleStale(now - 100, now, 1000, 1000)).toBe(false) // 新采样 → 恢复
+    // 间隔非法(0/NaN)→ 兜底 1000 → 阈值 5s
+    expect(isSampleStale(now - 5001, now, 0, 1000)).toBe(true)
+    expect(isSampleStale(now - 4000, now, Number.NaN, 2000)).toBe(false) // 兜底 2000 → 阈值 6s
+  })
+})
+
+// ---------------------------------------------------------------------------
+// computed 翻转/恢复(useFreshness + useNowTick 1s 判定 tick)
+// ---------------------------------------------------------------------------
+describe('useFreshness computed', () => {
+  it('引擎过期翻转与新数据恢复', async () => {
+    const { useFreshness } = await import('@/composables/useFreshness')
+    const { useEngineStore } = await import('@/stores/engine')
+    setActivePinia(createPinia())
+    const store = useEngineStore()
+    const t0 = Date.now()
+    store.lastEngineEventAt = t0 - 60_000 // 60s 前采样,间隔 1000 → 阈值 5s → 过期
+    const { engineStale } = useFreshness()
+    vi.advanceTimersByTime(1000) // 判定 tick:now 对齐
+    expect(engineStale.value).toBe(true)
+    // 引擎事件恢复(新数据到达)→ 立即恢复
+    store.lastEngineEventAt = Date.now()
+    vi.advanceTimersByTime(1000)
+    expect(engineStale.value).toBe(false)
+  })
+
+  it('硬件过期翻转与恢复;与引擎判定互不影响', async () => {
+    const { useFreshness } = await import('@/composables/useFreshness')
+    const { useEngineStore } = await import('@/stores/engine')
+    setActivePinia(createPinia())
+    const store = useEngineStore()
+    const t0 = Date.now()
+    store.lastEngineEventAt = t0 // 引擎新鲜
+    const sys = {
+      gpus: [],
+      cpu: { name: null, cores: null, threads: null, percent: null },
+      mem: { total_mb: null, used_mb: null, available_mb: null, percent: null },
+      collected_at: t0 - 30_000, // 硬件 30s 前采样,间隔 2000 → 阈值 6s → 过期
+    }
+    store.system = sys
+    const { engineStale, hardwareStale } = useFreshness()
+    vi.advanceTimersByTime(1000)
+    expect(hardwareStale.value).toBe(true) // 硬件过期
+    expect(engineStale.value).toBe(false) // 引擎不受影响(独立判定)
+    // 新采样到达(双时间戳任一推进即恢复)
+    store.system = { ...sys, collected_at: Date.now() }
+    vi.advanceTimersByTime(1000)
+    expect(hardwareStale.value).toBe(false)
+  })
+
+  it('从未收到引擎数据(0)→ 不误判过期', async () => {
+    const { useFreshness } = await import('@/composables/useFreshness')
+    const { useEngineStore } = await import('@/stores/engine')
+    setActivePinia(createPinia())
+    const store = useEngineStore()
+    const { engineStale } = useFreshness()
+    vi.advanceTimersByTime(10_000)
+    expect(engineStale.value).toBe(false) // lastEngineEventAt=0 → 加载态,不判过期
+    expect(store.lastEngineEventAt).toBe(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// engine store 集成:hello 基线 / revision 缺口 / serverToday 跨天 / 60s 单定时器
+// ---------------------------------------------------------------------------
+describe('engine store(跨天 §4 / 缺口 §2 / 基线 §3)', () => {
+  async function freshStore() {
+    setActivePinia(createPinia())
+    const { useEngineStore } = await import('@/stores/engine')
+    const store = useEngineStore()
+    store.init()
+    await vi.advanceTimersByTimeAsync(0) // 冲刷 seed() 的微任务
+    return store
+  }
+
+  function lastEs(): FakeEventSource {
+    return FakeEventSource.instances[FakeEventSource.instances.length - 1]
+  }
+
+  it('hello:revision 基线 + serverToday 首次应用(dayEpoch=1)+ 采集间隔', async () => {
+    const store = await freshStore()
+    lastEs().emit('hello', {
+      demo_mode: false,
+      engine_interval_ms: 1500,
+      hardware_interval_ms: 2500,
+      usage_revision: 100,
+      server_today: '2026-12-30',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.usageRevision).toBe(100)
+    expect(store.serverToday).toBe('2026-12-30')
+    expect(store.dayEpoch).toBe(1)
+    expect(store.engineIntervalMs).toBe(1500)
+    expect(store.hardwareIntervalMs).toBe(2500)
+    store.teardown()
+  })
+
+  it('服务重启:hello 低 revision 重置基线,旧高 revision 不阻止新事件', async () => {
+    const store = await freshStore()
+    lastEs().emit('hello', { demo_mode: false, engine_interval_ms: 1000, hardware_interval_ms: 2000, usage_revision: 100, server_today: '2026-12-30' })
+    lastEs().emit('usage_updated', { revision: 101, updated_at: 1, affected_dates: [], today: null, changed_buckets: [], request_history_changed: false })
+    expect(store.usageRevision).toBe(101)
+    // 服务重启 → 新实例 hello 计数归 1:基线随 hello 重置
+    lastEs().emit('hello', { demo_mode: false, engine_interval_ms: 1000, hardware_interval_ms: 2000, usage_revision: 1, server_today: '2026-12-30' })
+    expect(store.usageRevision).toBe(1)
+    expect(store.lastUsageEvent).toBeNull()
+    expect(store.usageGapPending).toBe(false)
+    // 新实例事件不被旧基线阻止
+    lastEs().emit('usage_updated', { revision: 2, updated_at: 2, affected_dates: [], today: null, changed_buckets: [], request_history_changed: false })
+    expect(store.usageRevision).toBe(2)
+    store.teardown()
+  })
+
+  it('revision 缺口:rev > 已应用+1 置位;连续 +1 不置位;重复/乱序忽略', async () => {
+    const store = await freshStore()
+    lastEs().emit('hello', { demo_mode: false, engine_interval_ms: 1000, hardware_interval_ms: 2000, usage_revision: 100, server_today: '2026-12-30' })
+    // 连续 +1:只走增量
+    lastEs().emit('usage_updated', { revision: 101, updated_at: 1, affected_dates: ['2026-12-30'], today: null, changed_buckets: [], request_history_changed: false })
+    expect(store.usageGapPending).toBe(false)
+    // 缺口:103 > 101+1 → 102 未观测
+    lastEs().emit('usage_updated', { revision: 103, updated_at: 2, affected_dates: ['2026-12-29'], today: null, changed_buckets: [], request_history_changed: false })
+    expect(store.usageGapPending).toBe(true)
+    expect(store.usageRevision).toBe(103)
+    // 连续 +1 → 不再置位
+    lastEs().emit('usage_updated', { revision: 104, updated_at: 3, affected_dates: [], today: null, changed_buckets: [], request_history_changed: false })
+    expect(store.usageGapPending).toBe(false)
+    // 重复帧(≤ 已应用)忽略,不置位
+    lastEs().emit('usage_updated', { revision: 104, updated_at: 3, affected_dates: [], today: null, changed_buckets: [], request_history_changed: false })
+    lastEs().emit('usage_updated', { revision: 99, updated_at: 0, affected_dates: [], today: null, changed_buckets: [], request_history_changed: false })
+    expect(store.usageRevision).toBe(104)
+    expect(store.usageGapPending).toBe(false)
+    store.teardown()
+  })
+
+  it('跨天:60s /health 单定时器发现新统计日 → dayEpoch+1;同值不增', async () => {
+    const store = await freshStore()
+    lastEs().emit('hello', { demo_mode: false, engine_interval_ms: 1000, hardware_interval_ms: 2000, usage_revision: 1, server_today: '2026-12-30' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.dayEpoch).toBe(1)
+    // 同一统计日的 hello 不重复计数
+    lastEs().emit('hello', { demo_mode: false, engine_interval_ms: 1000, hardware_interval_ms: 2000, usage_revision: 1, server_today: '2026-12-30' })
+    expect(store.dayEpoch).toBe(1)
+    // 60s 低频 /health:统计日推进(休眠跨天场景——引擎空闲也照样发现)
+    healthToday = '2026-12-31'
+    fetchCalls.length = 0
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(fetchCalls.some((u) => u.startsWith('/api/v1/health'))).toBe(true)
+    expect(store.serverToday).toBe('2026-12-31')
+    expect(store.dayEpoch).toBe(2)
+    // 再一轮 /health 同值 → 不增
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(store.dayEpoch).toBe(2)
+    store.teardown()
+  })
+
+  it('visibilitychange 回前台:立即 /health 校准(不等 60s)', async () => {
+    const store = await freshStore()
+    lastEs().emit('hello', { demo_mode: false, engine_interval_ms: 1000, hardware_interval_ms: 2000, usage_revision: 1, server_today: '2026-12-30' })
+    await vi.advanceTimersByTimeAsync(0)
+    healthToday = '2026-12-31'
+    fetchCalls.length = 0
+    for (const fn of docListeners) fn() // 派发 visibilitychange
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchCalls.some((u) => u.startsWith('/api/v1/health'))).toBe(true)
+    expect(store.serverToday).toBe('2026-12-31')
+    expect(store.dayEpoch).toBe(2)
+    store.teardown()
+  })
+
+  it('跨天后 store 重取 overview(轻量刷新)', async () => {
+    const store = await freshStore()
+    lastEs().emit('hello', { demo_mode: false, engine_interval_ms: 1000, hardware_interval_ms: 2000, usage_revision: 1, server_today: '2026-12-30' })
+    await vi.advanceTimersByTimeAsync(0)
+    fetchCalls.length = 0
+    healthToday = '2026-12-31'
+    await vi.advanceTimersByTimeAsync(60_000) // /health 发现跨天 → dayEpoch+1 → watch 重取 overview
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchCalls.some((u) => u.startsWith('/api/v1/overview'))).toBe(true)
+    store.teardown()
+  })
+
+  it('teardown:释放定时器与监听;唯一 EventSource 关闭', async () => {
+    const listenersBefore = docListeners.size // useNowTick 的监听可能已注册(模块单例)
+    const store = await freshStore()
+    const es = lastEs()
+    expect(FakeEventSource.instances.length).toBe(1) // 禁止重复建连
+    store.teardown()
+    expect(es.closed).toBe(true)
+    expect(docListeners.size).toBe(listenersBefore) // engine store 的监听已移除
+    // 定时器释放后推进不再有 /health 请求
+    fetchCalls.length = 0
+    healthToday = '2027-01-01'
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(fetchCalls.some((u) => u.startsWith('/api/v1/health'))).toBe(false)
+    expect(store.serverToday).toBeNull() // teardown 复位
+  })
+})
