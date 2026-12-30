@@ -1,0 +1,24 @@
+# Line-ending policy (CRITICAL for CI on Windows runners).
+#
+# GitHub Actions windows-* runners check out with CRLF by default (core.autocrlf
+# / eol=crlf), which makes `gofmt -l` flag EVERY .go file (gofmt emits LF and
+# byte-compares), even though the committed blobs are LF. Forcing `eol=lf` here
+# overrides the runner's autocrlf at checkout so gofmt/vet/tooling stay consistent.
+# .gitattributes takes precedence over core.autocrlf.
+* text=auto eol=lf
+
+# Windows batch/cmd scripts must keep CRLF (cmd.exe parser expectation).
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets — never line-end normalized.
+*.png binary
+*.ico binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.woff binary
+*.woff2 binary
+*.exe binary
+*.dll binary
+*.lib binary
