@@ -48,6 +48,10 @@ type Notifier struct {
 
 	mu       sync.RWMutex
 	listener collector.Listener
+	// emitMu 串行化「取号 + 广播」：采集器的 tick 循环与轮询循环可能并发
+	// 排空提交队列，若取号与广播分离，并发广播会乱序（客户端看到 31 在 32
+	// 之后）。广播为非阻塞发送（select+default），持锁成本可忽略。
+	emitMu sync.Mutex
 }
 
 // NewNotifier 创建未接线的发布器（revision 从 0 起）。
@@ -86,6 +90,7 @@ func (n *Notifier) NotifyUsageUpdated(f api.UsageUpdateFields) int64 {
 // collector.Event{Type: "usage_updated"}，返回发布的 revision。
 // 未接监听器时为空操作（不消耗 revision，返回 0）。切片字段为 nil 时
 // 规范化为空数组，保证 JSON 侧永远是数组而非 null。
+// 取号与广播在同一临界区内：并发调用下 revision 顺序即广播顺序。
 func (n *Notifier) Emit(f UsageUpdatedFields) int64 {
 	n.mu.RLock()
 	l := n.listener
@@ -93,6 +98,8 @@ func (n *Notifier) Emit(f UsageUpdatedFields) int64 {
 	if l == nil {
 		return 0
 	}
+	n.emitMu.Lock()
+	defer n.emitMu.Unlock()
 	rev := n.revision.Add(1)
 	ev := model.UsageUpdatedEvent{
 		Revision:              rev,

@@ -2,6 +2,7 @@ package usageevent
 
 import (
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -198,5 +199,55 @@ func TestJSONShape(t *testing.T) {
 	}
 	if string(doc["today"]) != "null" {
 		t.Errorf("today = %s，want null（不可得）", doc["today"])
+	}
+}
+
+// orderedListener 线程安全地捕获 revision 序列（并发测试专用）。
+type orderedListener struct {
+	mu   sync.Mutex
+	revs []int64
+}
+
+func (l *orderedListener) OnCollectorEvent(ev collector.Event) {
+	if data, ok := ev.Data.(model.UsageUpdatedEvent); ok {
+		l.mu.Lock()
+		l.revs = append(l.revs, data.Revision)
+		l.mu.Unlock()
+	}
+}
+
+// TestConcurrentEmitKeepsBroadcastOrder：采集器的 tick 循环与轮询循环会并发
+// 排空提交队列（并发 Emit）。「取号+广播」同临界区保证监听器收到的
+// revision 序列严格单调递增——否则客户端会把旧 revision 当新事件丢弃。
+func TestConcurrentEmitKeepsBroadcastOrder(t *testing.T) {
+	n := NewNotifier()
+	l := &orderedListener{}
+	n.SetListener(l)
+	const goroutines, perGoroutine = 8, 50
+	var wg sync.WaitGroup
+	for g := 0; g < goroutines; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < perGoroutine; i++ {
+				n.Emit(UsageUpdatedFields{})
+			}
+		}()
+	}
+	wg.Wait()
+	total := goroutines * perGoroutine
+	if len(l.revs) != total {
+		t.Fatalf("收到 %d 帧, want %d", len(l.revs), total)
+	}
+	if got := n.CurrentRevision(); got != int64(total) {
+		t.Errorf("CurrentRevision = %d, want %d", got, total)
+	}
+	for i := 1; i < len(l.revs); i++ {
+		if l.revs[i] <= l.revs[i-1] {
+			t.Fatalf("广播顺序非单调: %d 出现在 %d 之后（第 %d 帧）", l.revs[i], l.revs[i-1], i)
+		}
+	}
+	if l.revs[0] != 1 || l.revs[len(l.revs)-1] != int64(total) {
+		t.Errorf("revision 范围 = [%d, %d], want [1, %d]", l.revs[0], l.revs[len(l.revs)-1], total)
 	}
 }
