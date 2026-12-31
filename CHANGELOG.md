@@ -10,7 +10,8 @@
 
 - **`server_today` 字段**(`GET /api/v1/health` 与 SSE hello 帧,主机本地时区、与 server_time 同源):统计日唯一权威,跨天自动更新的数据源。
 - **SQLite 语句计数钩子**(`internal/storage/querycount.go`:`DB.QueryCount()`/`ResetQueryCount()`,每库独立原子计数,经 `sql.OpenDB` 注入、零调用点侵入):E2E 基准记录真实查询数。
-- **前端纯逻辑原语与测试**:`utils/daybound.ts`(跨天日期纯函数)、`views/usage/refreshMerge.ts`(全量失效三态合并+最大等待调度+单资源在途去重)、`composables/useFreshness.ts`(数据新鲜度判定);vitest 共 67 用例。
+- **`usage_updated` 事件新增 `aggregates_changed`/`from_revision`/`cleanup` 字段**:aggregates_changed 标记本次提交是否改动 daily_usage/usage_hourly(通道A增量与清理 history/all = true,仅明细提交 = false),前端据此跳过聚合刷新——「仅清理请求记录不清空每日汇总」;from_revision 标记本帧覆盖的最小 revision,客户端据此判定真实缺口,合并帧不再以 min/max 伪装连续;cleanup 标记来自清理事务的事件(清理发布点恒 true),前端据此强制重取当前查询。
+- **前端纯逻辑原语与测试**:`utils/daybound.ts`(跨天日期纯函数)、`views/usage/refreshMerge.ts`(全量失效三态合并+最大等待调度+单资源在途去重)、`composables/useFreshness.ts`(数据新鲜度判定);vitest 共 92 用例。
 - **E2E 专项**(`internal/app/v102_*`、`tests/v102-dom-server`、`scripts/v102-dom-timing.mjs`):15 场景 × 1/3/5 客户端矩阵、高频事件模拟(100/50/10ms)、DOM 更新计时(Playwright)、清理一致性 8 场景。
 
 ### 变更
@@ -25,6 +26,7 @@
 ### 修复
 
 - **用量页高频事件无限推迟刷新**:合并窗口由「每事件重置截止」改为带最大等待合并(首事件定截止、后续只合并内容);10ms 级高频下持续刷新,单事件 ≤250ms 更新,最后一条不丢。
+- **`usage_updated` 并发广播乱序**:revision 取号与广播分离时,并发提交可能令客户端先收到高 revision 再收到低 revision,被误判为缺口并触发多余校准;现取号与广播置于同一临界区,revision 顺序即送达顺序。
 - **SSE 合并帧丢失变化日期**:合并帧由最新覆盖改为负载合并(affected_dates/changed_buckets 并集、全量失效粘滞、明细标志取或、标量取最新),窗口内被合并变化的日期/桶不再丢失。
 - **断流后末帧送达延迟 >800ms**:直通路径先排空旧合并槽(旧槽帧曾后于直通帧送达、revision 落后),尾延迟收敛 ≤300ms。
 - **revision 缺口不校准**:客户端收到 revision > 已应用值+1(慢客户端丢帧)时,除应用事件外执行一次完整校准,不再假设中间 revision 已处理。
@@ -35,7 +37,7 @@
 ### 已知问题
 
 - 缺口校准的 SFC 级接线无组件级测试(vitest 无 jsdom,store 级已覆盖)。
-- 卸载后在途响应仍写已卸载组件 ref(一次性、seq 守卫兜底,未引入 abort)。
+- 卸载后在途请求不主动取消(未引入 AbortController),跑完后由 disposed+seq 双守卫丢弃、不写已卸载组件 ref。
 - internal/app 套件时长 >10min(15 场景矩阵约 815s),CI 以 -timeout 30m/45m 覆盖。
 
 ## [1.0.1] - 2026-12-30

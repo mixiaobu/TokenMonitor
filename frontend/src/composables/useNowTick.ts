@@ -1,7 +1,7 @@
 // 应用级单例 1s 时钟 — 图表 X 轴推进 / 窗口切片 / 离线时长与运行时长显示。
 // 设计系统 §6:document.hidden 时彻底停表(不再每秒唤醒回调),恢复可见时立即对齐。
 // 引用计数:最后一个消费者(概览组件)卸载时停表并移除监听,避免路由离开后仍保留旧页面任务。
-import { ref, onScopeDispose, type Ref } from 'vue'
+import { ref, onScopeDispose, getCurrentScope, type Ref } from 'vue'
 
 const now = ref(Date.now())
 let timerId: number | null = null
@@ -46,16 +46,20 @@ function ensureTimer(): void {
 export function useNowTick(): Ref<number> {
   subscribers++
   ensureTimer()
-  onScopeDispose(() => {
-    subscribers--
-    if (subscribers <= 0) {
-      subscribers = 0
-      stopTimer()
-      if (visibilityListenerAdded) {
-        document.removeEventListener('visibilitychange', onVisibilityChange)
-        visibilityListenerAdded = false
+  // 守卫:作用域外调用(如单元测试直接调 useFreshness)时 onScopeDispose 会告警,
+  // 且无作用域可挂载回调——跳过注册即可;生产调用点均在组件作用域内。
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      subscribers--
+      if (subscribers <= 0) {
+        subscribers = 0
+        stopTimer()
+        if (visibilityListenerAdded) {
+          document.removeEventListener('visibilitychange', onVisibilityChange)
+          visibilityListenerAdded = false
+        }
       }
-    }
-  })
+    })
+  }
   return now
 }

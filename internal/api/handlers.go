@@ -184,14 +184,7 @@ func (h *Handler) overview(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	summary := h.buildSummary(ur, fms, tme)
-	today := model.TodayStats{
-		TotalTokens:   summary.TotalTokens,
-		InputTokens:   summary.InputTokens,
-		OutputTokens:  summary.OutputTokens,
-		CachedTokens:  summary.CachedTokens,
-		RequestCount:  summary.RequestCount,
-		AvgDecodeTokS: summary.AvgDecodeTokS,
-	}
+	today := todayStatsFromSummary(summary)
 	resp := overviewResponse{
 		DemoMode:          h.demoMode(),
 		Engine:            h.deps.Hub.EngineStatus(),
@@ -418,6 +411,20 @@ func (h *Handler) buildSummary(ur usageRange, fms, tme int64) model.UsageSummary
 		summary.FirstRecordedAt = first
 	}
 	return summary
+}
+
+// todayStatsFromSummary 把日汇总投影为今日快照字段。overview.today 与
+// usage_updated 事件的 today（handlers_cleanup.go）共用同一投影，
+// overview.today == summary.today 由构造保证（单一事实源）。
+func todayStatsFromSummary(s model.UsageSummary) model.TodayStats {
+	return model.TodayStats{
+		TotalTokens:   s.TotalTokens,
+		InputTokens:   s.InputTokens,
+		OutputTokens:  s.OutputTokens,
+		CachedTokens:  s.CachedTokens,
+		RequestCount:  s.RequestCount,
+		AvgDecodeTokS: s.AvgDecodeTokS,
+	}
 }
 
 // channelAWindow is the daily_usage window aggregate (通道A).
@@ -1106,8 +1113,11 @@ func (h *Handler) putSettings(w http.ResponseWriter, r *http.Request) {
 	// cache consistent — seed it with the freshly enumerated block ApplyPatch
 	// just computed (no second enumeration); unrelated patches leave the
 	// cached snapshot valid (ensureFresh is a no-op while fresh).
-	h.probe.start()
-	settings.NetLatency = h.probe.Result()
+	// currentProbe() 而非裸字段:并发 PUT /settings 的网络变更可能经
+	// Relisten → SetProbeURL 在本请求执行期间换掉 h.probe。
+	p := h.currentProbe()
+	p.start()
+	settings.NetLatency = p.Result()
 	if patch.Network != nil {
 		h.net.seed(settings.Network)
 	} else {

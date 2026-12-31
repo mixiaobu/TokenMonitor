@@ -273,6 +273,12 @@ func TestCleanupAPISuccessPublishesEvent(t *testing.T) {
 	if !f.RequestHistoryChanged {
 		t.Error("requests 清理事件 request_history_changed 应为 true")
 	}
+	if f.AggregatesChanged {
+		t.Error("requests 清理事件 aggregates_changed 应为 false（仅删明细，聚合不变）")
+	}
+	if !f.Cleanup {
+		t.Error("requests 清理事件 cleanup 应为 true（清理发布点恒 true）")
+	}
 	if len(f.AffectedDates) == 0 {
 		t.Error("requests 清理事件 affected_dates 不应为空")
 	}
@@ -324,6 +330,12 @@ func TestCleanupAPIHistoryTypeEventFields(t *testing.T) {
 	if !f.RequestHistoryChanged {
 		t.Error("history 清理事件 request_history_changed 应为 true（request_log 行也被删）")
 	}
+	if !f.AggregatesChanged {
+		t.Error("history 清理事件 aggregates_changed 应为 true（聚合行也被删）")
+	}
+	if !f.Cleanup {
+		t.Error("history 清理事件 cleanup 应为 true")
+	}
 	if len(f.AffectedDates) == 0 {
 		t.Error("history 清理事件 affected_dates 不应为空")
 	}
@@ -356,6 +368,12 @@ func TestCleanupAPIAllTypeEventFields(t *testing.T) {
 	f := calls[0]
 	if !f.RequestHistoryChanged {
 		t.Error("all 清理事件 request_history_changed 应为 true")
+	}
+	if !f.AggregatesChanged {
+		t.Error("all 清理事件 aggregates_changed 应为 true（聚合全删）")
+	}
+	if !f.Cleanup {
+		t.Error("all 清理事件 cleanup 应为 true")
 	}
 	if len(f.AffectedDates) != 0 {
 		t.Errorf("all 清理事件 affected_dates 应为空数组: %v", f.AffectedDates)

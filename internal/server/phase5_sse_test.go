@@ -670,10 +670,12 @@ func TestPhase5StreamSizeBound(t *testing.T) {
 
 	// Storm A: 200 × 64KiB collector events at ~5ms spacing (~1.1s).
 	payload := strings.Repeat("x", 64*1024)
+	stormStart := time.Now()
 	for i := 0; i < 200; i++ {
 		s.sse.OnCollectorEvent(collector.Event{Type: "requests", Data: payload})
 		time.Sleep(5 * time.Millisecond)
 	}
+	stormElapsed := time.Since(stormStart)
 	time.Sleep(400 * time.Millisecond) // coalesced tail flush + drain
 
 	// Storm B part 1: two real theme PUTs (each ≈1.4s: full RefreshNetwork).
@@ -736,8 +738,20 @@ func TestPhase5StreamSizeBound(t *testing.T) {
 	if eventCount["snapshot"] != 1 {
 		t.Errorf("snapshot frames = %d, want exactly 1 (snapshot must not be re-pushed periodically)", eventCount["snapshot"])
 	}
-	if n := eventCount["requests"]; n < 1 || n > 12 {
-		t.Errorf("requests frames = %d for 200 events over ~1.1s — throttle+coalesce budget is [1,12]", n)
+	// 预算按风暴的实测墙钟时长推导,而非名义 ~1.1s。帧数模型(onGenericEvent
+	// 的直通路径):每个 250ms 节流窗口产生 2 帧——直通时先排空上一窗口合并
+	// 槽的帧(S1 顺序保证:旧槽帧必须先于直通帧送达),再广播直通帧;风暴结束
+	// 后合并槽再排空 1 帧(尾帧)。即 frames ≈ 2×floor(时长/250ms)+2。
+	// -race 与高负载拉长每次迭代耗时、把风暴时长拉出更多窗口:实测 -race 下
+	// 风暴 1.58s → 14 帧(= 2×6+2,分毫不差),旧的固定 [1,12] 预算(按名义
+	// 1.1s 的 ~10 帧标定)确定性失败。被守护的性质是「折叠」本身:合并失效
+	// 时帧数会冲向 200,远超任何合理预算。+2 = 尾帧/50ms flush tick 量化/
+	// 边界舍入余量。
+	throttleWindows := int(stormElapsed.Milliseconds() / sseThrottle.Milliseconds())
+	maxFrames := 2*throttleWindows + 4
+	if n := eventCount["requests"]; n < 1 || n > maxFrames {
+		t.Errorf("requests frames = %d for 200 events over %v — budget is [1,%d] (2 per throttle window + tail)",
+			n, stormElapsed.Round(10*time.Millisecond), maxFrames)
 	}
 	if n := eventCount["settings_changed"]; n != 50 {
 		t.Errorf("settings_changed frames = %d, want 50 (2 PUT + 48 direct; unthrottled by design)", n)

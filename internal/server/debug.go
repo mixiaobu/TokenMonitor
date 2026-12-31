@@ -30,12 +30,12 @@ const debugStatsEnv = "TOKENMONITOR_DEBUG"
 //	sse_clients — SSEHub.ClientCount() (live /api/v1/events connections)
 //	ts          — response time, unix ms
 //
-// NOTE for Agent A (optional follow-up): per-tick collector success/failure
-// counters are NOT included — Collector.Tick(now) []Event has no error
-// channel, so the hub cannot observe failures. Suggested home: a monotonic
-// counter pair inside CollectorHub's tick loop (collector.go) plus an
-// optional DebugStats() provider interface the collectors implement; this
-// handler would then aggregate it via an interface assertion.
+// Optional follow-up: per-tick collector success/failure counters are NOT
+// included — Collector.Tick(now) []Event has no error channel, so the hub
+// cannot observe failures. Suggested home: a monotonic counter pair inside
+// CollectorHub's tick loop (collector.go) plus an optional DebugStats()
+// provider interface the collectors implement; this handler would then
+// aggregate it via an interface assertion.
 func registerDebug(mux *http.ServeMux, hub *SSEHub) {
 	if os.Getenv(debugStatsEnv) != "1" {
 		return

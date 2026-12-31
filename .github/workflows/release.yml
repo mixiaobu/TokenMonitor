@@ -54,6 +54,10 @@ jobs:
   checks:
     name: Quality gates
     uses: ./.github/workflows/quality.yml
+    with:
+      # 发布 = 完整验证(契约 §7):v102 长套件与热重载压力套件都运行。
+      full_v102: true
+      run_stress: true
 
   build:
     name: Build Windows x64

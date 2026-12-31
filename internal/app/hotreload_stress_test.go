@@ -38,6 +38,22 @@ import (
 	"tokenmonitor/internal/model"
 )
 
+// stressEnabled: 热重载压力套件的发布级开关（7 个压力循环合计 ~113s）。
+// 普通提交不机械重跑压力循环（契约 §7）：默认仅跑 TestStackShutdownReleasesEverything
+// （秒级关停不变量）；设置 TM_STRESS=1 时运行压力循环（发布工作流经 quality.yml
+// 的 run_stress 输入接线）。
+const stressGateEnv = "TM_STRESS"
+
+func stressEnabled() bool { return os.Getenv(stressGateEnv) == "1" }
+
+// requireStress 在 TM_STRESS 未设置时跳过调用方测试。
+func requireStress(t *testing.T) {
+	t.Helper()
+	if !stressEnabled() {
+		t.Skip("热重载压力套件为发布级长套件（~113s）：设置 TM_STRESS=1 启用")
+	}
+}
+
 // ---------------------------------------------------------------- harness
 
 type stressEnv struct {
@@ -196,6 +212,7 @@ func portOf(t *testing.T, addr string) int {
 // (each PUT carries engine+hardware intervals). Intervals are re-read by the
 // hub every tick, so nothing may be rebuilt and no goroutine may appear.
 func TestStressHotReload_Intervals50(t *testing.T) {
+	requireStress(t)
 	env := newStressEnv(t)
 	time.Sleep(300 * time.Millisecond) // let the first ticks land
 	base := goroutines()
@@ -243,6 +260,7 @@ func TestStressHotReload_Intervals50(t *testing.T) {
 // mock history seeding is idempotent (per-day "already seeded?" check), so
 // request rows must NOT multiply with rebuilds.
 func TestStressHotReload_DemoMode20(t *testing.T) {
+	requireStress(t)
 	env := newStressEnv(t)
 	time.Sleep(300 * time.Millisecond)
 	base := goroutines()
@@ -311,6 +329,7 @@ func TestStressHotReload_DemoMode20(t *testing.T) {
 // config == listener, leave NO socket behind on the old port, and not leak
 // goroutines (old http.Server generations are drained).
 func TestStressHotReload_Ports20(t *testing.T) {
+	requireStress(t)
 	env := newStressEnv(t)
 	time.Sleep(200 * time.Millisecond)
 	base := goroutines()
@@ -393,6 +412,7 @@ func TestStressHotReload_Ports20(t *testing.T) {
 // config keeps describing the listener that is still serving) and keep the
 // old listener alive. Releasing the port then makes the same PUT succeed.
 func TestStressHotReload_PortInUse(t *testing.T) {
+	requireStress(t)
 	env := newStressEnv(t)
 	time.Sleep(200 * time.Millisecond)
 
@@ -455,6 +475,7 @@ func TestStressHotReload_PortInUse(t *testing.T) {
 // one — so no relisten may happen, the port must stay put, and the toggle
 // must still be persisted and echoed.
 func TestStressHotReload_LAN20(t *testing.T) {
+	requireStress(t)
 	env := newStressEnv(t)
 	time.Sleep(200 * time.Millisecond)
 	base := goroutines()
@@ -495,6 +516,7 @@ func TestStressHotReload_LAN20(t *testing.T) {
 // validation + persistence + SSE notification — the fastest path, and the
 // one most exposed to config-write amplification.
 func TestStressHotReload_Theme100(t *testing.T) {
+	requireStress(t)
 	env := newStressEnv(t)
 	base := goroutines()
 	themes := []string{"light", "dark", "system"}
@@ -529,6 +551,7 @@ func TestStressHotReload_Theme100(t *testing.T) {
 // the realistic "user frantically edits the settings page" pattern. No
 // invariant may break when the families interleave.
 func TestStressHotReload_Mixed(t *testing.T) {
+	requireStress(t)
 	env := newStressEnv(t)
 	time.Sleep(200 * time.Millisecond)
 	base := goroutines()

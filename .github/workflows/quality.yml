@@ -13,7 +13,9 @@
 #             任何 go build/vet/test 之前 dist 必须存在)→ gofmt 检查 →
 #             go vet → go test → go test -race(MinGW gcc,race detector 需 cgo;
 #             与 ci.yml 原 race job 同环境策略:镜像自带 gcc 则探测跳过安装,
-#             缺失才 choco 装,并显式 CC=gcc / CGO_ENABLED=1)。
+#             缺失才 choco 装,并显式 CC=gcc / CGO_ENABLED=1)。go test/test -race
+#             受调用方输入门控:TM_V102_FULL(v102 发布级长套件)/TM_STRESS
+#             (热重载压力套件),均默认关,发布传 true(契约 §7)。
 #
 # 最小权限:本 workflow 只读代码,不上传/下载 Release 之外的任何东西。
 # 所有官方 action 固定完整 commit SHA(与 ci.yml / release.yml 同一策略)。
@@ -22,6 +24,15 @@ name: Quality
 
 on:
   workflow_call:
+    inputs:
+      full_v102:
+        description: "运行 v102 发布级长套件(TM_V102_FULL=1:全量矩阵+基线测量,~20min)。发布传 true,日常回归保持 false"
+        type: boolean
+        default: false
+      run_stress:
+        description: "运行热重载压力套件(TM_STRESS=1:7 个压力循环 ~113s)。发布传 true"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -127,6 +138,16 @@ jobs:
         with:
           name: quality-frontend-dist
           path: frontend/dist
+
+      - name: Set release-suite gates (from workflow_call inputs)
+        run: |
+          # v102 长套件与热重载压力为发布级套件(契约 §7):普通 CI(默认 false)
+          # 跳过,发布(传 true/true)才运行。写入 GITHUB_ENV 供后续 test 步骤读取。
+          $v102 = "0"; if ("${{ inputs.full_v102 }}" -eq "true") { $v102 = "1" }
+          "TM_V102_FULL=$v102" | Add-Content $env:GITHUB_ENV
+          $stress = "0"; if ("${{ inputs.run_stress }}" -eq "true") { $stress = "1" }
+          "TM_STRESS=$stress" | Add-Content $env:GITHUB_ENV
+          Write-Host "发布级套件门控: TM_V102_FULL=$v102 TM_STRESS=$stress"
 
       - name: gofmt check
         run: |

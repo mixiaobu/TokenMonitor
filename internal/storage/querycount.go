@@ -1,5 +1,13 @@
-// querycount.go — SQLite 语句计数钩子（v1.0.2 任务书 §12：E2E 基准记录
-// 「SQLite 查询数」）。
+// querycount.go — SQLite 语句计数钩子：E2E 基准记录「SQLite 查询数」（v1.0.2）。
+//
+// 设计裁决（v1.0.2 质量审查）：保留常驻原子计数，不引入观察器式
+// （注册/nil 检查）。计数成本 = 每语句一次原子 Add（ns 级）；生产语句速率
+// 由采集轮询与 API 读取驱动（每秒数十到数百条），总开销不足 SQLite 自身
+// 每语句成本（µs–ms 级）的 0.01%，不可测量。观察器式省下的正是这次 Add
+// （换成 nil 检查），净效果是为不可测量的收益增加一条注册路径与一个分支。
+// 计数亦非纯测试用途：QueryCount/ResetQueryCount 是 DB 的公开诊断面（E2E
+// 基准使用，运维排查同样可用）。按库隔离、无全局状态；语义由
+// querycount_test.go 钉住。
 //
 // 实现：包装 modernc.org/sqlite 的 driver.Conn/driver.Stmt，在每条语句实际
 // 执行时递增原子计数。经 sql.OpenDB + countingConnector 接入：不改动任何

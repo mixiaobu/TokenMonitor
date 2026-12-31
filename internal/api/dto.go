@@ -232,6 +232,12 @@ type UsageUpdateFields struct {
 	ChangedBuckets []UsageBucketKey
 	// RequestHistoryChanged request_log 是否变化（明细表需要刷新）。
 	RequestHistoryChanged bool
+	// AggregatesChanged 本次提交是否改动 daily_usage/usage_hourly
+	// （v1.0.2 契约 §2）：清理 history/all = true；requests-only = false。
+	AggregatesChanged bool
+	// Cleanup 本次提交来自清理事务（v1.0.2 §2 追加裁定）：清理发布点
+	// （handlers_cleanup）恒 true；客户端据此强制全量重取。
+	Cleanup bool
 	// Completeness 今日完整性；空 = 省略。
 	Completeness string
 }

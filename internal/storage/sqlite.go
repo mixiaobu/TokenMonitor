@@ -62,7 +62,7 @@ func (d *DB) Path() string { return d.path }
 
 // QueryCount returns the number of SQL statements this database has executed
 // since it was opened (or since the last ResetQueryCount). Used by the E2E
-// benchmarks to measure SQLite query load (v1.0.2 任务书 §12).
+// benchmarks to measure SQLite query load.
 func (d *DB) QueryCount() int64 { return d.queryCount.Load() }
 
 // ResetQueryCount zeroes the statement counter (call right before a measured

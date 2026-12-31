@@ -127,6 +127,10 @@ func (h *Handler) cleanupEngineTotalsAndSeq() (storage.ChannelATotals, int64, bo
 // cleanupUpdateFields 按清理类型构造 usage_updated 负载（契约 §2 发布点 3）：
 // 三种类型都会删除 request_log 行（history = 明细 + 聚合），故
 // request_history_changed 恒为 true（明细表一律需要刷新）；
+// AggregatesChanged 标记本次提交是否改动 daily_usage/usage_hourly（契约 §2）：
+// history/all 删聚合行 → true；requests 仅删明细 → false（前端据此跳过聚合刷新）；
+// Cleanup 恒 true（v1.0.2 §2 追加裁定）：三种类型都是清理事务，前端据此
+// 强制重取当前查询（不论页码/排序）；
 //   - type=all：today 全零、affected_dates 空；
 //   - requests/history：today 取提交后的实际今日统计（通道A口径），
 //     affected_dates 为被删日期。
@@ -136,6 +140,11 @@ func (h *Handler) cleanupUpdateFields(typ string, res storage.CleanupResult) Usa
 		// 清理不产生新的小时桶（只删），changed_buckets 留空。
 		ChangedBuckets:        []UsageBucketKey{},
 		RequestHistoryChanged: true,
+		// requests 仅删明细（聚合不变）；history/all 同时删聚合行。
+		// 在初始字面量设置：两个 return 路径（all 提前返回 / 通用路径）都继承。
+		AggregatesChanged: typ != storage.CleanupTypeRequests,
+		// 清理发布点恒 true（三个类型都是清理事务）。
+		Cleanup: true,
 	}
 	if f.AffectedDates == nil {
 		f.AffectedDates = []string{}
@@ -158,19 +167,12 @@ func (h *Handler) cleanupUpdateFields(typ string, res storage.CleanupResult) Usa
 // 与 buildSummary 的 today 路径同源）。
 func (h *Handler) todayStatsAfterCleanup() (model.TodayStats, error) {
 	now := time.Now()
-	todayStr := now.Format("2006-01-02")
+	todayStr := now.Format(dateLayout)
 	ur := usageRange{Kind: "today", From: todayStr, To: todayStr, Days: 1}
 	fms, tme, err := rangeBounds(ur)
 	if err != nil {
 		return model.TodayStats{}, err
 	}
 	summary := h.buildSummary(ur, fms, tme)
-	return model.TodayStats{
-		TotalTokens:   summary.TotalTokens,
-		InputTokens:   summary.InputTokens,
-		OutputTokens:  summary.OutputTokens,
-		CachedTokens:  summary.CachedTokens,
-		RequestCount:  summary.RequestCount,
-		AvgDecodeTokS: summary.AvgDecodeTokS,
-	}, nil
+	return todayStatsFromSummary(summary), nil
 }

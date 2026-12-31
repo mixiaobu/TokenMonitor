@@ -92,7 +92,7 @@ async function onReinit(): Promise<void> {
         @reinit="onReinit"
       />
 
-      <p v-if="system.gpus.length === 0" class="gpu-empty" title="硬件采集未接入、NVML 不可用或当前主机无可用 GPU">
+      <p v-if="system.gpus?.length === 0" class="gpu-empty" title="硬件采集未接入、NVML 不可用或当前主机无可用 GPU">
         暂未采集到 GPU 数据
       </p>
 
