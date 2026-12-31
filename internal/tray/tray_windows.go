@@ -68,7 +68,7 @@ const (
 
 	imageIcon      = 0x00000001 // IMAGE_ICON(LoadImage 类型)
 	lrDefaultSize  = 0x00000040 // LR_DEFAULTSIZE:cx/cy=0 时用 SM_CXICON/SM_CYICON
-	lrShared       = 0x00000008 // LR_SHARED:系统缓存,进程内共享,无需 DestroyIcon
+	lrShared       = 0x00008000 // LR_SHARED:系统缓存,进程内共享,无需 DestroyIcon
 	idiApplication = 32512      // IDI_APPLICATION:系统默认应用图标
 
 	tpmRightButton = 0x0002 // TPM_RIGHTBUTTON
@@ -102,6 +102,7 @@ var (
 	procDispatchMessageW   = modUser32.NewProc("DispatchMessageW")
 	procPostMessageW       = modUser32.NewProc("PostMessageW")
 	procLoadImageW         = modUser32.NewProc("LoadImageW")
+	procLoadIconW          = modUser32.NewProc("LoadIconW")
 	procCreatePopupMenu    = modUser32.NewProc("CreatePopupMenu")
 	procAppendMenuW        = modUser32.NewProc("AppendMenuW")
 	procTrackPopupMenu     = modUser32.NewProc("TrackPopupMenu")
@@ -459,11 +460,13 @@ func (t *Tray) showContextMenu() {
 	appendMenu(menuExit, "退出")
 
 	// TPM_RETURNCMD:选择结果作返回值(0 = 关闭菜单未选),免去 WM_COMMAND 转发。
+	// 参数序:hMenu, uFlags, x, y, nReserved(0), hWnd(属主窗口), rclPr(0)——
+	// 属主缺失(NULL)时菜单无捕获/激活归属,表现为一闪即关。
 	sel, _, _ := procTrackPopupMenu.Call(
 		menu,
 		tpmRightButton|tpmReturnCmd|tpmLeftAlign,
 		uintptr(pt.X), uintptr(pt.Y),
-		t.hwnd, 0, 0,
+		0, uintptr(t.hwnd), 0,
 	)
 	switch int(sel) {
 	case menuOpen:
@@ -561,8 +564,11 @@ var loadTrayIcon = func() (uintptr, error) {
 			return h, nil
 		}
 	}
-	// 系统图标不依赖模块句柄(hInst 传 0)。
-	h, _, _ := procLoadImageW.Call(0, idiApplication, imageIcon, 0, 0, lrDefaultSize|lrShared)
+	// 系统图标不依赖模块句柄。实测部分 Windows 环境(Lite/精简版)的
+	// LoadImageW 系统图标路径返回 1813(ERROR_RESOURCE_TYPE_NOT_FOUND),
+	// 而 LoadIconW(0, IDI_APPLICATION) 稳定可用——兜底走 LoadIconW。
+	// 返回的句柄归系统所有,不 DestroyIcon。
+	h, _, _ := procLoadIconW.Call(0, idiApplication)
 	if h != 0 {
 		return h, nil
 	}
