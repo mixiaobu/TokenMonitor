@@ -194,19 +194,28 @@ func TestCleanupConsistency_MultiClientsDifferentDates(t *testing.T) {
 	c.env.Col.Tick(time.Now())
 	time.Sleep(400 * time.Millisecond)
 
-	// 两个客户端都收到全量失效事件。
+	// 两个客户端都收到全量失效事件：帧序列中必须存在 affected_dates 为空的
+	// 清理帧。清理之后的普通提交帧（affected_dates 非空）可能跟随——它与清理帧
+	// 合并还是独立直通取决于 250ms 窗口时序，故不断言「末帧」。
 	for name, rec := range map[string]*sseRecorder{"今日客户端": recToday, "历史客户端": recHist} {
 		frames := rec.framesOfType("usage_updated")
 		if len(frames) == 0 {
 			t.Errorf("%s 未收到清理事件", name)
 			continue
 		}
-		var p struct {
-			AffectedDates []string `json:"affected_dates"`
+		found := false
+		for _, f := range frames {
+			var p struct {
+				AffectedDates []string `json:"affected_dates"`
+			}
+			_ = json.Unmarshal(f.Data, &p)
+			if len(p.AffectedDates) == 0 {
+				found = true
+				break
+			}
 		}
-		_ = json.Unmarshal(frames[len(frames)-1].Data, &p)
-		if len(p.AffectedDates) != 0 {
-			t.Errorf("%s 末帧 affected_dates=%v, 期望空（全量失效）", name, p.AffectedDates)
+		if !found {
+			t.Errorf("%s 未收到全量失效帧（affected_dates 空）", name)
 		}
 	}
 	// 历史日期不复活：oldDay 无行；REST 历史范围返回空。
@@ -393,18 +402,35 @@ func TestCleanupConsistency_ImmediateReconnectAfterCleanup(t *testing.T) {
 	if n := c.countDaily(t); n != 0 {
 		t.Errorf("清理后 daily_usage 应空, 实际 %d 行", n)
 	}
-	// 重连后新事件正常送达且 revision 连续。
+	// 重连后新事件正常送达且 revision 连续：rev==基线 的遗留合并槽帧可能先到
+	//（数据已被 hello 基线与 snapshot 覆盖，客户端按 rev 规则忽略，无害）；
+	// 首个 rev>基线 的帧必须为 基线+1（连续，无假缺口）。
 	c.env.Col.SetTotals(storage.ChannelATotals{Requests: 1, Prompt: 100, Written: 50})
 	c.env.Col.Tick(time.Now())
-	got := rec.WaitForFrames("usage_updated", 1, 5*time.Second)
-	if len(got) == 0 {
+	deadline := time.Now().Add(5 * time.Second)
+	var firstNew int64
+	for firstNew == 0 && time.Now().Before(deadline) {
+		for _, f := range rec.Frames() {
+			if f.Name != "usage_updated" {
+				continue
+			}
+			if rev := usageRevision(f); rev > hp.UsageRevision {
+				firstNew = rev
+				break
+			}
+		}
+		if firstNew == 0 {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if firstNew == 0 {
 		t.Fatal("重连后新事件未送达")
 	}
-	if rev := usageRevision(got[0]); rev != hp.UsageRevision+1 {
-		t.Errorf("重连后首帧 rev=%d, 期望基线+1=%d", rev, hp.UsageRevision+1)
+	if firstNew != hp.UsageRevision+1 {
+		t.Errorf("重连后 rev>基线 的首帧 rev=%d, 期望基线+1=%d", firstNew, hp.UsageRevision+1)
 	}
 	t.Logf("清理后立即重连：hello 基线=%d, snapshot 送达, DB 已清空, 新事件 rev=%d 连续",
-		hp.UsageRevision, usageRevision(got[0]))
+		hp.UsageRevision, firstNew)
 }
 
 // ---------------------------------------------------------------------------
