@@ -221,10 +221,13 @@ function triggerStatus(): void {
 // ①普通增量:合并窗口(带最大等待:首事件定截止,后续事件只合并内容不推迟)+
 //   三态失效缓冲(全量粘滞/日期并集/historyChanged 取或)+ 聚合标志门控(契约 §2)。
 //   与查询范围有交集才重取聚合,避免看历史日期时被无关事件打断。
-// ②-⑦强制类(清理失效/漏帧校准/SSE重连/服务端重启/跨天/回前台):
-//   forcedRefresh —— 取消待合并增量窗口(校准与增量去重,契约 §3),
-//   重取当前查询条件的全部资源(保留日期筛选/排序/分页),明细表收强制信号
-//   (无论页码/排序重取,内部钳页);校准期间到达的事件只缓冲不另开窗口,
+// ②清理失效:明细无条件强制(含钳页,已删记录不残留);聚合/状态仍经缓冲+
+//   planAggregationRefresh 门控(裁定②:requests-only 清理 aggregates_changed=false
+//   → 0 聚合重取,「仅清理请求记录不清空每日汇总」的 HTTP 节省同样成立)。
+// ③-⑦强制类(漏帧校准/SSE重连/服务端重启/跨天/回前台):forcedRefresh ——
+//   取消待合并增量窗口(校准与增量去重,契约 §3),重取当前查询条件的全部资源
+//   (保留日期筛选/排序/分页,聚合不做门控——真校准聚合大概率已变);明细表收
+//   强制信号(无论页码/排序重取,内部钳页);校准期间到达的事件只缓冲不另开窗口,
 //   校准完成(全部在途+脏补发结束)后缓冲非空 → 一次增量 flush。
 //
 // 在途去重 runner + seq 守卫 + viewDisposed:不重叠、不饿死、卸载后不写 ref。
@@ -292,10 +295,18 @@ function flushIncrementalRefresh(): void {
   if (plan.refreshRequests) requestsIncrToken.value += 1
 }
 
+/** 明细表强制信号(②清理 / 全量校准共用):无条件重取(保留日期筛选/排序/分页,内部钳页)。 */
+function forceDetailTokens(): void {
+  dailyForceToken.value += 1
+  requestsForceToken.value += 1
+}
+
 /**
- * 强制校准(②③④⑤⑥⑦;契约 §3):取消待合并增量窗口并取走缓冲
- * (校准前事件由本次全量重取接管),重取当前查询条件的全部资源;
- * 明细表发强制信号(保留日期筛选/排序/分页,内部钳页)。
+ * 强制校准(③④⑤⑥⑦;契约 §3):取消待合并增量窗口并取走缓冲
+ * (校准前事件由本次全量重取接管),重取当前查询条件的全部资源(含聚合——
+ * 真校准场景聚合大概率已变,不做门控);明细表发强制信号。
+ * ②清理不走本函数(lead 裁定②):明细无条件强制,聚合仍经缓冲+门控,
+ * 避免 requests-only 清理重取 summary/trend/hourly。
  */
 function forcedRefresh(): void {
   if (document.hidden) return // 隐藏时跳过;回前台校准兜底
@@ -307,8 +318,7 @@ function forcedRefresh(): void {
   triggerTrend()
   triggerHourly()
   triggerStatus()
-  dailyForceToken.value += 1
-  requestsForceToken.value += 1
+  forceDetailTokens()
   void settleCalibration()
 }
 
@@ -332,7 +342,9 @@ async function settleCalibration(): Promise<void> {
 // revision 变化(含 hello 基线重置):
 // - 基线重置(无事件可依据,lastUsageEvent=null)→ 强制校准;
 //   新基线低于旧基线 → ⑤服务端重启,否则 → ④SSE 重连(分类仅记录语义,处理相同);
-// - 有事件 → ①增量合并;缺口(usageGapPending,store 按 from_revision 判定)→ 追加③强制校准。
+// - ①增量 / ②清理:事件入缓冲+开合并窗口;②清理额外无条件强制明细(裁定②:
+//   聚合仍经 planAggregationRefresh 门控,requests-only 清理 0 聚合重取);
+// - ③缺口(usageGapPending,store 按 from_revision 判定)→ 事件入缓冲 + 全量强制校准。
 // 隐藏时跳过(回前台的 visibilitychange 校准兜底)。
 watch(
   () => engineStore.usageRevision,
@@ -361,7 +373,15 @@ watch(
       scheduleIncrementalRefresh(event)
       return
     }
-    // ②清理失效 / ③漏帧校准:事件先入缓冲(强制校准接管前不丢),再强制校准。
+    if (kind === 'cleanup') {
+      // ②清理(裁定②):明细无条件强制(含钳页,已删记录不残留);
+      // 聚合/状态经缓冲+门控——aggregates_changed=false(requests-only)跳过聚合,
+      // true/全量失效按交集刷;不取消合并窗口(聚合 flush 仍需该窗口)。
+      scheduleIncrementalRefresh(event)
+      forceDetailTokens()
+      return
+    }
+    // ③漏帧校准:事件先入缓冲(强制校准接管前不丢),再全量强制校准。
     scheduleIncrementalRefresh(event)
     forcedRefresh()
   },

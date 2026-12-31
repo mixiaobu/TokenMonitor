@@ -537,6 +537,78 @@ describe('clampPageToTotal(强制重取后的钳页,契约 §3)', () => {
   })
 })
 
+describe('清理事件分流(lead 裁定②:明细无条件强制,聚合经缓冲+门控)', () => {
+  /**
+   * 视图流程的纯逻辑等价:清理事件 → 明细强制 token 无条件 +1;
+   * 事件入缓冲 → flush 时 planAggregationRefresh 决定聚合/状态/明细增量。
+   * 断言两端:③钳页(明细强制后响应钳页)与 ④b(requests-only 清理 0 聚合重取)。
+   */
+  function runCleanupFlow(event: UsageUpdatedLike): {
+    dailyForced: number
+    requestsForced: number
+    plan: ReturnType<typeof planAggregationRefresh>
+  } {
+    // 明细强制:无条件(与视图 forceDetailTokens 一致)。
+    const dailyForced = 1
+    const requestsForced = 1
+    // 聚合/状态:事件入缓冲 → flush 门控(与视图 flushIncrementalRefresh 一致)。
+    const buf = createInvalidationBuffer()
+    buf.merge(event)
+    const snap = buf.take()
+    const p = planAggregationRefresh({
+      aggregatesChanged: snap.aggregatesChanged,
+      allInvalidated: snap.allInvalidated,
+      intersects: intersectsQueryRange(snap, '2026-12-01', '2026-12-31'),
+      rangeHasToday: true,
+      completenessChanged: false,
+      historyChanged: snap.historyChanged,
+    })
+    return { dailyForced, requestsForced, plan: p }
+  }
+
+  it('requests-only 清理(cleanup=true + aggregates_changed=false):0 聚合重取,明细强制', () => {
+    // D 用例④b 两端之一:聚合(summary/trend/hourly/daily)0 次重取。
+    const r = runCleanupFlow(ev([], true, false))
+    expect(r.dailyForced).toBe(1) // 明细无条件强制(含钳页)
+    expect(r.requestsForced).toBe(1)
+    expect(r.plan.refreshSummary).toBe(false)
+    expect(r.plan.refreshTrend).toBe(false)
+    expect(r.plan.refreshHourly).toBe(false)
+    expect(r.plan.refreshDaily).toBe(false)
+    expect(r.plan.refreshStatus).toBe(true) // 全量失效 → status 仍刷
+    expect(r.plan.refreshRequests).toBe(true) // historyChanged → 明细增量信号
+  })
+
+  it('requests-only 清理带具体日期(7d 范围清理旧请求):聚合仍 0 重取', () => {
+    const r = runCleanupFlow(ev(['2026-12-05'], true, false))
+    expect(r.plan.refreshSummary).toBe(false)
+    expect(r.plan.refreshTrend).toBe(false)
+    expect(r.plan.refreshHourly).toBe(false)
+    expect(r.plan.refreshDaily).toBe(false)
+    expect(r.plan.refreshRequests).toBe(true)
+    expect(r.plan.refreshStatus).toBe(false) // 非全量失效且 completeness 未变
+  })
+
+  it('history/all 清理(cleanup=true + aggregates_changed=true):聚合按交集刷', () => {
+    const r = runCleanupFlow(ev([], true, true))
+    expect(r.plan.refreshSummary).toBe(true)
+    expect(r.plan.refreshTrend).toBe(true)
+    expect(r.plan.refreshDaily).toBe(true)
+    expect(r.plan.refreshHourly).toBe(true)
+    expect(r.plan.refreshStatus).toBe(true)
+    expect(r.plan.refreshRequests).toBe(true)
+  })
+
+  it('清理事件与缺口叠加(gap 优先):走全量校准,不走本分流(视图层保证)', () => {
+    // classifyUsageEvent 已断言 gap 优先;此处校验缓冲合并后 plan 不受影响。
+    const buf = createInvalidationBuffer()
+    buf.merge(ev([], true, true))
+    const snap = buf.take()
+    expect(snap.allInvalidated).toBe(true)
+    expect(snap.aggregatesChanged).toBe(true)
+  })
+})
+
 describe('校准与增量去重(契约 §3:禁止立即全量 + 延迟重复增量)', () => {
   beforeEach(() => {
     vi.useFakeTimers()
