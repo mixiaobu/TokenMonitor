@@ -26,7 +26,9 @@ import (
 const EventType = "usage_updated"
 
 // UsageUpdatedFields 携带一次发布的事变内容（提交侧已知的事实）；
-// revision 与 updated_at 由 Notifier.Emit 自动填充。
+// revision 与 updated_at 由 Notifier.Emit 自动填充，from_revision 由
+// Emit 填为本帧 revision（单事件 from=rev；合并槽的覆盖起点由 SSE hub
+// 维护，Notifier 不感知槽）。
 type UsageUpdatedFields struct {
 	// AffectedDates 是受影响的本地自然日（YYYY-MM-DD）。
 	AffectedDates []string
@@ -36,6 +38,14 @@ type UsageUpdatedFields struct {
 	ChangedBuckets []model.UsageBucketKey
 	// RequestHistoryChanged 表示 request_log 变化（明细表需要刷新）。
 	RequestHistoryChanged bool
+	// AggregatesChanged 表示本次提交改动了 daily_usage/usage_hourly
+	// （v1.0.2 契约 §2）：通道A 增量提交与清理 history/all = true；
+	// 仅明细提交（通道B 行、清理 requests-only）= false。
+	AggregatesChanged bool
+	// Cleanup 表示本次提交来自清理事务（v1.0.2 §2 追加裁定）：清理删除
+	// request_log/聚合行，affected_dates 无法与普通通道提交区分，客户端
+	// 据此强制全量重取（不论当前页/排序）。采集器通道提交恒 false。
+	Cleanup bool
 	// Completeness 是今日完整性（complete | partial | estimated_time）；
 	// 空串 → 事件省略该字段。
 	Completeness string
@@ -82,12 +92,14 @@ func (n *Notifier) NotifyUsageUpdated(f api.UsageUpdateFields) int64 {
 		Today:                 f.Today,
 		ChangedBuckets:        convertBucketKeys(f.ChangedBuckets),
 		RequestHistoryChanged: f.RequestHistoryChanged,
+		AggregatesChanged:     f.AggregatesChanged,
+		Cleanup:               f.Cleanup,
 		Completeness:          f.Completeness,
 	})
 }
 
-// Emit 组装 model.UsageUpdatedEvent（自动填 revision/updated_at）并发布
-// collector.Event{Type: "usage_updated"}，返回发布的 revision。
+// Emit 组装 model.UsageUpdatedEvent（自动填 revision/from_revision/updated_at）
+// 并发布 collector.Event{Type: "usage_updated"}，返回发布的 revision。
 // 未接监听器时为空操作（不消耗 revision，返回 0）。切片字段为 nil 时
 // 规范化为空数组，保证 JSON 侧永远是数组而非 null。
 // 取号与广播在同一临界区内：并发调用下 revision 顺序即广播顺序。
@@ -102,12 +114,17 @@ func (n *Notifier) Emit(f UsageUpdatedFields) int64 {
 	defer n.emitMu.Unlock()
 	rev := n.revision.Add(1)
 	ev := model.UsageUpdatedEvent{
-		Revision:              rev,
+		Revision: rev,
+		// 单事件直通语义：本帧覆盖 from = rev（契约 v1.0.2 §2）。
+		// 合并槽的 coveredFrom 由 SSE hub 在合并路径维护。
+		FromRevision:          rev,
 		UpdatedAt:             time.Now().UnixMilli(),
 		AffectedDates:         emptyIfNilStrings(f.AffectedDates),
 		Today:                 f.Today,
 		ChangedBuckets:        emptyIfNilBuckets(f.ChangedBuckets),
 		RequestHistoryChanged: f.RequestHistoryChanged,
+		AggregatesChanged:     f.AggregatesChanged,
+		Cleanup:               f.Cleanup,
 		Completeness:          f.Completeness,
 	}
 	l.OnCollectorEvent(collector.Event{Type: EventType, Data: ev})

@@ -90,11 +90,13 @@ func (c *BasaltCollector) chATick(now time.Time) {
 		c.chALastDeltaAt = now.UnixMilli()
 		// 通道A 有实际增量落库（daily_usage/usage_hourly 已提交）→
 		// usage_updated：changed_buckets=本次落库的小时桶，
-		// affected_dates=涉及日，request_history_changed=false。
+		// affected_dates=涉及日，request_history_changed=false，
+		// aggregates_changed=true（聚合表确有改动，v1.0.2 契约 §2）。
 		// first_observation/no_change 无聚合变化，不发布。
 		c.queueUsageEmission(usageEmission{
-			days:    res.Days,
-			buckets: res.ChangedBuckets,
+			days:              res.Days,
+			buckets:           res.ChangedBuckets,
+			aggregatesChanged: true,
 		})
 	case storage.OutcomeCounterReset:
 		// storage recorded a usage_gaps(counter_reset) and re-baselined; the

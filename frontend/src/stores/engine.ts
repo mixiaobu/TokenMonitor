@@ -71,8 +71,10 @@ export const useEngineStore = defineStore('engine', () => {
   /** 最近一次引擎数据到达时刻(Unix ms;engine/snapshot 事件驱动;0 → 从未)。 */
   const lastEngineEventAt = ref(0)
   // ---- revision 缺口(契约 v1.0.2 §2)----
-  /** 最近一个事件是否带 revision 缺口(rev > 已应用+1):用量页据此触发完整校准。
-   *  与 lastUsageEvent 同帧写入,消费方随 usageRevision watch 一并读取。 */
+  /** 最近一个事件是否带真缺口(rev > 已应用+1 且 from_revision > 已应用+1,
+   *  即覆盖起点本身在缺口之后):用量页据此触发完整校准。合并帧连续覆盖
+   *  (from_revision <= 已应用+1)不算缺口。与 lastUsageEvent 同帧写入,
+   *  消费方随 usageRevision watch 一并读取。 */
   const usageGapPending = ref(false)
   /** SSE 传输层连接状态(onopen/onclose 驱动)。 */
   const streamConnected = ref(false)
@@ -303,9 +305,18 @@ export const useEngineStore = defineStore('engine', () => {
       onUsageUpdated(d) {
         // 仅当 revision 大于已应用最大值才应用(乱序/重复/重启后旧帧丢弃)。
         if (d.revision <= usageRevision.value) return
-        // 缺口检测(契约 §2):rev > 已应用+1 → 中间帧未观测(慢客户端丢帧/服务端异常),
-        // 置位供用量页除应用本事件外额外触发一次完整校准;连续 +1 只走增量。
-        usageGapPending.value = d.revision > usageRevision.value + 1
+        // 缺口检测(契约 v1.0.2 §2):rev > 已应用+1 说明中间帧未观测
+        // (慢客户端丢帧/服务端异常)。from_revision 是本帧实际覆盖的最小
+        // revision,据此区分两种情形:
+        //   - from_revision <= 已应用+1:本帧覆盖延展回了缺口之前
+        //     (服务端合并槽连续覆盖,from=首帧、rev=最新)→ 仅增量;
+        //   - from_revision > 已应用+1:覆盖起点本身在缺口之后 → 真缺口,
+        //     置校准标志(缺口不靠 min/max 伪装连续)。
+        // 旧后端不发 from_revision → 按 revision 处理(单事件语义,
+        // 与旧版 rev > applied+1 判定一致)。
+        const fromRevision = d.from_revision ?? d.revision
+        usageGapPending.value =
+          d.revision > usageRevision.value + 1 && fromRevision > usageRevision.value + 1
         usageRevision.value = d.revision
         lastUsageEvent.value = d
         usageUpdatedAt.value = d.updated_at || Date.now()

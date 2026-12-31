@@ -53,6 +53,12 @@ func TestPartialEndpointFailureEmitsEngineEvent(t *testing.T) {
 		t.Errorf("partial 事件 LastError = %q，want 含「部分接口不可用」", msg)
 	}
 
+	// 平滑预热消费：受控时钟大步进会让旧采样滑出 3s 平滑窗（速度由有值变 nil），
+	// 签名随之再变一次——先消费该事件再断言稳态静默（实时 1s tick 无此预热：
+	// 采样始终在窗内，签名只随真实可观测变化移动）。
+	clk.Advance(4 * time.Second)
+	_ = tick(t, c, clk.Now())
+
 	// 稳态 partial：同样的失败重复出现 → 不重复发射（错误文本无时变成分，
 	// 签名不动；契约 §7「单次失败不翻转」的服务端对应物）。
 	clk.Advance(3 * time.Second) // 越过第二轮退避（2s）→ slots 确实重fetch 并再次失败
@@ -61,9 +67,13 @@ func TestPartialEndpointFailureEmitsEngineEvent(t *testing.T) {
 	}
 
 	// 恢复：/slots 重新健康 → partial → online，engine 事件照发、LastError 清空。
+	// 循环等待而非固定步进：失败退避可能已升级，固定 2s 不一定覆盖下次 fetch 时点。
 	fe.ForceStatus("/slots", 0)
-	clk.Advance(2 * time.Second)
-	st, ok = engineEventOf(tick(t, c, clk.Now()))
+	ok = false
+	for i := 0; i < 10 && !ok; i++ {
+		clk.Advance(1 * time.Second)
+		st, ok = engineEventOf(tick(t, c, clk.Now()))
+	}
 	if !ok {
 		t.Fatal("slots 恢复（partial→online）未发射 engine 事件——客户端将带着过期的失败原因停留")
 	}
@@ -74,7 +84,9 @@ func TestPartialEndpointFailureEmitsEngineEvent(t *testing.T) {
 		t.Errorf("恢复后 LastError = %q，want nil", *st.LastError)
 	}
 
-	// 稳态 online：不重复发射。
+	// 稳态 online：不重复发射（同上有平滑预热消费）。
+	clk.Advance(4 * time.Second)
+	_ = tick(t, c, clk.Now())
 	clk.Advance(3 * time.Second)
 	if st2, ok := engineEventOf(tick(t, c, clk.Now())); ok {
 		t.Errorf("稳态 online 重复发射 engine 事件: %+v", st2)

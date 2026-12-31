@@ -183,10 +183,14 @@ export interface UsageBucketKey {
   hour: number
 }
 
-/** SSE usage_updated 事件(契约 v1.0.1 §2):统计事务成功提交后发布;
+/** SSE usage_updated 事件(契约 v1.0.1 §2 / v1.0.2 §2):统计事务成功提交后发布;
  *  revision 进程内单调递增,前端按 revision 守卫丢弃乱序/重复/重启后旧帧。 */
 export interface UsageUpdatedEvent {
   revision: number
+  /** 本帧覆盖的最小 revision(v1.0.2 §2):单事件 = revision;合并帧连续覆盖时
+   *  小于 revision,真实缺口时等于 revision(覆盖起点已重置,不伪装连续)。
+   *  旧后端缺省 → 按 revision 处理(单事件语义)。 */
+  from_revision?: number
   updated_at: number
   /** 受影响的本地自然日 YYYY-MM-DD(清理类事件可为空数组)。 */
   affected_dates: string[]
@@ -196,6 +200,16 @@ export interface UsageUpdatedEvent {
   changed_buckets: UsageBucketKey[]
   /** request_log 是否变化(明细表需要刷新)。 */
   request_history_changed: boolean
+  /** 本次提交是否改动 daily_usage/usage_hourly(v1.0.2 §2):通道A 提交与
+   *  清理 history/all = true;仅明细提交(通道B 行、清理 requests-only)= false;
+   *  合并帧取窗口内任一帧为真即真(OR)。旧后端缺省 → 按 true 处理
+   *  (保守,等价旧行为:聚合照常刷新)。 */
+  aggregates_changed?: boolean
+  /** 本帧是否来自清理事务(v1.0.2 §2 追加裁定):清理删除 request_log/聚合行,
+   *  affected_dates 无法与普通通道提交区分。消费规则:cleanup===true → 强制类
+   *  (不论当前页/排序强制重取,已删记录不得继续显示);合并帧取窗口内任一帧
+   *  为真即真(OR)。旧后端缺省 → 按 false 处理(无清理可识别)。false 省略序列化。 */
+  cleanup?: boolean
   /** 今日完整性;不可得 → 缺省。 */
   completeness?: UsageCompleteness
 }

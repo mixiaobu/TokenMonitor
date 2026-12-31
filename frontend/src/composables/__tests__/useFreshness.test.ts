@@ -262,7 +262,7 @@ describe('engine store(跨天 §4 / 缺口 §2 / 基线 §3)', () => {
     // 连续 +1:只走增量
     lastEs().emit('usage_updated', { revision: 101, updated_at: 1, affected_dates: ['2026-12-30'], today: null, changed_buckets: [], request_history_changed: false })
     expect(store.usageGapPending).toBe(false)
-    // 缺口:103 > 101+1 → 102 未观测
+    // 缺口:103 > 101+1 → 102 未观测(无 from_revision 的旧后端按 rev 判定)
     lastEs().emit('usage_updated', { revision: 103, updated_at: 2, affected_dates: ['2026-12-29'], today: null, changed_buckets: [], request_history_changed: false })
     expect(store.usageGapPending).toBe(true)
     expect(store.usageRevision).toBe(103)
@@ -274,6 +274,34 @@ describe('engine store(跨天 §4 / 缺口 §2 / 基线 §3)', () => {
     lastEs().emit('usage_updated', { revision: 99, updated_at: 0, affected_dates: [], today: null, changed_buckets: [], request_history_changed: false })
     expect(store.usageRevision).toBe(104)
     expect(store.usageGapPending).toBe(false)
+    store.teardown()
+  })
+
+  it('from_revision 缺口判定:合并帧连续覆盖不校准;覆盖起点在缺口后才校准(契约 v1.0.2 §2)', async () => {
+    const store = await freshStore()
+    lastEs().emit('hello', { demo_mode: false, engine_interval_ms: 1000, hardware_interval_ms: 2000, usage_revision: 100, server_today: '2026-12-30' })
+    // 基线 applied=100。合并帧 rev=104 但 from_revision=101:覆盖 [101..104]
+    // 连续延展回了缺口之前(服务端合并槽 from=首帧、rev=最新)→ 仅增量,不校准。
+    // (旧规则 rev > applied+1 会误判为缺口。)
+    lastEs().emit('usage_updated', { revision: 104, from_revision: 101, updated_at: 1, affected_dates: ['2026-12-30'], today: null, changed_buckets: [], request_history_changed: false, aggregates_changed: true })
+    expect(store.usageGapPending).toBe(false)
+    expect(store.usageRevision).toBe(104)
+    expect(store.lastUsageEvent?.aggregates_changed).toBe(true)
+    // 真缺口:rev=107 且 from_revision=107——覆盖起点本身在已应用(104)之后,
+    // 105/106 丢失且未被覆盖 → 置校准标志。
+    lastEs().emit('usage_updated', { revision: 107, from_revision: 107, updated_at: 2, affected_dates: [], today: null, changed_buckets: [], request_history_changed: false, aggregates_changed: false })
+    expect(store.usageGapPending).toBe(true)
+    expect(store.usageRevision).toBe(107)
+    // 缺口后恢复连续:rev=108 且 from_revision=101(覆盖含缺口段)→ 不再置位。
+    lastEs().emit('usage_updated', { revision: 108, from_revision: 101, updated_at: 3, affected_dates: [], today: null, changed_buckets: [], request_history_changed: false, aggregates_changed: true })
+    expect(store.usageGapPending).toBe(false)
+    // 边界:from_revision == applied+1(覆盖恰从缺口后第一帧开始)→ 不算缺口。
+    lastEs().emit('usage_updated', { revision: 110, from_revision: 109, updated_at: 4, affected_dates: [], today: null, changed_buckets: [], request_history_changed: false })
+    expect(store.usageGapPending).toBe(false)
+    // 边界:from_revision == applied+2(覆盖从缺口后第二帧开始,applied=110,
+    // from=112 > 111)→ 真缺口。
+    lastEs().emit('usage_updated', { revision: 112, from_revision: 112, updated_at: 5, affected_dates: [], today: null, changed_buckets: [], request_history_changed: false })
+    expect(store.usageGapPending).toBe(true)
     store.teardown()
   })
 

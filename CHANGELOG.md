@@ -36,9 +36,9 @@
 
 ### 已知问题
 
-- 缺口校准的 SFC 级接线无组件级测试(vitest 无 jsdom,store 级已覆盖)。
+- 缺口校准的 SFC 级接线由浏览器级组件测试覆盖(`scripts/v102-components.mjs` 用例⑦,Playwright);vitest 仍无 jsdom,store 级单独覆盖。
 - 卸载后在途请求不主动取消(未引入 AbortController),跑完后由 disposed+seq 双守卫丢弃、不写已卸载组件 ref。
-- internal/app 套件时长 >10min(15 场景矩阵约 815s),CI 以 -timeout 30m/45m 覆盖。
+- internal/app 长套件(15 场景矩阵约 815s)以 `TM_V102_FULL=1` opt-in(日常默认 342s);发布工作流传 `full_v102: true` 保持完整验证,CI 以 -timeout 30m/45m 覆盖。
 
 ## [1.0.1] - 2026-12-30
 

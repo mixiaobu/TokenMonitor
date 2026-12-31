@@ -12,6 +12,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
+import { goExe } from './v102-e2e-lib.mjs';
 
 const require = createRequire(fileURLToPath(new URL('../frontend/package.json', import.meta.url)));
 const { chromium } = require('playwright');
@@ -35,7 +36,7 @@ if (!fs.existsSync(path.join(distDir, 'index.html'))) {
 // 构建服务器 exe（一次）。
 const exePath = path.join(root, 'tests', '.v102-http-server-' + process.pid + '.exe');
 await new Promise((resolve, reject) => {
-  const b = spawn('go', ['build', '-o', exePath, './tests/v102-dom-server'], { cwd: root, stdio: 'inherit' });
+  const b = spawn(goExe, ['build', '-o', exePath, './tests/v102-dom-server'], { cwd: root, stdio: 'inherit' });
   b.on('exit', code => (code === 0 ? resolve() : reject(new Error('go build 失败'))));
 });
 

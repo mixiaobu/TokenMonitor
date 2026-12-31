@@ -370,12 +370,13 @@ func TestEnginePrefersEngineTokSOverEverything(t *testing.T) {
 }
 
 func TestEngineCompletionTimeDecodeSample(t *testing.T) {
-	// requests[].decode_tok_s is a completion-time raw sample: used when no
-	// real-time sample exists.
+	// requests[].decode_tok_s is a completion-time raw sample: used when the
+	// engine is GENERATING but no real-time sample exists. Idle must NOT reuse
+	// it (otherwise the ring holds one stale rate forever → flat chart line).
 	e := NewEngine()
 	body := []byte(`{
       "engine":{"model":"test-model","commit":"abc123"},
-      "live":{"state":"idle","generated":0},
+      "live":{"state":"generating","generated":0},
       "requests":[{"id":"r_0001","slot":0,"time":1767268700,"duration_s":1,"finish":"stop",
                    "prompt_tokens":100,"reused":0,"output_tokens":88,"decode_tok_s":88}],
       "totals":{"since":1000,"requests":1},
@@ -387,6 +388,38 @@ func TestEngineCompletionTimeDecodeSample(t *testing.T) {
 	pts := e.Throughput()
 	if len(pts) != 1 || pts[0].DecodeTokS == nil || *pts[0].DecodeTokS != 88 {
 		t.Fatalf("completion-time decode sample = %+v", pts)
+	}
+}
+
+// TestEngineIdleDoesNotReuseCompletionSample 空闲（online + live 段存在）时
+// 完成时采样回退不生效：吞吐环渲染 0 tok/s（规则 G），prefill 无报告保持 nil。
+// 回归保护：空闲复用过期速率会让图表出现永不衰减的平线。
+func TestEngineIdleDoesNotReuseCompletionSample(t *testing.T) {
+	e := NewEngine()
+	body := []byte(`{
+      "engine":{"model":"test-model","commit":"abc123"},
+      "live":{"state":"idle","generated":0},
+      "requests":[{"id":"r_0001","slot":0,"time":1767268700,"duration_s":1,"finish":"stop",
+                   "prompt_tokens":100,"reused":0,"output_tokens":88,"decode_tok_s":88,
+                   "prompt_ms":500}],
+      "totals":{"since":1000,"requests":1},
+      "started":1767268000
+    }`)
+	if _, _, err := e.OnMetrics(body, testNow); err != nil {
+		t.Fatal(err)
+	}
+	pts := e.Throughput()
+	if len(pts) != 1 {
+		t.Fatalf("ring points = %d, want 1", len(pts))
+	}
+	if pts[0].DecodeTokS == nil || *pts[0].DecodeTokS != 0 {
+		t.Fatalf("idle decode = %v, want 0 (completion sample must not leak)", pts[0].DecodeTokS)
+	}
+	if pts[0].PrefillTokS != nil {
+		t.Fatalf("idle prefill = %v, want nil (no report, no completion fallback)", pts[0].PrefillTokS)
+	}
+	if e.Live().DecodeTokS == nil || *e.Live().DecodeTokS != 0 {
+		t.Fatalf("live decode = %v, want 0", e.Live().DecodeTokS)
 	}
 }
 

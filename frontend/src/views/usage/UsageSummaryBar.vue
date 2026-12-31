@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 用量摘要条 — 任务书 §6 / design-system §6:横向六列,列间 1px 竖细分割线,padding 16px 0;每列 StatLine。
+// 用量摘要条 — design-system §6:横向六列,列间 1px 竖细分割线,padding 16px 0;每列 StatLine。
 // 六列:总 Token / 输入 / 输出 / 缓存命中 / 请求次数 / 日均(单日范围→平均每次请求)。
 // 口径诚实(冻结文档 §3.3/§11):
 // - 缓存命中 = 输入的子集,不重复堆叠/相加;副标显示命中率 = Σcached/Σinput(原始值 ×100,2 位小数),

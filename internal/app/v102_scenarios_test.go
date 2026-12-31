@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -237,10 +238,21 @@ func (r *scenarioRig) summarize(t *testing.T, label string) {
 // 矩阵运行器
 // ---------------------------------------------------------------------------
 
-// TestV102Scenarios_Matrix 任务书 §12：15 场景 × 1/3/5 客户端。
-// 长场景（①②③，60s 停留）与短场景（其余，10s）分时长。
-func TestV102Scenarios_Matrix(t *testing.T) {
-	scenarios := []struct {
+// v102FullEnabled：v102 长套件（全量矩阵 + 基线测量）的发布级开关。
+// 普通提交不机械重跑 ~14min 的全量矩阵（契约 §7）：默认只跑
+// TestV102Scenarios_Quick（短场景 × 1 客户端）；设置 TM_V102_FULL=1
+// 时运行全量矩阵与基线测量（发布工作流经 quality.yml 输入接线）。
+const v102FullEnv = "TM_V102_FULL"
+
+func v102FullEnabled() bool { return os.Getenv(v102FullEnv) == "1" }
+
+// v102ScenarioList 15 场景定义（long = 60s 停留长场景）。
+func v102ScenarioList() []struct {
+	name string
+	long bool
+	fn   func(t *testing.T, rig *scenarioRig, dur time.Duration)
+} {
+	return []struct {
 		name string
 		long bool
 		fn   func(t *testing.T, rig *scenarioRig, dur time.Duration)
@@ -261,6 +273,16 @@ func TestV102Scenarios_Matrix(t *testing.T) {
 		{"14_日期范围快速切换", false, scenarioRangeSwitch},
 		{"15_多客户端不同页面", false, scenarioMultiPageClients},
 	}
+}
+
+// TestV102Scenarios_Matrix 任务书 §12：15 场景 × 1/3/5 客户端。
+// 长场景（①②③，60s 停留）与短场景（其余，10s）分时长。
+// 发布级长套件（~14min）：TM_V102_FULL=1 时运行（契约 §7 长套件拆分）。
+func TestV102Scenarios_Matrix(t *testing.T) {
+	if !v102FullEnabled() {
+		t.Skip("v102 全量矩阵为发布级长套件（~14min）：设置 TM_V102_FULL=1 启用；日常回归由 TestV102Scenarios_Quick 覆盖短场景")
+	}
+	scenarios := v102ScenarioList()
 	for _, sc := range scenarios {
 		sc := sc
 		for _, n := range []int{1, 3, 5} {
@@ -275,6 +297,22 @@ func TestV102Scenarios_Matrix(t *testing.T) {
 				rig.summarize(t, fmt.Sprintf("%s/%dc", sc.name, n))
 			})
 		}
+	}
+}
+
+// TestV102Scenarios_Quick 短场景 × 1 客户端（~95s）：普通提交的场景级回归
+// 覆盖（契约 §7：全量矩阵拆为发布级 opt-in，短场景语义保留在日常门禁）。
+func TestV102Scenarios_Quick(t *testing.T) {
+	for _, sc := range v102ScenarioList() {
+		sc := sc
+		if sc.long {
+			continue // 60s 停留长场景仅全量矩阵覆盖
+		}
+		t.Run(sc.name, func(t *testing.T) {
+			rig := newScenarioRig(t, 1)
+			sc.fn(t, rig, scenarioShort)
+			rig.summarize(t, sc.name)
+		})
 	}
 }
 
@@ -370,7 +408,14 @@ func scenarioStats100ms(t *testing.T, rig *scenarioRig, dur time.Duration) {
 		}
 		rig.col.Tick(time.Now())
 	}
-	time.Sleep(2 * time.Second) // 等末帧（基线观测：可能 >800ms）
+	// 末帧送达：事件同步等待最终 revision（取代固定 2s 尾等——基线观测曾见
+	// 末帧 >800ms 落后；健康系统毫秒级收敛，末帧丢失仍按 5s 超时检出）。
+	finalRev := rig.env.Notifier.CurrentRevision()
+	for _, rec := range rig.recs {
+		if !waitForRevision(rec, finalRev, 5*time.Second) {
+			t.Errorf("末帧未送达：等待 rev>=%d 超时", finalRev)
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -394,7 +439,13 @@ func scenarioRequestsHighFreq(t *testing.T, rig *scenarioRig, dur time.Duration)
 		rig.col.historyChanged = true
 		rig.col.Tick(time.Now())
 	}
-	time.Sleep(2 * time.Second)
+	// 末帧送达：事件同步等待最终 revision（同 scenarioStats100ms）。
+	finalRev := rig.env.Notifier.CurrentRevision()
+	for _, rec := range rig.recs {
+		if !waitForRevision(rec, finalRev, 5*time.Second) {
+			t.Errorf("末帧未送达：等待 rev>=%d 超时", finalRev)
+		}
+	}
 	raw := openRawSQL(t, rig.env.DB.Path())
 	var n int64
 	if err := raw.QueryRow(`SELECT COUNT(*) FROM request_log`).Scan(&n); err != nil {

@@ -1,8 +1,19 @@
-/* 基础样式 — reset、全局基线与 Phase 1.5 溢出守则(spec §4) */
+/* 基础样式 — reset、全局基线与溢出守则 */
 *,
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+/* 隐藏滚动条但保留可滚动性（用户要求：滚动条视觉噪音）。
+   Firefox 走 scrollbar-width；Chromium/WebKit 走 ::-webkit-scrollbar。 */
+*,
+*::before,
+*::after {
+  scrollbar-width: none;
+}
+*::-webkit-scrollbar {
+  display: none;
 }
 
 html,

@@ -79,6 +79,7 @@ func TestEmitWithoutListenerKeepsRevision(t *testing.T) {
 }
 
 // TestEmitFillsFields：Emit 自动填 revision/updated_at（提交完成时刻），
+// from_revision 填为本帧 revision（单事件 from=rev，契约 v1.0.2 §2），
 // 其余字段原样透传；nil 切片规范化为空数组（JSON 侧不出现 null）。
 func TestEmitFillsFields(t *testing.T) {
 	n := NewNotifier()
@@ -92,6 +93,8 @@ func TestEmitFillsFields(t *testing.T) {
 		Today:                 &today,
 		ChangedBuckets:        []model.UsageBucketKey{{Day: "2026-12-30", Hour: 14}},
 		RequestHistoryChanged: true,
+		AggregatesChanged:     true,
+		Cleanup:               true,
 		Completeness:          "complete",
 	})
 	after := time.Now().UnixMilli()
@@ -118,6 +121,15 @@ func TestEmitFillsFields(t *testing.T) {
 	if !ev.RequestHistoryChanged {
 		t.Error("request_history_changed = false，want true")
 	}
+	if !ev.AggregatesChanged {
+		t.Error("aggregates_changed = false，want true（透传）")
+	}
+	if !ev.Cleanup {
+		t.Error("cleanup = false，want true（透传）")
+	}
+	if ev.FromRevision != ev.Revision {
+		t.Errorf("from_revision = %d，want %d（单事件 from=rev）", ev.FromRevision, ev.Revision)
+	}
 	if ev.Completeness != "complete" {
 		t.Errorf("completeness = %q，want complete", ev.Completeness)
 	}
@@ -133,6 +145,8 @@ func TestNotifyUsageUpdatedAdaptsAPIFields(t *testing.T) {
 		AffectedDates:         []string{"2026-12-30"},
 		ChangedBuckets:        []api.UsageBucketKey{{Day: "2026-12-30", Hour: 9}},
 		RequestHistoryChanged: true,
+		AggregatesChanged:     true,
+		Cleanup:               true,
 		Completeness:          "partial",
 	})
 	if rev != 1 {
@@ -153,6 +167,15 @@ func TestNotifyUsageUpdatedAdaptsAPIFields(t *testing.T) {
 	}
 	if !ev.RequestHistoryChanged || ev.Completeness != "partial" {
 		t.Errorf("request_history_changed/completeness = %v/%q", ev.RequestHistoryChanged, ev.Completeness)
+	}
+	if !ev.AggregatesChanged {
+		t.Error("aggregates_changed = false，want true（api 字段转换透传）")
+	}
+	if !ev.Cleanup {
+		t.Error("cleanup = false，want true（api 字段转换透传）")
+	}
+	if ev.FromRevision != ev.Revision {
+		t.Errorf("from_revision = %d，want %d（单事件 from=rev）", ev.FromRevision, ev.Revision)
 	}
 
 	// 未接线 → 返回 0 且不消耗 revision。
@@ -182,8 +205,8 @@ func TestJSONShape(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 	for _, key := range []string{
-		"revision", "updated_at", "affected_dates", "today",
-		"changed_buckets", "request_history_changed",
+		"revision", "from_revision", "updated_at", "affected_dates", "today",
+		"changed_buckets", "request_history_changed", "aggregates_changed",
 	} {
 		if _, ok := doc[key]; !ok {
 			t.Errorf("JSON 缺少字段 %q: %s", key, raw)
@@ -192,6 +215,10 @@ func TestJSONShape(t *testing.T) {
 	if _, ok := doc["completeness"]; ok {
 		t.Errorf("completeness 为空时应省略: %s", raw)
 	}
+	// cleanup omitempty：false 无意义 → 省略（v1.0.2 §2 追加裁定）。
+	if _, ok := doc["cleanup"]; ok {
+		t.Errorf("cleanup=false 时应省略: %s", raw)
+	}
 	for _, key := range []string{"affected_dates", "changed_buckets"} {
 		if string(doc[key]) != "[]" {
 			t.Errorf("%s = %s，want []（数组不得为 null）", key, doc[key])
@@ -199,6 +226,21 @@ func TestJSONShape(t *testing.T) {
 	}
 	if string(doc["today"]) != "null" {
 		t.Errorf("today = %s，want null（不可得）", doc["today"])
+	}
+
+	// cleanup=true 时必须携带（客户端按存在性消费）。
+	l.events = nil
+	n.Emit(UsageUpdatedFields{Cleanup: true})
+	raw2, err := json.Marshal(l.events[0])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var doc2 map[string]json.RawMessage
+	if err := json.Unmarshal(raw2, &doc2); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if string(doc2["cleanup"]) != "true" {
+		t.Errorf("cleanup = %s，want true（清理事务必须携带）", doc2["cleanup"])
 	}
 }
 

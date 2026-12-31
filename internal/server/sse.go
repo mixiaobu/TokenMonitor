@@ -26,9 +26,12 @@ import (
 //     latest-wins per frame, EXCEPT usage_updated, whose pending slot keeps
 //     a decoded payload that arriving frames MERGE into (contract §2:
 //     affected_dates union with full-invalidation stickiness, changed_buckets
-//     union, request_history_changed OR, latest scalar fields win) — a
-//     coalesced window must not drop the dates/buckets of the frames it
-//     absorbed.
+//     union, request_history_changed OR, aggregates_changed OR, cleanup OR,
+//     latest scalar fields win) — a coalesced window must not drop the
+//     dates/buckets of
+//     the frames it absorbed. The slot also tracks revision coverage
+//     (from_revision): contiguous frames extend coverage, a gap resets the
+//     coverage start — the merged frame never fakes continuity (v1.0.2 §2).
 type SSEHub struct {
 	mu        sync.Mutex
 	clients   map[chan []byte]struct{}
@@ -324,8 +327,14 @@ func (h *SSEHub) onUsageUpdated(typ string, next model.UsageUpdatedEvent) {
 				ChangedBuckets: append([]model.UsageBucketKey(nil), next.ChangedBuckets...),
 				Today:          next.Today,
 				Completeness:   next.Completeness,
-				Revision:       next.Revision,
-				UpdatedAt:      next.UpdatedAt,
+				// coveredFrom = 首帧 revision（契约 v1.0.2 §2）：槽的覆盖
+				// 起点。生产路径单事件恒 from=rev（Notifier.Emit 统一填），
+				// 此处显式取 Revision 以免依赖上游填值。
+				FromRevision:      next.Revision,
+				AggregatesChanged: next.AggregatesChanged,
+				Cleanup:           next.Cleanup,
+				Revision:          next.Revision,
+				UpdatedAt:         next.UpdatedAt,
 			}
 		} else {
 			mergeUsageUpdated(h.pendUsage, next)
@@ -355,8 +364,25 @@ func (h *SSEHub) onUsageUpdated(typ string, next model.UsageUpdatedEvent) {
 //     empty (a later date-specific frame must not downgrade it);
 //   - changed_buckets: union, deduplicated by (day, hour);
 //   - request_history_changed: logical OR;
+//   - aggregates_changed: logical OR (v1.0.2 §2) — a window may absorb both
+//     aggregate-changing (channel-A / history-all) and detail-only (channel-B
+//     / requests-only) commits; "any frame changed aggregates" is exactly
+//     what the client needs to know to refresh aggregates. Latest-wins would
+//     wrongly report false for an A-then-B ordering (aggregates DID change
+//     inside the window), while OR is never wrong in the other direction:
+//     false only when NO frame in the window touched aggregates;
+//   - cleanup: logical OR (v1.0.2 §2 追加裁定) — a window that absorbed any
+//     cleanup commit must stay flagged as cleanup, or clients on a non-first
+//     page would keep showing deleted records (same policy as
+//     aggregates_changed);
+//   - from_revision (v1.0.2 §2): next.Revision == pending.Revision+1 extends
+//     coverage (coveredFrom stays); otherwise the coverage start RESETS to
+//     next.Revision — the gap in between is real and must not be faked into
+//     continuity by min/max, so clients can tell "merged contiguous" from
+//     "frames lost" via from_revision vs their applied revision;
 //   - today / completeness / revision / updated_at: the arriving (latest)
-//     frame wins.
+//     frame wins (the Notifier serializes emission under emitMu, so frames
+//     reach the hub in ascending revision order).
 //
 // The caller holds mu; `pending` is never aliased by the incoming frame's
 // slices (the pending slot copies on creation, unions allocate fresh).
@@ -370,6 +396,19 @@ func mergeUsageUpdated(pending *model.UsageUpdatedEvent, next model.UsageUpdated
 	}
 	pending.ChangedBuckets = mergeUsageBuckets(pending.ChangedBuckets, next.ChangedBuckets)
 	pending.RequestHistoryChanged = pending.RequestHistoryChanged || next.RequestHistoryChanged
+	pending.AggregatesChanged = pending.AggregatesChanged || next.AggregatesChanged
+	// cleanup 取 OR（与 aggregates_changed 同策略，v1.0.2 §2 追加裁定）：
+	// 窗口内任一帧来自清理事务，合并帧即 cleanup=true——客户端据此强制
+	// 全量重取，漏报会让已删记录留在非首页视图中。
+	pending.Cleanup = pending.Cleanup || next.Cleanup
+	if next.Revision == pending.Revision+1 {
+		// 连续覆盖：延展，coveredFrom 不变（合并帧 from=首帧、rev=最新）。
+	} else {
+		// 真实缺口（如 next.Revision > pending.Revision+1）：覆盖起点重置为
+		// 新帧 revision——缺口不靠 min/max 伪装连续，序列化 from=coveredFrom、
+		// rev=最新，客户端按 from > applied+1 判定真缺口。
+		pending.FromRevision = next.Revision
+	}
 	pending.Today = next.Today
 	pending.Completeness = next.Completeness
 	pending.Revision = next.Revision

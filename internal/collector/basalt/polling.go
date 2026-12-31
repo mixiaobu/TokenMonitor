@@ -562,9 +562,10 @@ func (c *BasaltCollector) tick(now time.Time, forward bool) []collector.Event {
 		}
 		// Engine event: connection transition or observable signature change
 		// (mock convention: uptime is NOT part of the signature so it does not
-		// fire every second).
+		// fire every second; speeds ARE part of it——见 engineSigLocked 注释).
 		st := c.enrichedStatusLocked(now)
-		if sig := engineSigLocked(st); c.conn.state.Online() != prevOnline || sig != c.lastEngineSig {
+		dec, pre := c.eng.Smoothed(now)
+		if sig := engineSigLocked(st, dec, pre); c.conn.state.Online() != prevOnline || sig != c.lastEngineSig {
 			c.lastEngineSig = sig
 			events = append(events, collector.Event{Type: "engine", Data: st})
 		}
@@ -607,20 +608,16 @@ func (c *BasaltCollector) tick(now time.Time, forward bool) []collector.Event {
 // DB staging + flush (mock pattern)
 // ---------------------------------------------------------------------------
 
-// engineSigLocked renders the observable engine state that triggers engine
-// events (online / model / version / concurrency / instance anchor / KV
-// bucket / slots presence / last_error).
+// engineSigLocked 引擎事件签名：连接/模型/并发/KV/实例锚/槽位/last_error + 实时速度。
 //
-// LastError is part of the signature (v1.0.2 契约 §7): connection-state
-// transitions that keep Online() constant must still reach clients, because
-// the UI's 部分可用 banner and the failure reason live ONLY on EngineStatus —
-// e.g. online↔partial when a secondary endpoint (/slots) fails/recovers, or
-// an error-kind change inside one offline state. Without it those transitions
-// were silent: clients kept a stale "online" display with no last_error.
-// Steady-state silence is preserved: client.go error texts carry no
-// timestamps/attempt counters, so repeated identical failures render the same
-// message and the signature does not move.
-func engineSigLocked(st model.EngineStatus) string {
+// last_error 入签名：Online() 不变的状态转换（如在线↔部分可用、离线态内错误类型
+// 变化）也必须到达客户端——UI 的部分可用横幅与失败原因只存在于 EngineStatus；
+// 稳态静默保持（client.go 错误文本无时变成分，重复失败签名不动）。
+// 速度入签名是「采集到即更新」的要求：稳定生成期间状态与槽位不变而速度逐 tick
+// 变化，签名不含速度则不发射 engine 事件，前端顶部速度会停留在过期值；空闲时
+// 速度恒定（idle → 0），签名不变，不产生事件风暴。1 位小数与显示精度一致，
+// 避免亚精度抖动。
+func engineSigLocked(st model.EngineStatus, dec, pre *float64) string {
 	part := func(s *string) string {
 		if s == nil {
 			return "-"
@@ -639,9 +636,15 @@ func engineSigLocked(st model.EngineStatus) string {
 	if st.InstanceSince != nil {
 		instSince = *st.InstanceSince
 	}
-	return fmt.Sprintf("%v|%s|%s|%s|kv%d|%d|%v|%s",
+	speed := func(v *float64) string {
+		if v == nil {
+			return "-"
+		}
+		return fmt.Sprintf("%.1f", *v)
+	}
+	return fmt.Sprintf("%v|%s|%s|%s|kv%d|%d|%v|%s|sp%s/%s",
 		st.Online, part(st.Model), part(st.Version), conc, kvUsed,
-		instSince, st.BatchSlots != nil, part(st.LastError))
+		instSince, st.BatchSlots != nil, part(st.LastError), speed(dec), speed(pre))
 }
 
 // queueRowsLocked stages completed-request rows for the flush. Dirty dates
@@ -720,10 +723,16 @@ func (c *BasaltCollector) flushLocked(now time.Time) {
 // usageEmission 是一次已提交的用量变更的排队记录。提交侧（持 c.mu）只登记
 // 事实；排空侧（锁外）补 today/completeness 后经 usageevent 发布——
 // today 聚合是 DB 读，监听器广播也不应持 c.mu。
+//
+// aggregatesChanged（v1.0.2 契约 §2）标记本次提交是否改动
+// daily_usage/usage_hourly：通道A 增量提交 = true；通道B 仅明细提交 = false
+// （零值，构造点无需显式设置）。from_revision 不在此处：Notifier.Emit
+// 统一填单事件 from=rev，合并覆盖由 SSE hub 槽维护（Notifier 不感知槽）。
 type usageEmission struct {
-	days       []string
-	buckets    []model.UsageBucketKey
-	reqHistory bool
+	days              []string
+	buckets           []model.UsageBucketKey
+	reqHistory        bool
+	aggregatesChanged bool
 }
 
 // SetUsageNotifier 接线 usage_updated 发布器（启动阶段调用一次）；
@@ -771,6 +780,7 @@ func (c *BasaltCollector) drainUsageEmissions() {
 			Today:                 today,
 			ChangedBuckets:        e.buckets,
 			RequestHistoryChanged: e.reqHistory,
+			AggregatesChanged:     e.aggregatesChanged,
 			Completeness:          completeness,
 		})
 	}

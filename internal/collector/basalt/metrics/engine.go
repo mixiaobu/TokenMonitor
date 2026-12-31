@@ -503,11 +503,17 @@ func (e *Engine) updateLiveLocked(doc metricsDoc, now time.Time) {
 		// when the engine does not report it — never 0 (degradation §3-17).
 		prefill = doc.Live.PrefillTokS
 	}
+	// 完成时采样回退（decode 与 prefill 共用前提）：仅当引擎**正在生成**时，
+	// 最新已完成请求的自身速率才是合理的补样——空闲时补样会让吞吐环每 tick
+	// 写入同一个过期速率（图表平线），故空闲走 case 4（idle → 0）。
+	generating := doc.Live != nil &&
+		(ls.State == model.PhaseDecoding || ls.State == model.PhasePrefill)
+
 	// Input-speed fallback (§3-9): when live.prefill_tok_s_mean is absent,
 	// the newest COMPLETED request's input speed (prompt − reused) /
 	// (prompt_ms/1000) is the documented completion-time sample. Absent
 	// everywhere → stays nil (never 0).
-	if prefill == nil && len(doc.Requests) > 0 {
+	if prefill == nil && generating && len(doc.Requests) > 0 {
 		r := &doc.Requests[0]
 		if r.PromptTokens != nil && r.Reused != nil && r.PromptMS != nil {
 			if rate, ok := PrefillRate(*r.PromptTokens, *r.Reused, *r.PromptMS); ok {
@@ -544,8 +550,9 @@ func (e *Engine) updateLiveLocked(doc metricsDoc, now time.Time) {
 		}
 	}
 	// Completion-time sample (case 3): the newest completed request's own
-	// decode_tok_s. Applies whenever no real-time sample was produced above.
-	if decode == nil && len(doc.Requests) > 0 && doc.Requests[0].DecodeTokS != nil {
+	// decode_tok_s. Applies only while generating (see generating 注释)——
+	// 空闲时不补样，case 4 渲染 0。
+	if decode == nil && generating && len(doc.Requests) > 0 && doc.Requests[0].DecodeTokS != nil {
 		v := *doc.Requests[0].DecodeTokS
 		decode = &v
 	}

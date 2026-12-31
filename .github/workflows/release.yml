@@ -107,6 +107,20 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File build-release.ps1 -CI -SkipTests
 
+      # 组件级 e2e（v102 发布门禁）：frontend/dist 已由 build-release 产出；
+      # Playwright 需安装 chromium 浏览器二进制（quality 质量门不含 e2e）。
+      - name: Install Playwright chromium
+        shell: pwsh
+        run: pnpm.cmd exec playwright install chromium
+
+      - name: Component e2e (v102 components + perf final)
+        shell: pwsh
+        run: |
+          node scripts/v102-components.mjs --no-rebuild
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/v102-perf-final.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Version consistency (tag == wails.json == EXE VersionInfo == config.go)
         shell: pwsh
         run: |

@@ -85,7 +85,13 @@ const hfPerTick = 1 // 每 Tick 的增量（与延迟测试同口径）
 //
 // 记录型测试：结果写入 tests/baseline-v102.md，硬断言只保留
 // 「最终 revision 收敛 + DB 与事件一致」这类正确性底线。
+//
+// 发布级长套件（~85s）：TM_V102_FULL=1 时运行（契约 §7）；高频正确性
+// 底线由日常门禁的 TestV102Scenarios_Quick（场景 04/05）覆盖。
 func TestV102Base_HighFrequencyUsageEvents(t *testing.T) {
+	if !v102FullEnabled() {
+		t.Skip("v102 基线测量为发布级长套件：设置 TM_V102_FULL=1 启用")
+	}
 	cases := []struct {
 		name     string
 		interval time.Duration
@@ -136,13 +142,14 @@ func runHighFrequencyCase(t *testing.T, interval, duration time.Duration) {
 		}
 	}
 done:
-	// 事件停止后等待越过 SSE 合并窗口（250ms）+ flush tick，收最后一帧。
-	// 等 2s：覆盖「最后一帧是否送达」——50ms 基线曾见末帧落后最终提交
-	// 1 个 revision，加长等待以区分「慢送达」与「末事件丢失」。
-	time.Sleep(2 * time.Second)
+	// 末帧送达：事件同步等待最终 revision（取代固定 2s 尾等——50ms 基线曾见
+	// 末帧落后最终提交 1 个 revision；健康系统毫秒级收敛，末帧丢失仍按 5s 超时检出）。
+	finalRev := env.Notifier.CurrentRevision()
+	if !waitForRevision(rec, finalRev, 5*time.Second) {
+		t.Logf("注意: 等待末帧 rev=%d 超时（5s）", finalRev)
+	}
 
 	frames := rec.framesOfType("usage_updated")
-	finalRev := env.Notifier.CurrentRevision()
 
 	// 首条事件延迟：首次提交（rev=1 的 t2）→ 首帧 t4。
 	var firstLatency string
@@ -216,14 +223,14 @@ done:
 	t.Logf("最终一致性: DB 今日 requests=%d(期望 %d) input=%d(期望 %d) output=%d(期望 %d)",
 		today.Requests, wantReqs, today.InputTokens, wantInput, today.OutputTokens, wantOutput)
 	if lastRev != finalRev {
-		t.Logf("注意: 末帧 rev=%d 落后最终提交 rev=%d（等待 2s 后仍未送达）", lastRev, finalRev)
+		t.Logf("注意: 末帧 rev=%d 落后最终提交 rev=%d（事件等待 5s 后仍未送达）", lastRev, finalRev)
 	}
 
 	if len(frames) == 0 {
-		t.Errorf("高频饿死：持续产数期间客户端 0 帧（事件停止 2s 后仍无帧？）")
+		t.Errorf("高频饿死：持续产数期间客户端 0 帧（末帧事件等待 5s 后仍无帧？）")
 	}
 	if lastRev != finalRev {
-		t.Errorf("最终 revision 不收敛: 末帧=%d, 最终提交=%d（2s 内未送达末事件）", lastRev, finalRev)
+		t.Errorf("最终 revision 不收敛: 末帧=%d, 最终提交=%d（事件等待 5s 内未送达末事件）", lastRev, finalRev)
 	}
 	if today.Requests != wantReqs || today.InputTokens != wantInput || today.OutputTokens != wantOutput {
 		t.Errorf("DB 与提交序列不一致: got %d/%d/%d, want %d/%d/%d",
@@ -247,7 +254,12 @@ done:
 //   - 60s 低频校准 fullRefresh（summary/trend/hourly/status）。
 //
 // 集成后复测用同一模拟客户端，保证前后端可对比。
+//
+// 发布级长套件（~65s）：TM_V102_FULL=1 时运行（契约 §7）。
 func TestV102Base_HTTPRequestVolume(t *testing.T) {
+	if !v102FullEnabled() {
+		t.Skip("v102 基线测量为发布级长套件：设置 TM_V102_FULL=1 启用")
+	}
 	const sessionDuration = 60 * time.Second
 	env := newV101Env(t, v101EnvOptions{
 		InstanceID:       "inst-http-baseline",
@@ -413,7 +425,13 @@ func TestV102Base_HTTPRequestVolume(t *testing.T) {
 // TestV102Base_ClientCountDoesNotIncreasePolling 契约 §11：客户端数不得
 // 增加采集频率。1/3/5 条 SSE 连接下各运行 10s（引擎 500ms），比较
 // 假引擎 Tick（=提交=事件发布）次数。
+//
+// 发布级长套件（~40s）：TM_V102_FULL=1 时运行（契约 §7）；多客户端帧
+// 广播一致性由日常门禁的场景 15 覆盖。
 func TestV102Base_ClientCountDoesNotIncreasePolling(t *testing.T) {
+	if !v102FullEnabled() {
+		t.Skip("v102 基线测量为发布级长套件：设置 TM_V102_FULL=1 启用")
+	}
 	const (
 		runDuration = 10 * time.Second
 		intervalMS  = 500

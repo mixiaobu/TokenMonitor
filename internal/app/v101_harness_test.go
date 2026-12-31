@@ -581,6 +581,23 @@ func firstUsageRevAbove(r *sseRecorder, above int64) int64 {
 	return 0
 }
 
+// waitForRevision 事件同步等待：至少一个 usage_updated 帧的 revision ≥ target
+// 即返回（取代「固定 sleep 等末帧」——健康系统立即返回，末帧丢失仍按超时检出）。
+func waitForRevision(r *sseRecorder, target int64, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		for _, f := range r.framesOfType("usage_updated") {
+			if usageRevision(f) >= target {
+				return true
+			}
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 原始 SQL 句柄与数据种子（独立于被测 storage.DB 连接）
 // ---------------------------------------------------------------------------

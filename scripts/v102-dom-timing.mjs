@@ -14,6 +14,7 @@ import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { goExe } from './v102-e2e-lib.mjs';
 
 const require = createRequire(fileURLToPath(new URL('../frontend/package.json', import.meta.url)));
 const { chromium } = require('playwright');
@@ -35,7 +36,7 @@ const dataDir = path.join(root, 'tests', '.v102-dom-data-' + process.pid);
 const exePath = path.join(root, 'tests', '.v102-dom-server-' + process.pid + '.exe');
 console.error('构建 v102-dom-server …');
 await new Promise((resolve, reject) => {
-  const b = spawn('go', ['build', '-o', exePath, './tests/v102-dom-server'], { cwd: root, stdio: 'inherit' });
+  const b = spawn(goExe, ['build', '-o', exePath, './tests/v102-dom-server'], { cwd: root, stdio: 'inherit' });
   b.on('exit', code => (code === 0 ? resolve() : reject(new Error('go build 失败 exit=' + code))));
 });
 const go = spawn(exePath, ['-addr', addr, '-data-dir', dataDir, '-interval-ms', String(intervalMS)], {

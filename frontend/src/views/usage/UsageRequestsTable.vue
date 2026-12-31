@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 请求记录(契约 GET /api/v1/usage/requests + 冻结文档 §6.2/§6.4 + design-system §6):
-// 桌面列序(任务书 §6):时间/模型/输入/输出/缓存/[总 Token]/速度/耗时/[TTFT]/状态——
+// 桌面列序:时间/模型/输入/输出/缓存/[总 Token]/速度/耗时/[TTFT]/状态——
 // 规格 8 列按规格相对顺序,扩展列(总 Token、TTFT)就近保留;分页 page_size 20+服务端排序。
 // 筛选:model、status(completed|interrupted|failed)下拉→查询参数(后端未上线该参数时
 // Go 侧忽略未知参数,行为不变,筛选暂不生效——不报错)。

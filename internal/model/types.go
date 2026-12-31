@@ -179,12 +179,35 @@ type UsageUpdatedEvent struct {
 	// when revision exceeds the highest they applied; the SSE hello frame's
 	// usage_revision is the reconnect baseline.
 	Revision int64 `json:"revision"`
+	// FromRevision is the SMALLEST revision this frame covers (v1.0.2 §2).
+	// A passthrough single event carries FromRevision == Revision. The SSE
+	// hub's coalescing slot keeps coveredFrom: a next frame with
+	// Revision == covered-to+1 extends coverage, otherwise coveredFrom RESETS
+	// to that frame's revision — a real gap is never faked into continuity
+	// by min/max. Clients compare it against their applied revision to tell
+	// "merged, contiguous" from "frames actually lost".
+	FromRevision int64 `json:"from_revision"`
 	// UpdatedAt is the commit-completion instant in unix ms.
 	UpdatedAt             int64            `json:"updated_at"`
 	AffectedDates         []string         `json:"affected_dates"`
 	Today                 *TodayStats      `json:"today"` // nil = unavailable
 	ChangedBuckets        []UsageBucketKey `json:"changed_buckets"`
 	RequestHistoryChanged bool             `json:"request_history_changed"`
+	// AggregatesChanged reports whether the commit(s) behind this frame
+	// modified daily_usage/usage_hourly (v1.0.2 §2): channel-A delta commits
+	// and cleanup history/all = true; detail-only commits (channel-B rows,
+	// cleanup requests-only) = false. Clients use it to skip aggregate
+	// refreshes when only request_log moved. A coalesced frame is true when
+	// ANY absorbed frame changed aggregates (OR).
+	AggregatesChanged bool `json:"aggregates_changed"`
+	// Cleanup marks the frame as originating from a cleanup commit (v1.0.2
+	// §2 追加裁定): a cleanup transaction deletes request_log/aggregate rows,
+	// which affected_dates alone cannot distinguish from ordinary channel
+	// commits. Clients use it to force a full re-fetch regardless of the
+	// current page/sort (已删记录不得继续显示). false carries no information
+	// and is omitted; a coalesced frame is true when ANY absorbed frame was
+	// a cleanup (OR, same policy as aggregates_changed).
+	Cleanup bool `json:"cleanup,omitempty"`
 	// Completeness is today's daily_usage completeness (complete | partial |
 	// estimated_time); omitted when unavailable.
 	Completeness string `json:"completeness,omitempty"`

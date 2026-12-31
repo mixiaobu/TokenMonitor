@@ -1,0 +1,82 @@
+{
+  "generatedAt": "2026-12-31T02:19:27.124Z",
+  "clockAssumption": "本机回环单机器；偏移=_bench/now 中值（RTT 中点估计）；误差 <1ms；S3 节流量化 5ms",
+  "dwellSeconds": 30,
+  "clock": {
+    "offsetMs": -0.5,
+    "samples": 9,
+    "maxRttMs": 3
+  },
+  "V1_dwell": {
+    "windowSeconds": 30,
+    "commits": 30,
+    "deliveredFrames": 30,
+    "httpTotal": 120,
+    "httpByPath": {
+      "/api/v1/usage/summary": 30,
+      "/api/v1/usage/trend": 30,
+      "/api/v1/usage/hourly": 30,
+      "/api/v1/usage/daily": 30
+    },
+    "sqliteQueryCount": 540,
+    "S1_commitToSSE_ms": {
+      "N": 30,
+      "P50": 0,
+      "P95": 1,
+      "max": 1
+    },
+    "S2_sSEToBrowser_ms": {
+      "N": 30,
+      "P50": -0.2,
+      "P95": 0.7,
+      "max": 0.7
+    },
+    "S3_browserToDOM_ms": {
+      "N": 30,
+      "P50": 254.6,
+      "P95": 255.6,
+      "max": 256
+    },
+    "S4_commitToDOM_ms": {
+      "N": 30,
+      "P50": 254.9,
+      "P95": 256.3,
+      "max": 256.8
+    },
+    "S2_negativeSamples": 16
+  },
+  "V3_merge": {
+    "burstCommits": 20,
+    "requestsRefetch": 0,
+    "fullBurstGroups": 0,
+    "totalUsageReqs": 6
+  },
+  "V2_highFreq": {
+    "bursts": 200,
+    "intervalMS": 50,
+    "deliveredFrames": 100,
+    "maxFrameGapMS": 475.7,
+    "p95FrameGapMS": 317.2,
+    "finalRev": 254,
+    "lastDeliveredRev": 254,
+    "converged": true
+  },
+  "V4_missedFrames": {
+    "delivered": 11,
+    "dropped": 5,
+    "trueGaps": 5,
+    "requestsRefetchTotal": 6,
+    "domTotal": "47.85 K",
+    "restTotal": 47850,
+    "lastDeliveredRev": 270,
+    "serverRev": 270,
+    "converged": true
+  },
+  "pageErrors": [],
+  "conclusions": [
+    "V1 停留及时更新：S4(commit→DOM) P50=254.9ms P95=256.3ms max=256.8ms",
+    "V2 高频不饥饿：200 连发(50ms) → 100 帧，最大间隔 475.7ms，收敛=true",
+    "V3 合并不触发重复全量查询：requests 重取 0 次（期望 0），全量突发组 0（期望 0）",
+    "V4 真漏帧恢复：真缺口 5 次，DOM=47.85 K REST=47850，rev 收敛=true"
+  ]
+}

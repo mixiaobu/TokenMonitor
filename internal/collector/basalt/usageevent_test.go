@@ -114,6 +114,14 @@ func TestChannelAUsageUpdatedAfterCommit(t *testing.T) {
 	if ev.RequestHistoryChanged {
 		t.Error("request_history_changed = true，want false（通道A 不写 request_log）")
 	}
+	// 通道A 提交改动了 daily_usage/usage_hourly → aggregates_changed=true
+	// （v1.0.2 契约 §2）；单事件 from=rev。
+	if !ev.AggregatesChanged {
+		t.Error("aggregates_changed = false，want true（通道A 聚合提交）")
+	}
+	if ev.FromRevision != ev.Revision {
+		t.Errorf("from_revision = %d，want %d（单事件 from=rev）", ev.FromRevision, ev.Revision)
+	}
 	today := channelAToday(clk)
 	if len(ev.AffectedDates) != 1 || ev.AffectedDates[0] != today {
 		t.Errorf("affected_dates = %v，want [%s]", ev.AffectedDates, today)
@@ -168,6 +176,14 @@ func TestChannelBUsageUpdatedRequestHistory(t *testing.T) {
 	}
 	if !ev.RequestHistoryChanged {
 		t.Error("request_history_changed = false，want true（request_log 已提交）")
+	}
+	// 通道B 仅明细提交（不写 daily_usage/usage_hourly）→ aggregates_changed=false
+	// （v1.0.2 契约 §2）；单事件 from=rev。
+	if ev.AggregatesChanged {
+		t.Error("aggregates_changed = true，want false（通道B 仅明细提交）")
+	}
+	if ev.FromRevision != ev.Revision {
+		t.Errorf("from_revision = %d，want %d（单事件 from=rev）", ev.FromRevision, ev.Revision)
 	}
 	if len(ev.ChangedBuckets) != 0 {
 		t.Errorf("changed_buckets = %v，want 空（通道B 不写小时桶）", ev.ChangedBuckets)

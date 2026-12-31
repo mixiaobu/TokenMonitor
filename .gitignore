@@ -71,3 +71,10 @@ t.obj
 System.Collections.Specialized.OrderedDictionary
 # DOM 计时/HTTP 对比服务器运行时数据（tests/v102-dom-server 每次运行重建）。
 tests/.v102-dom-data-*/
+# 组件测试/性能核验服务器运行时数据（scripts/v102-components|perf-final.mjs）。
+tests/.v102c-data-*/
+tests/.v102perf-data-*/
+tests/.v102-http-data-*/
+tests/.diag-data/
+# 计时测量原始数据（tests/.perf-timing：before/after JSON、时长、runner 脚本）。
+tests/.perf-timing/
