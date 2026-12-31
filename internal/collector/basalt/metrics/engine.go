@@ -23,8 +23,7 @@ import (
 
 // Engine holds all mutable computation state of one Basalt engine instance.
 // It is safe for concurrent use: the collector goroutine feeds OnMetrics /
-// OnSlots while HTTP handlers read Status / Live / Throughput / Smoothed /
-// SystemHistory.
+// OnSlots while HTTP handlers read Status / Live / Throughput / SystemHistory.
 type Engine struct {
 	mu sync.RWMutex
 
@@ -45,6 +44,11 @@ type Engine struct {
 	tp       throughputRing // 1h throughput ring (one point per tick)
 	reqs     requestTracker // requests[] ring-window diff
 	sys      systemRings    // gpu_util / gpu_mem / cpu / mem 1h rings
+	// decodeSlots is the count of DECODING slots from the latest /slots
+	// (v1.0.3 §2 环点 gap 规则 / §4 多并发): nil = /slots never polled
+	// successfully. The ring gates its decode value on decode activity —
+	// idle / prefill-only renders a gap (nil), never a fabricated 0.
+	decodeSlots *int
 
 	instanceID     string  // "<since>-<commit>-<started>" engine instance anchor (lead ruling)
 	instanceSince  *int64  // totals.since (last seen)
@@ -187,7 +191,20 @@ func (e *Engine) OnSlots(body []byte, now time.Time) ([]model.RequestInfo, error
 	if err := json.Unmarshal(body, &slots); err != nil {
 		return nil, fmt.Errorf("slots: parse: %w", err)
 	}
-	return buildActiveRequests(slots, now), nil
+	active := buildActiveRequests(slots, now)
+	// v1.0.3 §4: the decode-slot count is the authority for "is anything
+	// decoding" — the ring gap rule and the collector's prefill suppression
+	// both count from it instead of trusting a global phase flag.
+	n := 0
+	for _, ri := range active {
+		if ri.Phase == model.PhaseDecoding {
+			n++
+		}
+	}
+	e.mu.Lock()
+	e.decodeSlots = &n
+	e.mu.Unlock()
+	return active, nil
 }
 
 // Status returns the latest engine status view. Online is false until the
@@ -235,17 +252,6 @@ func (e *Engine) ThroughputWindow(window time.Duration) []model.ThroughputPoint 
 	return e.tp.window(window)
 }
 
-// Smoothed returns the display-layer smoothed decode / prefill rates: the
-// recency-weighted average (linear decay) of ring samples from the last 3s.
-// Both results are nil when no sample is younger than 3s — that is the
-// offline / stale signal (→ JSON null). An online idle engine keeps feeding
-// 0-tok/s samples, so idle renders as 0, not null (user rule G).
-func (e *Engine) Smoothed(now time.Time) (decodeTokS, prefillTokS *float64) {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.tp.smoothed(now, 3*time.Second)
-}
-
 // SystemHistory returns buffered history points for a metric within window
 // (metric names: MetricGPUUtil / MetricGPUMem / MetricCPU / MetricMem; gpu
 // selects the GPU index for gpu_* metrics, ignored otherwise) — the exact
@@ -274,6 +280,7 @@ func (e *Engine) Reset() {
 	e.tp = throughputRing{}
 	e.reqs = requestTracker{}
 	e.sys = systemRings{}
+	e.decodeSlots = nil
 	e.instanceID = ""
 	e.instanceSince = nil
 	e.instanceCommit = nil
@@ -525,7 +532,9 @@ func (e *Engine) updateLiveLocked(doc metricsDoc, now time.Time) {
 	ls.PrefillTokS = prefill
 	e.live = ls
 
-	// Decode rate raw sample, in priority order:
+	// Decode rate raw sample, in priority order (v1.0.3 §3 口径统一：live
+	// decode = 最新原始采样——引擎 2s 窗口聚合，引擎侧已平滑，不再叠加
+	// 展示层 Smoothed 覆盖):
 	//  1. live.tok_s — the engine's own 2s-window aggregate (§3-15). This is
 	//     THE source. Totals diffs are FORBIDDEN for real-time speed: totals
 	//     only step at request completion (§2 计数器更新时机), which would
@@ -537,7 +546,6 @@ func (e *Engine) updateLiveLocked(doc metricsDoc, now time.Time) {
 	//  3. fallback: the most recent COMPLETED request's decode_tok_s — a
 	//     completion-time raw sample (contract §4 原始采样), never a
 	//     real-time fabrication.
-	//  4. online but idle / nothing generating → 0 tok/s (rule G).
 	var decode *float64
 	switch {
 	case doc.Live != nil && doc.Live.TokS != nil:
@@ -551,26 +559,51 @@ func (e *Engine) updateLiveLocked(doc metricsDoc, now time.Time) {
 	}
 	// Completion-time sample (case 3): the newest completed request's own
 	// decode_tok_s. Applies only while generating (see generating 注释)——
-	// 空闲时不补样，case 4 渲染 0。
+	// 空闲时不补样。
 	if decode == nil && generating && len(doc.Requests) > 0 && doc.Requests[0].DecodeTokS != nil {
 		v := *doc.Requests[0].DecodeTokS
 		decode = &v
 	}
-	if decode == nil && doc.Live != nil && e.metricsSeen {
-		// Online and the engine DID report a live section, but nothing is
-		// generating → idle renders 0 tok/s (rule G). A missing live section
-		// stays nil (§3-17: unknown, never 0).
-		decode = model.F64(0)
-	}
 	if doc.Live != nil && doc.Live.Generated != nil {
 		e.lastGenerated = *doc.Live.Generated
 	}
-	// Publish the resolved decode rate to the live view (idle → 0, never
-	// sampled → nil).
-	e.live.DecodeTokS = decode
+	// v1.0.3 §2 环点 gap 规则（用户实机反馈：空闲时线断掉，不画 0）：
+	// 有活动解码槽位 → 环点 decode = 最新真实采样；无解码槽位（空闲或仅
+	// 预填充）→ 环点 decode = nil（gap，图表断线）；prefill 有值照填。
+	// 旧 case4「在线空闲→0」只作用于 live 状态（KPI），不再写入环。
+	ringDecode := decode
+	if !e.hasDecodeActivityLocked(doc, ls) {
+		ringDecode = nil
+	}
+	// live/KPI 口径（§5 状态语义）：在线确认空闲 → 0（rule G，标签 空闲）；
+	// 数据缺失（无 live 段）→ nil（绝不伪装空闲）。unavailable ≠ 空闲。
+	liveDecode := decode
+	if liveDecode == nil && doc.Live != nil && e.metricsSeen {
+		liveDecode = model.F64(0)
+	}
+	e.live.DecodeTokS = liveDecode
 
-	e.tp.append(now, decode, prefill)
+	e.tp.append(now, ringDecode, prefill)
 	e.lastSampleMS = now.UnixMilli()
+}
+
+// hasDecodeActivityLocked reports whether any decode slot is active — the
+// ring gap rule's authority (v1.0.3 §2/§4). Priority: the /slots decode-slot
+// count (counted from the slot/request list, §4); when /slots has never been
+// polled successfully the engine's own live section decides — state decoding
+// (live.state="generating") with a non-prefill phase counts as decode
+// activity, everything else (idle/reading/loading, or prefill-only) does not.
+func (e *Engine) hasDecodeActivityLocked(doc metricsDoc, ls model.LiveState) bool {
+	if e.decodeSlots != nil {
+		return *e.decodeSlots > 0
+	}
+	if ls.State != model.PhaseDecoding {
+		return false
+	}
+	if doc.Live != nil && doc.Live.Phase != nil && *doc.Live.Phase == "prefill" {
+		return false // 仅预填充（live.phase 佐证）
+	}
+	return true
 }
 
 // mapLiveState maps the engine's live.state vocabulary onto the Phase enum
@@ -642,6 +675,11 @@ type liveSection struct {
 	TokS         *float64 `json:"tok_s"`
 	PrefillTokS  *float64 `json:"prefill_tok_s_mean"`
 	Queued       *int     `json:"queued"`
+	// Phase is live.phase ("prefill"/"decode"/…) — the metrics package reads
+	// it ONLY as the /slots-unknown fallback of the ring gap rule (v1.0.3
+	// §4). The display layer parses the same field in mapping.go (liveHints);
+	// the two readers serve different packages and stay independent.
+	Phase *string `json:"phase"`
 }
 
 type totalsSection struct {

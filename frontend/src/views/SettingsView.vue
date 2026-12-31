@@ -67,7 +67,7 @@ watch(
 
     <template v-if="ready">
       <p v-if="remoteLimited" class="remote-note">
-        当前为远程访问:仅允许修改外观主题,其余设置只读。
+        当前为远程访问:仅本机可修改设置,外观主题除外。
       </p>
       <div class="settings-groups">
         <EngineSection :disabled="remoteLimited" />

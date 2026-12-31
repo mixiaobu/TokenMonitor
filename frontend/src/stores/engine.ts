@@ -3,6 +3,9 @@
 // snapshot 只对齐「当前状态」,不清空本地吞吐历史累计。
 // usage_updated 事件按 revision 守卫应用(乱序/重复/服务重启后旧帧一律丢弃),
 // REST 响应到达时若期间已收到更新的事件,统计字段不得覆盖事件数据(契约 v1.0.1 §2)。
+// v1.0.3 §2:throughput 事件同 tick 携带 live 快照 → onThroughput 同步写
+// store.live + lastLiveSampleAt(KPI「生成吞吐」与曲线最新点同口径,根因修复);
+// v1.0.3 §3:engine/sampling/requests/hardware 四套独立时间戳,新鲜度按子系统判定。
 import { markRaw, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import {
@@ -18,7 +21,7 @@ import { isDateStr } from '@/utils/daybound'
 import type {
   Settings,
   EngineStatus,
-  LiveState,
+  LiveSnapshot,
   RequestInfo,
   SystemStatus,
   TodayStats,
@@ -39,7 +42,9 @@ export const useEngineStore = defineStore('engine', () => {
   const requests = ref<RequestInfo[]>([])
   const system = ref<SystemStatus | null>(null)
   const today = ref<TodayStats | null>(null)
-  const live = ref<LiveState | null>(null)
+  // live 快照(契约 v1.0.3 §2):REST/snapshot 给 LiveState(无 running),
+  // throughput 事件给 LiveSnapshot;onThroughput 每 tick 同写(LiveState 可赋值)。
+  const live = ref<LiveSnapshot | null>(null)
   // 今日用量统计元信息(REST /overview 独有;SSE snapshot 无此三字段,
   //  只在首屏/跨天 REST 结果到达时写入,后端未上线→保持 null/[])。
   /** 用量统计开始时间(unix ms;0/null→暂无记录)。 */
@@ -68,8 +73,16 @@ export const useEngineStore = defineStore('engine', () => {
   const engineIntervalMs = ref(1000)
   /** 硬件采集间隔(ms;hello 的 hardware_interval_ms,兜底 2000)。 */
   const hardwareIntervalMs = ref(2000)
-  /** 最近一次引擎数据到达时刻(Unix ms;engine/snapshot 事件驱动;0 → 从未)。 */
-  const lastEngineEventAt = ref(0)
+  // ---- 独立时间戳(契约 v1.0.3 §3):各事件更新各自;SSE ping 心跳不更新任何时间戳 ----
+  /** 最近一次引擎状态事件到达时刻(Unix ms;onEngine/onSnapshot 驱动;0 → 从未)。 */
+  const engineStateAt = ref(0)
+  /** 最近一次吞吐采样完成时刻(Unix ms;onThroughput 的 sampled_at,旧后端回退 ts;
+   *  0 → 从未)。相同数值连续采样仍更新(值不变≠过期);采样恢复立即解除过期。 */
+  const lastLiveSampleAt = ref(0)
+  /** 最近一次 requests 事件到达时刻(Unix ms;onRequests 驱动;0 → 从未)。 */
+  const requestsAt = ref(0)
+  /** 最近一次硬件采样时刻(Unix ms;onSystem 的 collected_at;0 → 从未)。 */
+  const hardwareAt = ref(0)
   // ---- revision 缺口(契约 v1.0.2 §2)----
   /** 最近一个事件是否带真缺口(rev > 已应用+1 且 from_revision > 已应用+1,
    *  即覆盖起点本身在缺口之后):用量页据此触发完整校准。合并帧连续覆盖
@@ -125,6 +138,8 @@ export const useEngineStore = defineStore('engine', () => {
       usageStartedAt.value = ov.usage_started_at ?? null
       usageCompleteness.value = ov.usage_completeness ?? null
       todayGaps.value = ov.today_gaps ?? []
+      // 引擎状态经 REST 到达(契约 v1.0.3 §3):补盖状态时间戳。
+      engineStateAt.value = Date.now()
     } catch {
       // 失败不翻转:页面侧 dayEpoch watch 仍会滑动重算范围并全量刷新
     }
@@ -189,6 +204,19 @@ export const useEngineStore = defineStore('engine', () => {
     trimThroughput()
   }
 
+  /** 吞吐环最新点的 ts(无点 → 0):snapshot/REST 到达时补盖 lastLiveSampleAt 用。 */
+  function latestThroughputTs(): number {
+    const arr = throughput.value
+    return arr.length > 0 ? arr[arr.length - 1].ts : 0
+  }
+
+  /** 硬件采样时刻:事件 collected_at 优先(采集器真实采样时间),缺省回退到达时刻。 */
+  function hardwareAtOf(sys: SystemStatus | null | undefined): number {
+    const at = sys?.collected_at
+    if (typeof at === 'number' && Number.isFinite(at) && at > 0) return at
+    return Date.now()
+  }
+
   /** 首屏 REST 拉取:SSE 未确认且请求期间无更新事件到达时写入,避免旧数据覆盖新事件。 */
   async function seed() {
     status.value = 'loading'
@@ -210,10 +238,16 @@ export const useEngineStore = defineStore('engine', () => {
         if (!engine.value) engine.value = ov.value.engine
         if (!today.value) today.value = ov.value.today
         if (!live.value) live.value = ov.value.live
+        // 首屏新鲜度(契约 v1.0.3 §3):引擎状态经 REST 到达 → 补盖时间戳。
+        engineStateAt.value = Date.now()
       }
-      if (sys.status === 'fulfilled' && !system.value) system.value = sys.value.system
-      if (reqs.status === 'fulfilled' && requests.value.length === 0) {
-        requests.value = reqs.value.items
+      if (sys.status === 'fulfilled') {
+        if (!system.value) system.value = sys.value.system
+        hardwareAt.value = hardwareAtOf(sys.value.system)
+      }
+      if (reqs.status === 'fulfilled') {
+        if (requests.value.length === 0) requests.value = reqs.value.items
+        requestsAt.value = Date.now()
       }
     }
     // REST-only 字段(SSE snapshot 不含)——同样受事件守卫:事件更新时不覆盖。
@@ -225,7 +259,15 @@ export const useEngineStore = defineStore('engine', () => {
     }
 
     const tp = results[3]
-    if (tp.status === 'fulfilled') mergeThroughput(tp.value.points)
+    if (tp.status === 'fulfilled') {
+      mergeThroughput(tp.value.points)
+      // 首屏新鲜度(契约 v1.0.3 §3):环最新点 ts = 最近采样时刻;
+      // 请求期间已有事件到达时 onThroughput 已盖真实 sampled_at,取较新者。
+      if (!staleByEvents) {
+        const lastTs = latestThroughputTs()
+        if (lastTs > lastLiveSampleAt.value) lastLiveSampleAt.value = lastTs
+      }
+    }
 
     const rejected = results.filter((r) => r.status === 'rejected')
     if (rejected.length > 0 && !streamReady.value) {
@@ -282,22 +324,44 @@ export const useEngineStore = defineStore('engine', () => {
         today.value = d.today
         live.value = d.live
         mergeThroughput(d.throughput)
-        lastEngineEventAt.value = Date.now()
+        engineStateAt.value = Date.now()
+        // snapshot 自带完整状态:同步补盖采样/请求/硬件时间戳(数据到达即诚实)。
+        lastLiveSampleAt.value = latestThroughputTs() || Date.now()
+        requestsAt.value = Date.now()
+        hardwareAt.value = hardwareAtOf(d.system)
         if (status.value === 'loading') status.value = 'ready'
       },
       onEngine(d) {
         engine.value = d
-        lastEngineEventAt.value = Date.now()
+        engineStateAt.value = Date.now()
         streamReady.value = true
       },
       onRequests(d) {
         requests.value = d.items
+        requestsAt.value = Date.now()
       },
-      onThroughput(p) {
-        appendThroughput(p)
+      onThroughput(ev) {
+        // 环点:顶层 ts/decode/prefill(新旧后端同形;无解码槽位时 decode=null → 图表断线)。
+        appendThroughput({
+          ts: ev.ts,
+          decode_tok_s: ev.decode_tok_s,
+          prefill_tok_s: ev.prefill_tok_s,
+        })
+        // P0 根因修复(契约 v1.0.3 §2):同 tick live 快照 → store.live,
+        // KPI「生成吞吐」读 store.live.decode_tok_s(与环最新非 nil 点同源)。
+        // 旧后端缺省 live → 保持 snapshot/REST 口径,不伪装。
+        if (ev.live) live.value = ev.live
+        // 新鲜度(契约 §3):采样完成时刻;旧后端缺省 sampled_at → 回退环点 ts。
+        // 相同数值连续采样仍更新(值不变≠过期);采样恢复立即解除过期。
+        const sampledAt = ev.sampled_at
+        lastLiveSampleAt.value =
+          sampledAt !== undefined && Number.isFinite(sampledAt) && sampledAt > 0
+            ? sampledAt
+            : ev.ts
       },
       onSystem(d) {
         system.value = d
+        hardwareAt.value = hardwareAtOf(d)
       },
       onSettingsChanged(d: { settings: Settings }) {
         useSettingsStore().applyFromServer(d.settings)
@@ -368,6 +432,10 @@ export const useEngineStore = defineStore('engine', () => {
     usageGapPending.value = false
     serverToday.value = null
     dayEpoch.value = 0
+    engineStateAt.value = 0
+    lastLiveSampleAt.value = 0
+    requestsAt.value = 0
+    hardwareAt.value = 0
   }
 
   return {
@@ -387,7 +455,10 @@ export const useEngineStore = defineStore('engine', () => {
     dayEpoch,
     engineIntervalMs,
     hardwareIntervalMs,
-    lastEngineEventAt,
+    engineStateAt,
+    lastLiveSampleAt,
+    requestsAt,
+    hardwareAt,
     throughput,
     streamConnected,
     streamReady,

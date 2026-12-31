@@ -629,7 +629,7 @@ func (d *DB) TrendBuckets(fromMS, toMS int64, granularity string) ([]model.Trend
 	if err != nil {
 		return nil, err
 	}
-	type bucket struct{ in, out int64 }
+	type bucket struct{ in, out, cached, requests int64 }
 	buckets := map[int64]*bucket{}
 
 	add := func(ts int64, r RequestLogRow) {
@@ -640,6 +640,8 @@ func (d *DB) TrendBuckets(fromMS, toMS int64, granularity string) ([]model.Trend
 		}
 		b.in += r.InputTokens
 		b.out += r.OutputTokens
+		b.cached += r.CachedTokens
+		b.requests++
 	}
 
 	loc := time.Local
@@ -677,11 +679,18 @@ func (d *DB) TrendBuckets(fromMS, toMS int64, granularity string) ([]model.Trend
 	for cur.Before(end) {
 		ts := cur.UnixMilli()
 		b := buckets[ts]
-		var in, out int64
+		var in, out, cached, requests int64
 		if b != nil {
-			in, out = b.in, b.out
+			in, out, cached, requests = b.in, b.out, b.cached, b.requests
 		}
-		pts = append(pts, model.TrendPoint{TS: ts, InputTokens: in, OutputTokens: out})
+		pts = append(pts, model.TrendPoint{
+			TS:           ts,
+			InputTokens:  in,
+			OutputTokens: out,
+			CachedTokens: cached,
+			TotalTokens:  in + out,
+			Requests:     requests,
+		})
 		cur = cur.Add(step)
 	}
 	return pts, nil

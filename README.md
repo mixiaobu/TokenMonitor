@@ -44,8 +44,12 @@ wails build   # 产物：build\bin\TokenMonitor.exe（自动先构建前端并�
 
 ```powershell
 cd frontend; pnpm install --frozen-lockfile; pnpm run build; cd ..
-go build -o TokenMonitor.exe .
+go build -tags production -o TokenMonitor.exe .
 ```
+
+> 注意：必须带 `-tags production`（`wails build` 自动带上）。plain `go build` 会触发
+> Wails 的 fallback 路径弹出一个模态消息框阻塞主线程——表现为「窗口出现后过一会儿
+> 自行退出」（点掉消息框即退出）。`go run .` 同理。
 
 发布：打 tag `v*.*.*` 触发 Release 工作流，自动构建单文件 EXE 并发布（版本历史见 [CHANGELOG.md](CHANGELOG.md)）。
 

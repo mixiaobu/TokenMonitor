@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-31T02:19:23.861Z",
+  "generatedAt": "2026-12-31T08:37:42.450Z",
   "results": [
     {
       "id": 1,
@@ -430,14 +430,14 @@
           "dep": "none",
           "pass": true,
           "expect": "<250",
-          "got": "37"
+          "got": "34"
         },
         {
           "name": "回到用量页渲染完整（DOM ≈ REST）",
           "dep": "none",
           "pass": true,
-          "expect": "9450",
-          "got": "9450"
+          "expect": "9600",
+          "got": "9600"
         }
       ]
     },

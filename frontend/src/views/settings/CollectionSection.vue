@@ -229,7 +229,7 @@ const historyRetentionText = computed({
       </div>
     </SettingRow>
 
-    <SettingRow label="请求记录保留天数" hint="请求明细的保留天数" :error="errors.requestRetention" width="narrow">
+    <SettingRow label="请求记录保留天数" :error="errors.requestRetention" width="narrow">
       <input
         v-model="requestRetentionText"
         class="input"
@@ -242,7 +242,7 @@ const historyRetentionText = computed({
       />
     </SettingRow>
 
-    <SettingRow label="历史统计保留天数" hint="每日汇总统计的保留天数" :error="errors.historyRetention" width="narrow">
+    <SettingRow label="历史统计保留天数" :error="errors.historyRetention" width="narrow">
       <input
         v-model="historyRetentionText"
         class="input"

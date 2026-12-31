@@ -1,10 +1,14 @@
 <script setup lang="ts">
-// Token 趋势:堆叠柱(输入深/输出浅,颜色读 spec §1 图表令牌 --chart-input/--chart-output)。
+// 用量趋势(v1.0.3 合并图):堆叠柱(输入深/输出浅,颜色读 spec §1 图表令牌
+// --chart-input/--chart-output);缓存复用含于输入内部,不单独堆叠。
+// 粒度由后端按范围自动决定(契约 usage/trend:today/yesterday/custom≤2 天→hour,
+// 其余→day),前端按返回 granularity 渲染轴标签。
+// 系列:输入、输出;Tooltip:日期或小时/输入/输出/缓存复用/请求数/总用量
+// (TrendPoint 扩展字段 cached_tokens/requests/total_tokens 同源读取)。
+// 单图表单 tooltip:confine:true 防窄屏溢出,定位仅依赖本容器。
 // 全部时间桶必须可见(手机也要能看到 21:00/22:00/23:00 的柱):横轴标签由 hideOverlap 抽稀,柱不裁切;
 // 容器 width:100% + min-width:0,canvas 宽==容器宽由 ui TrendChart 的 ResizeObserver 保证。
 // 高度:桌面 300px(design-system §4 用量趋势)/ 移动 220px(200–240)。
-// 粒度由后端决定(契约 usage/trend),前端按返回 granularity 渲染轴标签。
-// 契约 TrendPoint 仅含 input_tokens/output_tokens(cached ⊆ input),故为两层堆叠。
 // 触摸:zrender 将 touchstart 映射为 mousemove/mousedown、touchend 映射为 mouseup(+click),
 // tooltip 默认 triggerOn 即支持点按查看;confine:true 防窄屏 tooltip 溢出容器。
 import { computed } from 'vue'
@@ -31,7 +35,15 @@ const option = computed<Record<string, any>>(() => {
   const p = palette.value
   const base = baseBarOption()
   const labels = props.points.map((pt) => fmtBucketLabel(pt.ts, props.granularity))
-  const totals = props.points.map((pt) => pt.input_tokens + pt.output_tokens)
+
+  /** Tooltip 单行:名称 + 千分位值(strong=合计行加粗带上边线)。 */
+  const tipRow = (name: string, value: number, strong = false): string =>
+    '<div style="display:flex;align-items:center;gap:6px;min-width:150px;' +
+    (strong ? 'margin-top:4px;padding-top:4px;border-top:1px solid ' + p.border + ';' : '') +
+    '">' +
+    `<span style="flex:1;${strong ? '' : `color:${p.text2};`}">${name}</span>` +
+    `<span style="font-variant-numeric:tabular-nums;${strong ? 'font-weight:600;' : ''}">${formatExactInteger(value)}</span>` +
+    '</div>'
 
   return {
     ...base,
@@ -77,6 +89,7 @@ const option = computed<Record<string, any>>(() => {
         if (arr.length === 0) return ''
         const first = arr[0] as { dataIndex?: number; axisValue?: string }
         const idx = first.dataIndex ?? 0
+        const pt = props.points[idx]
         const rows = arr
           .map((it) => {
             const row = it as { marker?: string; seriesName?: string; value?: number }
@@ -89,14 +102,12 @@ const option = computed<Record<string, any>>(() => {
             )
           })
           .join('')
-        const total =
-          '<div style="display:flex;align-items:center;gap:6px;min-width:150px;margin-top:4px;padding-top:4px;border-top:1px solid ' +
-          p.border +
-          ';">' +
-          `<span style="flex:1;">合计</span>` +
-          `<span style="font-variant-numeric:tabular-nums;font-weight:600;">${formatExactInteger(totals[idx] ?? 0)}</span>` +
-          '</div>'
-        return `<div style="font-weight:600;margin-bottom:4px;">${first.axisValue ?? ''}</div>` + rows + total
+        // 附加行:缓存复用(输入子集,不堆叠)/请求数/总用量(同源 TrendPoint 扩展字段)。
+        const extra = pt
+          ? tipRow('缓存复用', pt.cached_tokens) + tipRow('请求数', pt.requests)
+          : ''
+        const total = tipRow('总用量', pt?.total_tokens ?? 0, true)
+        return `<div style="font-weight:600;margin-bottom:4px;">${first.axisValue ?? ''}</div>` + rows + extra + total
       },
     },
     series: [

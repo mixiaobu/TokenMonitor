@@ -89,7 +89,6 @@ func (baselineStubEngine) OnSlots([]byte, time.Time) ([]model.RequestInfo, error
 func (baselineStubEngine) Status() model.EngineStatus                             { return model.EngineStatus{} }
 func (baselineStubEngine) Live() model.LiveState                                  { return model.LiveState{} }
 func (baselineStubEngine) Throughput() []model.ThroughputPoint                    { return nil }
-func (baselineStubEngine) Smoothed(time.Time) (*float64, *float64)                { return nil, nil }
 func (baselineStubEngine) SystemHistory(string, time.Duration, int) []model.HistPoint {
 	return nil
 }

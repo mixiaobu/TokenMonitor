@@ -1,4 +1,4 @@
-// 新鲜度判定(契约 v1.0.2 §7)+ engine store 跨天/缺口/基线集成测试。
+// 新鲜度判定(契约 v1.0.3 §3)+ engine store 实时链路/跨天/缺口/基线集成测试。
 // node 环境:最小 DOM 桩(window/document/EventSource/fetch),假时钟,不请求真实后端。
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
@@ -153,29 +153,62 @@ describe('isSampleStale(新鲜度纯判定,契约 §7)', () => {
 // computed 翻转/恢复(useFreshness + useNowTick 1s 判定 tick)
 // ---------------------------------------------------------------------------
 describe('useFreshness computed', () => {
-  it('引擎过期翻转与新数据恢复', async () => {
+  it('实时吞吐过期翻转与采样恢复(契约 v1.0.3 §3:lastLiveSampleAt 判定)', async () => {
     const { useFreshness } = await import('@/composables/useFreshness')
     const { useEngineStore } = await import('@/stores/engine')
     setActivePinia(createPinia())
     const store = useEngineStore()
     const t0 = Date.now()
-    store.lastEngineEventAt = t0 - 60_000 // 60s 前采样,间隔 1000 → 阈值 5s → 过期
-    const { engineStale } = useFreshness()
+    store.lastLiveSampleAt = t0 - 60_000 // 60s 前采样,间隔 1000 → 阈值 5s → 过期
+    const { liveStale } = useFreshness()
     vi.advanceTimersByTime(1000) // 判定 tick:now 对齐
-    expect(engineStale.value).toBe(true)
-    // 引擎事件恢复(新数据到达)→ 立即恢复
-    store.lastEngineEventAt = Date.now()
+    expect(liveStale.value).toBe(true)
+    // 采样恢复(新数据到达)→ 立即解除过期
+    store.lastLiveSampleAt = Date.now()
     vi.advanceTimersByTime(1000)
-    expect(engineStale.value).toBe(false)
+    expect(liveStale.value).toBe(false)
   })
 
-  it('硬件过期翻转与恢复;与引擎判定互不影响', async () => {
+  it('引擎状态没变但采样正常 → 不误判过期(契约 v1.0.3 §3 根因)', async () => {
     const { useFreshness } = await import('@/composables/useFreshness')
     const { useEngineStore } = await import('@/stores/engine')
     setActivePinia(createPinia())
     const store = useEngineStore()
     const t0 = Date.now()
-    store.lastEngineEventAt = t0 // 引擎新鲜
+    // 引擎状态事件 60s 未发(状态未迁移;engine 事件仅迁移/签名变化时发射)——
+    // 旧实现按引擎事件到达判定,会误判过期。
+    store.engineStateAt = t0 - 60_000
+    // 但吞吐采样每秒正常推进 → 实时值可用。
+    store.lastLiveSampleAt = Date.now()
+    const { liveStale } = useFreshness()
+    vi.advanceTimersByTime(1000)
+    expect(liveStale.value).toBe(false)
+  })
+
+  it('从未采样(0)→ 回退引擎状态时刻判定;两者皆 0 → 加载态不判过期', async () => {
+    const { useFreshness } = await import('@/composables/useFreshness')
+    const { useEngineStore } = await import('@/stores/engine')
+    setActivePinia(createPinia())
+    const store = useEngineStore()
+    const t0 = Date.now()
+    // lastLiveSampleAt=0(从未采样)→ 回退 engineStateAt(60s 前)→ 过期
+    store.engineStateAt = t0 - 60_000
+    const { liveStale } = useFreshness()
+    vi.advanceTimersByTime(1000)
+    expect(liveStale.value).toBe(true)
+    // 两者皆 0(首屏未到达)→ 加载态,不误判。
+    store.engineStateAt = 0
+    vi.advanceTimersByTime(1000)
+    expect(liveStale.value).toBe(false)
+  })
+
+  it('硬件过期翻转与恢复(hardwareAt 判定);与实时吞吐判定互不影响', async () => {
+    const { useFreshness } = await import('@/composables/useFreshness')
+    const { useEngineStore } = await import('@/stores/engine')
+    setActivePinia(createPinia())
+    const store = useEngineStore()
+    const t0 = Date.now()
+    store.lastLiveSampleAt = t0 // 实时吞吐新鲜
     const sys = {
       gpus: [],
       cpu: { name: null, cores: null, threads: null, percent: null },
@@ -183,14 +216,30 @@ describe('useFreshness computed', () => {
       collected_at: t0 - 30_000, // 硬件 30s 前采样,间隔 2000 → 阈值 6s → 过期
     }
     store.system = sys
-    const { engineStale, hardwareStale } = useFreshness()
+    store.hardwareAt = sys.collected_at
+    const { liveStale, hardwareStale } = useFreshness()
     vi.advanceTimersByTime(1000)
     expect(hardwareStale.value).toBe(true) // 硬件过期
-    expect(engineStale.value).toBe(false) // 引擎不受影响(独立判定)
-    // 新采样到达(双时间戳任一推进即恢复)
+    expect(liveStale.value).toBe(false) // 实时吞吐不受影响(独立判定)
+    // 新采样到达(hardwareAt 推进即恢复)
     store.system = { ...sys, collected_at: Date.now() }
+    store.hardwareAt = Date.now()
     vi.advanceTimersByTime(1000)
     expect(hardwareStale.value).toBe(false)
+  })
+
+  it('活动请求判定:requestsAt 停摆翻转与恢复', async () => {
+    const { useFreshness } = await import('@/composables/useFreshness')
+    const { useEngineStore } = await import('@/stores/engine')
+    setActivePinia(createPinia())
+    const store = useEngineStore()
+    store.requestsAt = Date.now() - 60_000 // 60s 前,间隔 1000 → 阈值 5s → 过期
+    const { requestsStale } = useFreshness()
+    vi.advanceTimersByTime(1000)
+    expect(requestsStale.value).toBe(true)
+    store.requestsAt = Date.now()
+    vi.advanceTimersByTime(1000)
+    expect(requestsStale.value).toBe(false)
   })
 
   it('从未收到引擎数据(0)→ 不误判过期', async () => {
@@ -198,10 +247,149 @@ describe('useFreshness computed', () => {
     const { useEngineStore } = await import('@/stores/engine')
     setActivePinia(createPinia())
     const store = useEngineStore()
-    const { engineStale } = useFreshness()
+    const { liveStale } = useFreshness()
     vi.advanceTimersByTime(10_000)
-    expect(engineStale.value).toBe(false) // lastEngineEventAt=0 → 加载态,不判过期
-    expect(store.lastEngineEventAt).toBe(0)
+    expect(liveStale.value).toBe(false) // lastLiveSampleAt/engineStateAt=0 → 加载态,不判过期
+    expect(store.lastLiveSampleAt).toBe(0)
+    expect(store.engineStateAt).toBe(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// throughput 事件实时链路(契约 v1.0.3 §2 P0 根因修复)+ 独立时间戳(§3)
+// ---------------------------------------------------------------------------
+describe('engine store(实时链路 §2 / 时间戳 §3)', () => {
+  async function freshStore() {
+    setActivePinia(createPinia())
+    const { useEngineStore } = await import('@/stores/engine')
+    const store = useEngineStore()
+    store.init()
+    await vi.advanceTimersByTimeAsync(0) // 冲刷 seed() 的微任务
+    return store
+  }
+
+  function lastEs(): FakeEventSource {
+    return FakeEventSource.instances[FakeEventSource.instances.length - 1]
+  }
+
+  it('P0:onThroughput 同 tick 写 live + lastLiveSampleAt + 环点(根因修复)', async () => {
+    const store = await freshStore()
+    const t0 = Date.now()
+    lastEs().emit('throughput', {
+      ts: t0,
+      decode_tok_s: 120.5,
+      prefill_tok_s: null,
+      sampled_at: t0,
+      live: { state: 'decoding', decode_tok_s: 120.5, prefill_tok_s: null, queued: 0, running: 1 },
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    // live 同步更新(旧实现从不同步 → KPI 停旧值)
+    expect(store.live?.state).toBe('decoding')
+    expect(store.live?.decode_tok_s).toBe(120.5)
+    expect(store.live?.running).toBe(1)
+    // 采样时间戳 = sampled_at
+    expect(store.lastLiveSampleAt).toBe(t0)
+    // 环点追加(曲线数据)
+    const pts = store.throughput.filter((p) => p.ts === t0)
+    expect(pts.length).toBe(1)
+    expect(pts[0].decode_tok_s).toBe(120.5)
+    store.teardown()
+  })
+
+  it('旧后端载荷(缺省 sampled_at/live)→ live 保持既有口径,lastLiveSampleAt 回退 ts', async () => {
+    const store = await freshStore()
+    // seed 的 overview live 为 completed(桩数据);旧吞吐事件不带 live/sampled_at。
+    const before = store.live
+    const t0 = Date.now()
+    lastEs().emit('throughput', { ts: t0, decode_tok_s: 80, prefill_tok_s: null })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.live).toBe(before) // 不伪装:保持 snapshot/REST 口径
+    expect(store.lastLiveSampleAt).toBe(t0) // 回退环点 ts
+    expect(store.throughput.some((p) => p.ts === t0 && p.decode_tok_s === 80)).toBe(true)
+    store.teardown()
+  })
+
+  it('相同数值连续采样仍更新 lastLiveSampleAt(值不变≠过期);采样恢复立即解除过期', async () => {
+    const store = await freshStore()
+    const live = { state: 'decoding', decode_tok_s: 50, prefill_tok_s: null, queued: 0, running: 1 }
+    let ts = Date.now()
+    lastEs().emit('throughput', { ts, decode_tok_s: 50, prefill_tok_s: null, sampled_at: ts, live })
+    expect(store.lastLiveSampleAt).toBe(ts)
+    // 数值完全相同的后续采样:时间戳必须推进(新鲜度判定依赖它)。
+    ts += 1000
+    lastEs().emit('throughput', { ts, decode_tok_s: 50, prefill_tok_s: null, sampled_at: ts, live })
+    expect(store.lastLiveSampleAt).toBe(ts)
+    // 采样停摆 → 过期;恢复 → 立即解除(事件驱动,无额外轮询)。
+    const { useFreshness } = await import('@/composables/useFreshness')
+    const { liveStale } = useFreshness()
+    vi.advanceTimersByTime(7000) // now=ts+7000;now-last=6000 > 阈值 5000
+    expect(liveStale.value).toBe(true)
+    lastEs().emit('throughput', { ts: ts + 8000, decode_tok_s: 50, prefill_tok_s: null, sampled_at: ts + 8000, live })
+    expect(liveStale.value).toBe(false) // 恢复即解除(无需等判定 tick)
+    store.teardown()
+  })
+
+  it('独立时间戳:engine/requests/system 事件各更各自;ping 注释行不派发', async () => {
+    const store = await freshStore()
+    const t0 = Date.now()
+    lastEs().emit('engine', { online: true, name: 'Basalt', model: 'm', version: '1', max_context: null, uptime_s: 1, started_at: null, concurrency: null, kv: null, offline_since: null, last_error: null, lapilli_version: null, quant: null, kv_type: null, batch_slots: null, instance_since: null, commit: null, preempted: null })
+    expect(store.engineStateAt).toBeGreaterThan(0)
+    lastEs().emit('requests', { items: [] })
+    expect(store.requestsAt).toBeGreaterThan(0)
+    lastEs().emit('system', { gpus: [], cpu: { name: null, cores: null, threads: null, percent: null }, mem: { total_mb: null, used_mb: null, available_mb: null, percent: null }, collected_at: t0 })
+    // hardwareAt = 事件 collected_at(采集器真实采样时间)
+    expect(store.hardwareAt).toBe(t0)
+    // 无关事件(settings_changed)不更新任何时间戳。SSE ping 为注释行(": ping"),
+    // EventSource 不派发注释行 → 结构上不可能触碰时间戳(sse.ts 仅 bind 命名事件)。
+    const snap = {
+      engineStateAt: store.engineStateAt,
+      lastLiveSampleAt: store.lastLiveSampleAt,
+      requestsAt: store.requestsAt,
+      hardwareAt: store.hardwareAt,
+    }
+    lastEs().emit('settings_changed', {
+      settings: {
+        demo_mode: false,
+        engine: { type: 'basalt', base_url: 'http://x', api_key_set: false, api_key_masked: '' },
+        collection: { engine_interval_ms: 1000, hardware_interval_ms: 2000, slots_interval_ms: 1000, request_retention_days: 30, history_retention_days: 90 },
+        network: { lan_enabled: false, port: 9292, bind_address: '127.0.0.1', local_urls: [], lan_urls: [], interfaces: [] },
+        appearance: { theme: 'system' },
+        about: { name: 'TokenMonitor', version: '1.0.3', data_dir: '.' },
+      },
+    })
+    expect(store.engineStateAt).toBe(snap.engineStateAt)
+    expect(store.lastLiveSampleAt).toBe(snap.lastLiveSampleAt)
+    expect(store.requestsAt).toBe(snap.requestsAt)
+    expect(store.hardwareAt).toBe(snap.hardwareAt)
+    store.teardown()
+  })
+
+  it('snapshot 补盖全部时间戳;teardown 复位为 0', async () => {
+    const store = await freshStore()
+    const t0 = Date.now()
+    // 先清零:证明 snapshot(而非 seed)补盖了全部时间戳。
+    store.engineStateAt = 0
+    store.lastLiveSampleAt = 0
+    store.requestsAt = 0
+    store.hardwareAt = 0
+    lastEs().emit('snapshot', {
+      engine: { online: true, name: 'Basalt', model: 'm', version: '1', max_context: null, uptime_s: 1, started_at: null, concurrency: null, kv: null, offline_since: null, last_error: null, lapilli_version: null, quant: null, kv_type: null, batch_slots: null, instance_since: null, commit: null, preempted: null },
+      requests: [],
+      system: { gpus: [], cpu: { name: null, cores: null, threads: null, percent: null }, mem: { total_mb: null, used_mb: null, available_mb: null, percent: null }, collected_at: t0 },
+      today: { total_tokens: 1, input_tokens: 1, output_tokens: 0, cached_tokens: 0, request_count: 1, avg_decode_tok_s: null },
+      live: { state: 'completed', decode_tok_s: null, prefill_tok_s: null, queued: null },
+      throughput: [],
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.engineStateAt).toBeGreaterThan(0)
+    expect(store.requestsAt).toBeGreaterThan(0)
+    expect(store.hardwareAt).toBe(t0)
+    expect(store.lastLiveSampleAt).toBeGreaterThan(0) // 无环点 → 回退到达时刻
+    store.teardown()
+    expect(store.engineStateAt).toBe(0)
+    expect(store.lastLiveSampleAt).toBe(0)
+    expect(store.requestsAt).toBe(0)
+    expect(store.hardwareAt).toBe(0)
   })
 })
 

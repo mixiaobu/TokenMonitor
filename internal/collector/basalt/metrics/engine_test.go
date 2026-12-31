@@ -392,8 +392,9 @@ func TestEngineCompletionTimeDecodeSample(t *testing.T) {
 }
 
 // TestEngineIdleDoesNotReuseCompletionSample 空闲（online + live 段存在）时
-// 完成时采样回退不生效：吞吐环渲染 0 tok/s（规则 G），prefill 无报告保持 nil。
-// 回归保护：空闲复用过期速率会让图表出现永不衰减的平线。
+// 完成时采样回退不生效。v1.0.3 §2 gap 规则：环点 decode = nil（图表断线，
+// 不画 0）；case4「在线空闲→0」只作用于 live 状态（KPI）。prefill 无报告
+// 保持 nil。回归保护：空闲复用过期速率会让图表出现永不衰减的平线。
 func TestEngineIdleDoesNotReuseCompletionSample(t *testing.T) {
 	e := NewEngine()
 	body := []byte(`{
@@ -412,12 +413,14 @@ func TestEngineIdleDoesNotReuseCompletionSample(t *testing.T) {
 	if len(pts) != 1 {
 		t.Fatalf("ring points = %d, want 1", len(pts))
 	}
-	if pts[0].DecodeTokS == nil || *pts[0].DecodeTokS != 0 {
-		t.Fatalf("idle decode = %v, want 0 (completion sample must not leak)", pts[0].DecodeTokS)
+	// v1.0.3 §2 gap 规则：无活动解码槽位 → 环点 decode = nil（断线）。
+	if pts[0].DecodeTokS != nil {
+		t.Fatalf("idle ring decode = %v, want nil (gap rule; completion sample must not leak)", *pts[0].DecodeTokS)
 	}
 	if pts[0].PrefillTokS != nil {
 		t.Fatalf("idle prefill = %v, want nil (no report, no completion fallback)", pts[0].PrefillTokS)
 	}
+	// case4 只作用于 live（KPI）：在线确认空闲 → 0。
 	if e.Live().DecodeTokS == nil || *e.Live().DecodeTokS != 0 {
 		t.Fatalf("live decode = %v, want 0", e.Live().DecodeTokS)
 	}
@@ -504,15 +507,9 @@ func TestIdleZeroAndStaleNil(t *testing.T) {
 	if lv.Queued == nil || *lv.Queued != 0 {
 		t.Fatalf("Queued = %v", lv.Queued)
 	}
-	// Smoothed at the sample instant → 0 (idle keeps feeding samples).
-	d, _ := e.Smoothed(testNow)
-	if d == nil || *d != 0 {
-		t.Fatalf("smoothed idle = %v, want 0", d)
-	}
-	// 5s later with no new samples → stale → nil (offline signal).
-	d, _ = e.Smoothed(testNow.Add(5 * time.Second))
-	if d != nil {
-		t.Fatalf("stale smoothed must be nil, got %v", *d)
+	// v1.0.3 §2 gap 规则：空闲 → 环点 decode = nil（断线，不画 0）。
+	if pts := e.Throughput(); len(pts) != 1 || pts[0].DecodeTokS != nil {
+		t.Fatalf("idle ring = %+v, want 1 point with nil decode (gap)", pts)
 	}
 }
 
@@ -527,9 +524,6 @@ func TestNeverSampledState(t *testing.T) {
 	}
 	if pts := e.Throughput(); len(pts) != 0 || pts == nil {
 		t.Fatalf("fresh Throughput = %v", pts)
-	}
-	if d, p := e.Smoothed(testNow); d != nil || p != nil {
-		t.Fatalf("fresh Smoothed = %v %v", d, p)
 	}
 	if got := e.SystemHistory(MetricGPUUtil, time.Hour, 0); len(got) != 0 {
 		t.Fatalf("fresh SystemHistory = %+v", got)
@@ -735,7 +729,6 @@ func TestConcurrencySmoke(t *testing.T) {
 		_ = e.Status()
 		_ = e.Live()
 		_ = e.Throughput()
-		_, _ = e.Smoothed(testNow)
 		_ = e.SystemHistory(MetricGPUUtil, time.Hour, 0)
 	}
 	<-done

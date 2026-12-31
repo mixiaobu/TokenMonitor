@@ -1,11 +1,12 @@
 // 实时吞吐图 option 构造 — 基于 @/utils/chart-defaults 的 baseLineOption()(fe-foundation 契约:
 // 返回可直接 spread 的 option 片段,含 animation/grid/tooltip/xAxis/yAxis 默认),此处覆盖窗口
-// min/max、时间轴格式、对比双 Y 轴与 series。颜色一律来自 useChartTheme 的 CSS 变量 palette。
+// min/max、时间轴格式、全部模式双 Y 轴与 series。颜色一律来自 useChartTheme 的 CSS 变量 palette。
 import type { ThroughputPoint } from '@/api/types'
 import { baseLineOption, minuteBoundaryFormatter, minuteLabelStep } from '@/utils/chart-defaults'
 import { formatThroughput, formatTokenUsageAxis } from '@/utils/format'
 
-export type ThroughputMode = 'decode' | 'prefill' | 'compare'
+/** 图表切换(契约 v1.0.3 §6):生成 / 预填充 / 全部。 */
+export type ThroughputMode = 'decode' | 'prefill' | 'all'
 
 /** useChartTheme 返回的 ChartPalette 中本图用到的字段(结构化类型,避免依赖其类型导出名)。 */
 interface PaletteLike {
@@ -66,9 +67,9 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
     },
   }
 
-  // 对比模式:左轴 decode(蓝)、右轴 prefill(青),轴标签同色;单指标:单轴。
+  // 全部模式:左轴 decode(蓝)、右轴 prefill(青),轴标签同色;单指标:单轴。
   const yAxis: unknown =
-    mode === 'compare'
+    mode === 'all'
       ? [
           { ...yAxisBase, axisLabel: { ...yAxisBase.axisLabel, color: palette.decode } },
           {
@@ -80,9 +81,9 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
       : { ...yAxisBase }
 
   const series: Record<string, any>[] = []
-  if (mode === 'decode' || mode === 'compare') {
+  if (mode === 'decode' || mode === 'all') {
     series.push({
-      name: '生成速度',
+      name: '生成吞吐',
       type: 'line',
       yAxisIndex: 0,
       showSymbol: false,
@@ -94,11 +95,11 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
       data: decodeData,
     })
   }
-  if (mode === 'prefill' || mode === 'compare') {
+  if (mode === 'prefill' || mode === 'all') {
     series.push({
-      name: '输入速度',
+      name: '预填充吞吐',
       type: 'line',
-      yAxisIndex: mode === 'compare' ? 1 : 0,
+      yAxisIndex: mode === 'all' ? 1 : 0,
       showSymbol: false,
       smooth: false,
       connectNulls: false,
@@ -114,7 +115,7 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
     grid: {
       left: 8,
       right: 12,
-      top: mode === 'compare' ? 30 : 12,
+      top: mode === 'all' ? 30 : 12,
       bottom: 4,
       containLabel: true,
     },
@@ -124,7 +125,7 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
       valueFormatter: (v: unknown) => (typeof v === 'number' ? formatThroughput(v) : '—'),
     },
     legend:
-      mode === 'compare'
+      mode === 'all'
         ? {
             show: true,
             top: 0,
@@ -134,7 +135,7 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
             itemHeight: 10,
             itemGap: 16,
             textStyle: { fontSize: 11, color: palette.text2 },
-            data: ['生成速度', '输入速度'],
+            data: ['生成吞吐', '预填充吞吐'],
           }
         : { show: false },
     xAxis,

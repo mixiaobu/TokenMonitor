@@ -65,8 +65,8 @@ const recordHint = computed(() => {
 })
 const recordHintTitle = computed(() =>
   confirmable.value === null
-    ? '已记录 = 所选时间窗口内通道B(监控明细)记录的请求数;可确认数暂不可得(窗口未对齐或通道A未覆盖该窗口)'
-    : '已记录 = 所选时间窗口内通道B(监控明细)记录的请求数(不受上方筛选影响);可确认 = 同窗口通道A(引擎累计)确认的请求数',
+    ? '已记录 = 所选时间窗口内的请求明细记录数(不受上方筛选影响);可确认 = 与引擎累计核对的请求数,窗口未对齐或统计未覆盖该窗口时不显示'
+    : '已记录 = 所选时间窗口内的请求明细记录数(不受上方筛选影响);可确认 = 同窗口与引擎累计核对的请求数',
 )
 
 // 筛选:''=全部。status 限定三值;model 精确匹配(选项=已见模型+引擎当前模型)。
@@ -82,8 +82,8 @@ const columns = [
   { key: 'model', title: '模型', align: 'left' as const, width: '200px' },
   { key: 'input_tokens', title: '输入', align: 'right' as const, numeric: true },
   { key: 'output_tokens', title: '输出', align: 'right' as const, numeric: true },
-  { key: 'cached_tokens', title: '缓存', align: 'right' as const, numeric: true },
-  { key: 'total_tokens', title: '总 Token', align: 'right' as const, numeric: true },
+  { key: 'cached_tokens', title: '缓存复用', align: 'right' as const, numeric: true },
+  { key: 'total_tokens', title: '总用量', align: 'right' as const, numeric: true },
   { key: 'decode_tok_s', title: '生成速度', align: 'right' as const, numeric: true },
   { key: 'duration_ms', title: '时长', align: 'right' as const, numeric: true },
   { key: 'ttft_ms', title: 'TTFT', align: 'right' as const, numeric: true },
@@ -298,7 +298,7 @@ triggerLoad()
           <template #cell-ttft_ms="{ row }">
             <span
               class="ttft-cell"
-              :title="row.ttft_ms === null || row.ttft_ms === undefined ? '首 Token 时间不可得' : `首 Token 时间:${formatExactInteger(row.ttft_ms)} ms`"
+              :title="row.ttft_ms === null || row.ttft_ms === undefined ? '引擎未报告首 Token 时间' : `首 Token 时间:${formatExactInteger(row.ttft_ms)} ms`"
             >
               {{ fmtMsHuman(row.ttft_ms) }}
             </span>
@@ -327,12 +327,12 @@ triggerLoad()
             <div class="row">
               <span class="kv"><i>输入</i><b :title="formatExactInteger(r.input_tokens)">{{ formatExactInteger(r.input_tokens) }}</b></span>
               <span class="kv"><i>输出</i><b :title="formatExactInteger(r.output_tokens)">{{ formatExactInteger(r.output_tokens) }}</b></span>
-              <span class="kv"><i>缓存</i><b :title="formatExactInteger(r.cached_tokens)">{{ formatExactInteger(r.cached_tokens) }}</b></span>
-              <span class="kv"><i>总计</i><b :title="formatExactInteger(r.total_tokens)">{{ formatExactInteger(r.total_tokens) }}</b></span>
+              <span class="kv"><i>缓存复用</i><b :title="formatExactInteger(r.cached_tokens)">{{ formatExactInteger(r.cached_tokens) }}</b></span>
+              <span class="kv"><i>总用量</i><b :title="formatExactInteger(r.total_tokens)">{{ formatExactInteger(r.total_tokens) }}</b></span>
             </div>
             <div class="row">
               <span class="kv">
-                <i>速度</i>
+                <i>生成速度</i>
                 <b :title="r.decode_tok_s === null || r.decode_tok_s === undefined ? '—' : formatThroughput(r.decode_tok_s)">
                   {{ formatThroughput(r.decode_tok_s) }}
                 </b>
@@ -345,7 +345,7 @@ triggerLoad()
               </span>
               <span class="kv">
                 <i>TTFT</i>
-                <b :title="r.ttft_ms === null || r.ttft_ms === undefined ? '首 Token 时间不可得' : `首 Token 时间:${formatExactInteger(r.ttft_ms)} ms`">
+                <b :title="r.ttft_ms === null || r.ttft_ms === undefined ? '引擎未报告首 Token 时间' : `首 Token 时间:${formatExactInteger(r.ttft_ms)} ms`">
                   {{ fmtMsHuman(r.ttft_ms) }}
                 </b>
               </span>

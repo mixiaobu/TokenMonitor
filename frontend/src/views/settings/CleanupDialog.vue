@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// 清理数据对话框:清理类型 × 时间范围 → 预览(删除范围/预计删除数/是否保留汇总)→ 确认。
-// 「清空全部用量数据」仅对「全部时间」范围合法,且需两步确认(防误触,不可恢复)。
+// 清理数据对话框:清理类型 × 时间范围 → 预览(删除范围/预计删除数/统计去留)→ 确认。
+// 每种清理类型附一行用户语言说明(typeDesc);「清空全部用量数据」仅对「全部时间」
+// 范围合法,且需两步确认(防误触,不可恢复)。
 // 清理成功后后端发布 usage_updated(SSE),各数据页自动刷新;本组件另 emit
 // cleaned(result),供需要后续动作的调用方跟进。
 // 仅本机回环客户端可清理(后端 403 强制);远程客户端在设置页入口即禁用。
@@ -103,6 +104,18 @@ const confirmBlocked = computed(
     preview.value.from === null,
 )
 
+/** 清理类型的用户语言说明(替代面向开发者的「基线/通道」解释)。 */
+const typeDesc = computed(() => {
+  switch (cleanupType.value) {
+    case 'requests':
+      return '保留用量统计,仅删除请求明细'
+    case 'history':
+      return '删除所选时间范围内的用量和请求记录'
+    default:
+      return '清空后将重新统计用量,软件设置保持不变'
+  }
+})
+
 const confirmLabel = computed(() => {
   if (submitting.value) return '清理中…'
   if (cleanupType.value === 'all' && !confirmArmed.value) return '确认清空'
@@ -186,20 +199,14 @@ const deleteSummary = computed(() => {
   if (!est) return ''
   return [
     `请求记录 ${formatExactInteger(est.requests)}`,
-    `小时桶 ${formatExactInteger(est.hourly_buckets)}`,
-    `每日汇总 ${formatExactInteger(est.daily_rows)}`,
-    `缺口 ${formatExactInteger(est.gaps)}`,
+    `小时统计 ${formatExactInteger(est.hourly_buckets)}`,
+    `每日统计 ${formatExactInteger(est.daily_rows)}`,
+    `缺失时段 ${formatExactInteger(est.gaps)}`,
   ].join(' · ')
 })
 
 const keepsSummaryText = computed(() =>
-  preview.value?.keeps_summary ? '保留每日/小时汇总' : '每日/小时汇总一并删除',
-)
-
-const baselineText = computed(() =>
-  preview.value?.rebases_baseline
-    ? '引擎累计基线将重基到当前累计值'
-    : '引擎累计基线保持不变,仅计入清理后的新增量',
+  preview.value?.keeps_summary ? '保留小时统计与每日统计' : '小时统计与每日统计一并删除',
 )
 </script>
 
@@ -236,6 +243,7 @@ const baselineText = computed(() =>
             @update:model-value="onTypeChange"
           />
         </SettingRow>
+        <p class="type-desc">{{ typeDesc }}</p>
 
         <SettingRow label="时间范围" width="fill">
           <SegmentedControl
@@ -268,12 +276,8 @@ const baselineText = computed(() =>
               <span class="preview-label">汇总统计</span>
               <span class="preview-value">{{ keepsSummaryText }}</span>
             </div>
-            <div v-if="cleanupType === 'all'" class="preview-row">
-              <span class="preview-label">引擎基线</span>
-              <span class="preview-value">{{ baselineText }}</span>
-            </div>
             <p v-if="cleanupType === 'all'" class="clear-all-warning">
-              将清空全部用量数据(请求记录、每日/小时汇总、缺口),不可恢复。
+              将删除全部用量记录(请求明细、小时统计、每日统计、缺失时段),此操作不可恢复。
             </p>
             <p v-else-if="preview.from === null" class="preview-hint">范围内暂无可删除的数据。</p>
           </template>
@@ -381,6 +385,12 @@ const baselineText = computed(() =>
 .preview-hint {
   font-size: var(--fs-aux);
   color: var(--text-3);
+}
+.type-desc {
+  margin: calc(var(--sp-2) * -1) 0 0;
+  font-size: var(--fs-aux);
+  color: var(--text-3);
+  line-height: 1.5;
 }
 .preview-error {
   display: flex;

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -13,8 +12,8 @@ import (
 )
 
 // PHASE3.5 §七/§八/§十 tests: new DTO fields, reconciliation null semantics,
-// completeness vocabulary, settings latency decoupling, and the netCache /
-// latencyProbe primitives.
+// completeness vocabulary, settings enumeration decoupling, and the netCache
+// primitives.
 
 // TestOverviewPhase35Fields checks the §九 marker support fields:
 // usage_completeness + today_gaps (never null) + usage_started_at.
@@ -247,11 +246,11 @@ func TestSettingsNetworkEndpoint(t *testing.T) {
 		t.Fatalf("settings/network → %d (%s)", w.Code, w.Body.String())
 	}
 	m := keysOf(t, w.Body.Bytes())
-	hasKeys(t, m, "demo_mode", "network", "fetched_at", "refreshing", "net_latency")
-	// net_latency key is always present (null until the first probe lands;
-	// the test env has no ProbeURL → probe disabled → stays null).
-	if v, exists := m["net_latency"]; !exists || v != nil {
-		t.Errorf("net_latency = %v (exists=%v), want null (probe disabled in tests)", v, exists)
+	hasKeys(t, m, "demo_mode", "network", "fetched_at", "refreshing")
+	// The loopback latency probe was removed (dev-diagnostic only): the
+	// net_latency key must stay out of the response.
+	if _, exists := m["net_latency"]; exists {
+		t.Errorf("net_latency key present, want removed (probe deleted in v1.0.3)")
 	}
 	// The background refresh must settle within a couple of seconds.
 	deadline := time.Now().Add(3 * time.Second)
@@ -272,10 +271,9 @@ func TestSettingsNetworkEndpoint(t *testing.T) {
 
 // TestSettingsLatencyDecoupling checks §八 on GET /api/v1/settings itself:
 // ordinary config is served immediately with NIC fields overlaid from the
-// cache (or the Load-time snapshot), net_latency present-or-absent by probe
-// state, and the endpoint never blocks on OS enumeration (the test env's
-// first GET must already carry interfaces — they came from Load, not a
-// request-path enumeration).
+// cache (or the Load-time snapshot), and the endpoint never blocks on OS
+// enumeration (the test env's first GET must already carry interfaces — they
+// came from Load, not a request-path enumeration).
 func TestSettingsLatencyDecoupling(t *testing.T) {
 	env := newTestEnv(t)
 	w := env.do(t, http.MethodGet, "/api/v1/settings", "127.0.0.1:1", "")
@@ -290,14 +288,13 @@ func TestSettingsLatencyDecoupling(t *testing.T) {
 	if len(s.Network.Interfaces) == 0 {
 		t.Errorf("settings.network.interfaces empty — Load-time snapshot should provide them without request-path enumeration")
 	}
-	// Probe disabled (no ProbeURL) → net_latency nil → key omitted.
 	raw := keysOf(t, w.Body.Bytes())["settings"].(map[string]any)
 	netBlock := raw["network"].(map[string]any)
 	if _, ok := netBlock["interfaces"]; !ok {
 		t.Errorf("settings.network.interfaces key missing")
 	}
 	if _, ok := raw["net_latency"]; ok {
-		t.Errorf("net_latency key present with probe disabled, want omitted (omitempty)")
+		t.Errorf("net_latency key present, want removed (probe deleted in v1.0.3)")
 	}
 }
 
@@ -388,59 +385,5 @@ func TestNetCacheUnit(t *testing.T) {
 	snap3, fresh3, timedOut3 := c2.refreshNow(cfg, 5*time.Second)
 	if snap3 == nil || timedOut3 || !fresh3 {
 		t.Errorf("refreshNow(cold) = snap==nil:%v fresh=%v timeout=%v, want completed fresh snapshot", snap3 == nil, fresh3, timedOut3)
-	}
-}
-
-// TestLatencyProbeUnit runs the probe against a live httptest server: the
-// first result lands with the full sample count, P50 ≤ P95, and RefreshNow +
-// WaitFreshResult observe a NEW measurement.
-func TestLatencyProbeUnit(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
-	}))
-	defer srv.Close()
-
-	p := newLatencyProbe(srv.URL, 30*time.Second)
-	p.start()
-	defer p.Stop()
-	// Idempotent start.
-	p.start()
-
-	r := p.WaitResult(3 * time.Second)
-	if r == nil {
-		t.Fatalf("no probe result within 3s")
-	}
-	if r.Samples != latencyProbeSamples {
-		t.Errorf("samples = %d, want %d", r.Samples, latencyProbeSamples)
-	}
-	if r.P50Ms < 0 || r.P95Ms < r.P50Ms {
-		t.Errorf("P50=%v P95=%v, want P50≥0 and P95≥P50", r.P50Ms, r.P95Ms)
-	}
-	if r.MeasuredAt <= 0 {
-		t.Errorf("measured_at = %d, want > 0", r.MeasuredAt)
-	}
-	// Manual refresh → a NEW measurement (different MeasuredAt).
-	p.RefreshNow()
-	r2 := p.WaitFreshResult(r.MeasuredAt, 3*time.Second)
-	if r2 == nil {
-		t.Fatalf("no fresh result after RefreshNow")
-	}
-	if r2.MeasuredAt == r.MeasuredAt {
-		t.Errorf("WaitFreshResult returned the same measurement (measured_at=%d)", r2.MeasuredAt)
-	}
-}
-
-// TestNearestRank pins the percentile helper (nearest-rank method).
-func TestNearestRank(t *testing.T) {
-	sorted := []float64{1, 2, 3, 4, 5}
-	if got := nearestRank(sorted, 0.50); got != 3 {
-		t.Errorf("nearestRank(0.50) = %v, want 3", got)
-	}
-	if got := nearestRank(sorted, 0.95); got != 5 {
-		t.Errorf("nearestRank(0.95) = %v, want 5", got)
-	}
-	if got := nearestRank(nil, 0.5); got != 0 {
-		t.Errorf("nearestRank(empty) = %v, want 0", got)
 	}
 }

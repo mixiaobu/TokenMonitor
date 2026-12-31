@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // 引擎状态行 — design-system §5(1):单行(min-height 44px,底 1px border)。
 // 在线:StatusDot online + 模型名(截断+tooltip)+ 引擎名/版本 + lapilli/量化/上下文
-//        + 运行时长 + 并发(读 engine.concurrency,不硬编码);右侧 KV 容量。
+//        + 耗时 + 并发请求(读 engine.concurrency,不硬编码);右侧 KV 容量。
 //        干净在线不渲染状态文字(点即状态);降级/离线态显示彩色状态文字。
 // 离线:StatusDot offline + last_error(截断+tooltip)+ 自 offline_since 的离线时长。
+// 术语(契约 v1.0.3 §6):运行→耗时;并发→并发请求。
 // 单位:uptime_s=秒(×1000→fmtDuration);offline_since=Unix 毫秒(直接相减);
 //       started_at 单位跨采集器不一致,弃用。
 // 全部字段由 store.engine 响应式驱动(SSE engine/snapshot 事件),无页面内一次性复制。
@@ -26,28 +27,28 @@ const engineLabel = computed(() => {
   return [e.name, e.version].filter(Boolean).join(' · ')
 })
 
-/** 运行时长:uptime_s(秒)×1000 → formatDuration;不可得 →「运行 —」。 */
+/** 耗时:uptime_s(秒)×1000 → formatDuration;不可得 →「耗时 —」。 */
 const uptimeText = computed(() => {
   const u = engine.value?.uptime_s
   if (u !== null && u !== undefined && Number.isFinite(u) && u >= 0) {
-    return `运行 ${formatDuration(u * 1000)}`
+    return `耗时 ${formatDuration(u * 1000)}`
   }
-  if (engine.value) return '运行 —'
+  if (engine.value) return '耗时 —'
   return ''
 })
 
-/** 并发 running/slots(不硬编码,从数据读);不可得 →「并发 —」,绝不虚构。 */
+/** 并发请求 running/slots(不硬编码,从数据读);不可得 →「并发请求 —」,绝不虚构。 */
 const concurrencyText = computed(() => {
   const c = engine.value?.concurrency
-  if (!c || c.slots === null || c.slots === undefined) return '并发 —'
-  return `并发 ${c.running}/${c.slots}`
+  if (!c || c.slots === null || c.slots === undefined) return '并发请求 —'
+  return `并发请求 ${c.running}/${c.slots}`
 })
 
-/** 并发 title:运行/槽位 + 排队数非零时披露(不撑破单行)。 */
+/** 并发请求 title:运行/槽位 + 排队数非零时披露(不撑破单行)。 */
 const concurrencyTitle = computed(() => {
   const c = engine.value?.concurrency
   if (!c) return ''
-  const base = `运行中 ${c.running} / 槽位 ${c.slots}`
+  const base = `并发请求 ${c.running} / 槽位 ${c.slots}`
   return c.queued > 0 ? `${base} · 排队 ${c.queued}` : base
 })
 

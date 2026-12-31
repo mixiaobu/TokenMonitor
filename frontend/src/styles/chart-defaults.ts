@@ -4,6 +4,7 @@ export {
   baseLineOption,
   baseBarOption,
   lineSeriesDefaults,
+  enforceLineConnectNulls,
   readChartColors,
   gibAxisFormatter,
   minuteBoundaryFormatter,

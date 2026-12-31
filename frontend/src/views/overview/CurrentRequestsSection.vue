@@ -1,9 +1,10 @@
 <script setup lang="ts">
-// 当前请求 — design-system §5(4):只展示 等待中/预填充/生成中;已完成请求视图层过滤
+// 活动请求 — design-system §5(4):只展示 排队中/预填充/生成中;已完成请求视图层过滤
 // (不改 store)。请求完成即从列表移除(store.requests 由 SSE requests 事件驱动)。
 // 空闲/无活跃请求 → EmptyState 空状态(引擎离线→wifi-off;在线无请求→inbox)。
 // 桌面:DataTable 六列,全部列固定宽度 → 布局稳定不跳动;阶段列 8px 状态点+文字。
 // 移动(<768,useMobile):三行式卡片;不可得 →「—」,绝不虚构。
+// 术语(契约 v1.0.3 §6):活动请求/已输出/生成速度/耗时。
 import { computed } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
 import DataTable from '@/components/DataTable.vue'
@@ -28,9 +29,9 @@ const columns = [
   { key: 'id', title: '请求 ID', width: '24%' },
   { key: 'phase', title: '阶段', width: '14%' },
   { key: 'input_tokens', title: '输入', align: 'right' as const, numeric: true, width: '14%' },
-  { key: 'output_tokens', title: '已生成', align: 'right' as const, numeric: true, width: '14%' },
-  { key: 'decode_tok_s', title: '速度', align: 'right' as const, numeric: true, width: '16%' },
-  { key: 'elapsed_ms', title: '已运行', align: 'right' as const, numeric: true, width: '18%' },
+  { key: 'output_tokens', title: '已输出', align: 'right' as const, numeric: true, width: '14%' },
+  { key: 'decode_tok_s', title: '生成速度', align: 'right' as const, numeric: true, width: '16%' },
+  { key: 'elapsed_ms', title: '耗时', align: 'right' as const, numeric: true, width: '18%' },
 ]
 
 function speedText(v: unknown): string {
@@ -43,7 +44,7 @@ function slotText(v: unknown): string {
 </script>
 
 <template>
-  <Panel :title="'当前请求'">
+  <Panel :title="'活动请求'">
     <!-- 桌面:DataTable(空态/离线态用 EmptyState 替换表格) -->
     <template v-if="!isMobile">
       <DataTable
@@ -100,7 +101,7 @@ function slotText(v: unknown): string {
               {{ phaseLabel(r.phase) }}
             </span>
           </div>
-          <!-- 行2:输入 + 缓存 + 已生成 -->
+          <!-- 行2:输入 + 缓存 + 已输出 -->
           <div class="req-row2">
             <span class="kv-item">
               <span class="kv-label">输入</span>
@@ -111,22 +112,22 @@ function slotText(v: unknown): string {
               <span class="kv-value tnum">{{ formatExactInteger(r.cached_tokens) }}</span>
             </span>
             <span class="kv-item">
-              <span class="kv-label">已生成</span>
+              <span class="kv-label">已输出</span>
               <span class="kv-value tnum">{{ formatExactInteger(r.output_tokens) }}</span>
             </span>
           </div>
-          <!-- 行3:槽位 + 速度 + 运行时间 -->
+          <!-- 行3:槽位 + 生成速度 + 耗时 -->
           <div class="req-row3">
             <span class="kv-item">
               <span class="kv-label">槽位</span>
               <span class="kv-value tnum">{{ slotText(r.slot_id) }}</span>
             </span>
             <span class="kv-item">
-              <span class="kv-label">速度</span>
+              <span class="kv-label">生成速度</span>
               <span class="kv-value tnum">{{ speedText(r.decode_tok_s) }}</span>
             </span>
             <span class="kv-item">
-              <span class="kv-label">运行</span>
+              <span class="kv-label">耗时</span>
               <span class="kv-value tnum">{{ formatDuration(r.elapsed_ms) }}</span>
             </span>
           </div>
@@ -195,7 +196,7 @@ function slotText(v: unknown): string {
   align-items: baseline;
   min-width: 0;
 }
-/* 布局:行2(输入/缓存/已生成)与行3(槽位/速度/运行)为三列 */
+/* 布局:行2(输入/缓存/已输出)与行3(槽位/生成速度/耗时)为三列 */
 .req-row2,
 .req-row3 {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
@@ -220,6 +221,19 @@ function slotText(v: unknown): string {
   font-size: 13px;
   color: var(--text-1);
   overflow-wrap: anywhere;
+}
+/* ≤360px 超窄(如 320):三列网格每列仅 ~90px,值被 overflow-wrap:anywhere 逐字符
+ * 折行(「67.8 tok/s」拆成 6 行)→ 改单列 + 值不折行(label 左 value 右,space-between
+ * 本就适配)。390 保持三列(实测值在空格处换行,可读)。断点与 StatLine/tokens 的
+ * ≤360 修复(E §14)一致。 */
+@media (max-width: 360px) {
+  .req-row2,
+  .req-row3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .kv-value {
+    white-space: nowrap;
+  }
 }
 .req-loading,
 .req-empty {

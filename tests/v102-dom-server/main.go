@@ -23,6 +23,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -33,6 +34,7 @@ import (
 
 	"tokenmonitor/internal/api"
 	"tokenmonitor/internal/collector"
+	"tokenmonitor/internal/collector/basalt"
 	"tokenmonitor/internal/config"
 	"tokenmonitor/internal/model"
 	"tokenmonitor/internal/server"
@@ -143,6 +145,21 @@ func (c *domFakeCollector) commitStamps() map[int64]int64 {
 	return out
 }
 
+// snapshotProvider 构造 SSE hub 的快照提供者。live 模式镜像 app.go 生产接线：
+// Today/System 用实时读取覆盖（hub 缓存只在 tick 事件时刷新，离线/无事件时
+// 缓存可能停在零值）。dom 模式保持原行为（hub 缓存原样）。
+func snapshotProvider(hub *collector.CollectorHub, liveMode bool) func() any {
+	if !liveMode {
+		return func() any { return hub.Snapshot() }
+	}
+	return func() any {
+		snap := hub.Snapshot()
+		snap.Today = hub.Today()
+		snap.System = hub.SystemStatus()
+		return snap
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 基准服务器：数据注入 + 帧写出记录 + 计数端点
 // ---------------------------------------------------------------------------
@@ -159,6 +176,9 @@ type benchServer struct {
 	notifier *usageevent.Notifier
 	col      *domFakeCollector
 	instance string
+	// live 非 nil = v1.0.3 实时链路模式（/_bench/live/* 控制假引擎；
+	// burst/complete-requests 改由假引擎的完成请求驱动通道A/B）。
+	live *liveEngine
 
 	mu          sync.Mutex
 	frameWrites []frameWriteRec
@@ -358,6 +378,10 @@ func main() {
 	seedSpread := flag.Int("seed-requests-spread", 0, "种子明细分布天数（0=全部今天）")
 	pauseStart := flag.Bool("pause", false, "启动即暂停采集（受控场景用，显式 resume 恢复）")
 	staticDir := flag.String("static-dir", "frontend/dist", "前端静态资源目录（HTTP 对比基准切换 v1.0.1/当前 dist）")
+	liveEngineMode := flag.Bool("live-engine", false,
+		"v1.0.3 实时链路模式：真实 Basalt 采集器轮询可控假引擎（额外端口 = 主端口+1），场景经 /_bench/live/* 驱动")
+	engineURLOverride := flag.String("engine-url", "",
+		"live-engine 模式下轮询该引擎地址（真实流量对账用）；置位则不启动本地假引擎")
 	flag.Parse()
 
 	if err := os.MkdirAll(*dataDir, 0o755); err != nil {
@@ -386,22 +410,68 @@ func main() {
 
 	instanceID := "inst-dom-server"
 	notifier := usageevent.NewNotifier()
-	col := &domFakeCollector{
-		db: db, instanceID: instanceID, notifier: notifier,
-		perTick: storage.ChannelATotals{Requests: 1, Prompt: 100, Written: 50, Cached: 20, PromptMS: 80, DecodeMS: 400},
-	}
-	col.paused.Store(*pauseStart)
-	if *seedRequestsFlag > 0 {
-		if n := (&benchServer{db: db, notifier: notifier, col: col, instance: instanceID}).seedRequests(
-			*seedRequestsFlag, *seedSpread, "seed"); n > 0 {
-			log.Printf("种子请求明细 %d 条（分布 %d 天）", n, *seedSpread)
+	bench := &benchServer{db: db, notifier: notifier, instance: instanceID}
+	var hub *collector.CollectorHub
+	var hubCol collector.Collector
+	if *liveEngineMode {
+		// v1.0.3 实时链路：真实 Basalt 采集器。引擎来源二选一：
+		// -engine-url 指定真实引擎（只读对账，不启动假引擎）；否则本地假引擎。
+		engineBase := *engineURLOverride
+		if engineBase == "" {
+			live := newLiveEngine()
+			bench.live = live
+			_, appPort, err := net.SplitHostPort(*addr)
+			if err != nil {
+				log.Fatalf("解析监听地址失败: %v", err)
+			}
+			portNum, _ := strconv.Atoi(appPort)
+			engineAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(portNum+1))
+			engineLis, err := net.Listen("tcp", engineAddr)
+			if err != nil {
+				log.Fatalf("假引擎监听失败: %v", err)
+			}
+			engineSrv := &http.Server{Handler: live, ReadHeaderTimeout: 5 * time.Second}
+			go func() {
+				if err := engineSrv.Serve(engineLis); err != nil && err != http.ErrServerClosed {
+					log.Printf("假引擎服务异常退出: %v", err)
+				}
+			}()
+			defer engineSrv.Close() //nolint:errcheck
+			log.Printf("假引擎监听 http://%s（/metrics + /slots，场景经 /_bench/live/* 驱动）", engineAddr)
+			engineBase = "http://" + engineAddr
+		} else {
+			log.Printf("对账模式：轮询真实引擎 %s（只读，不提交推理任务）", engineBase)
 		}
+		bc, err := basalt.NewBasaltCollector(db, basalt.Config{
+			BaseURL:         engineBase,
+			SlotsIntervalMS: *intervalMS,
+		})
+		if err != nil {
+			log.Fatalf("创建 Basalt 采集器失败: %v", err)
+		}
+		if bs, ok := bc.(*basalt.BasaltCollector); ok {
+			bs.SetUsageNotifier(notifier)
+		}
+		hubCol = bc
+	} else {
+		col := &domFakeCollector{
+			db: db, instanceID: instanceID, notifier: notifier,
+			perTick: storage.ChannelATotals{Requests: 1, Prompt: 100, Written: 50, Cached: 20, PromptMS: 80, DecodeMS: 400},
+		}
+		col.paused.Store(*pauseStart)
+		bench.col = col
+		if *seedRequestsFlag > 0 {
+			if n := bench.seedRequests(*seedRequestsFlag, *seedSpread, "seed"); n > 0 {
+				log.Printf("种子请求明细 %d 条（分布 %d 天）", n, *seedSpread)
+			}
+		}
+		hubCol = col
 	}
-	hub := collector.NewCollectorHub(col)
+	hub = collector.NewCollectorHub(hubCol)
 	sse := server.NewSSEHub(
 		func() (int, int) { return *intervalMS, *intervalMS },
 		func() bool { return false },
-		func() any { return hub.Snapshot() },
+		snapshotProvider(hub, *liveEngineMode),
 	)
 	notifier.SetListener(sse)
 	hub.AddListener(sse)
@@ -411,15 +481,12 @@ func main() {
 	defer cancel()
 	hub.Start(ctx, func() (int, int) { return *intervalMS, *intervalMS })
 
-	bench := &benchServer{db: db, notifier: notifier, col: col, instance: instanceID}
-
 	srv, err := server.New(server.Options{
 		Addr:     *addr,
 		StaticFS: os.DirFS(*staticDir),
 		API: api.Deps{
 			Cfg: store, DB: db, RealDB: db, Hub: hub, SSE: sse,
 			UsageNotifier: notifier,
-			ProbeURL:      "http://" + *addr + "/api/v1/health",
 		},
 		SSE: sse,
 	})
@@ -464,8 +531,15 @@ func main() {
 		if s := r.URL.Query().Get("n"); s != "" {
 			fmt.Sscanf(s, "%d", &n)
 		}
+		if bench.live != nil {
+			// live 模式：合成 n 条完成请求（假引擎 totals+环步进，
+			// Basalt 下一次轮询提交通道A/B 并发布 usage_updated）。
+			bench.live.burstCompleted(n)
+			writeJSON(w, map[string]any{"ok": true, "ticks": n, "mode": "live"})
+			return
+		}
 		for i := 0; i < n; i++ {
-			col.doTick(time.Now()) // burst 无视 paused
+			bench.col.doTick(time.Now()) // burst 无视 paused
 		}
 		writeJSON(w, map[string]any{"ok": true, "ticks": n})
 	})
@@ -473,18 +547,27 @@ func main() {
 		writeJSON(w, map[string]any{"now_ms": time.Now().UnixMilli()})
 	})
 	mux.HandleFunc("GET /_bench/state", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{
+		out := map[string]any{
 			"revision":    notifier.CurrentRevision(),
-			"paused":      col.paused.Load(),
 			"query_count": db.QueryCount(),
-		})
+		}
+		if bench.live != nil {
+			out["paused"] = false // live 模式无采集暂停语义
+		} else if bench.col != nil {
+			out["paused"] = bench.col.paused.Load()
+		}
+		writeJSON(w, out)
 	})
 	mux.HandleFunc("POST /_bench/pause", func(w http.ResponseWriter, r *http.Request) {
-		col.paused.Store(true)
+		if bench.col != nil {
+			bench.col.paused.Store(true)
+		}
 		writeJSON(w, map[string]any{"ok": true, "paused": true})
 	})
 	mux.HandleFunc("POST /_bench/resume", func(w http.ResponseWriter, r *http.Request) {
-		col.paused.Store(false)
+		if bench.col != nil {
+			bench.col.paused.Store(false)
+		}
 		writeJSON(w, map[string]any{"ok": true, "paused": false})
 	})
 	mux.HandleFunc("GET /_bench/querycount", func(w http.ResponseWriter, r *http.Request) {
@@ -495,7 +578,12 @@ func main() {
 		writeJSON(w, map[string]any{"ok": true})
 	})
 	mux.HandleFunc("GET /_bench/commits", func(w http.ResponseWriter, r *http.Request) {
-		stamps := col.commitStamps()
+		var stamps map[int64]int64
+		if bench.col != nil {
+			stamps = bench.col.commitStamps()
+		} else {
+			stamps = map[int64]int64{}
+		}
 		out := make(map[string]int64, len(stamps))
 		for rev, ms := range stamps {
 			out[strconv.FormatInt(rev, 10)] = ms
@@ -525,8 +613,62 @@ func main() {
 			http.Error(w, "n 必须 > 0", http.StatusBadRequest)
 			return
 		}
+		if bench.live != nil {
+			// live 模式：明细与聚合都由假引擎完成请求驱动（通道B 回退 requests[]）。
+			bench.live.burstCompleted(n)
+			writeJSON(w, map[string]any{"ok": true, "completed": n, "mode": "live"})
+			return
+		}
 		done := bench.completeRequests(n)
 		writeJSON(w, map[string]any{"ok": true, "completed": done})
+	})
+	// ---- v1.0.3 实时链路控制（仅 -live-engine 模式） ----
+	mux.HandleFunc("GET /_bench/live/state", func(w http.ResponseWriter, r *http.Request) {
+		if bench.live == nil {
+			http.Error(w, "非 live-engine 模式", http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, bench.live.liveStateSnapshot())
+	})
+	mux.HandleFunc("POST /_bench/live/scenario", func(w http.ResponseWriter, r *http.Request) {
+		if bench.live == nil {
+			http.Error(w, "非 live-engine 模式", http.StatusBadRequest)
+			return
+		}
+		step := r.URL.Query().Get("step")
+		if err := bench.live.scenarioStep(step); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "step": step, "state": bench.live.liveStateSnapshot()})
+	})
+	mux.HandleFunc("POST /_bench/live/set", func(w http.ResponseWriter, r *http.Request) {
+		if bench.live == nil {
+			http.Error(w, "非 live-engine 模式", http.StatusBadRequest)
+			return
+		}
+		var patch map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+			http.Error(w, "JSON 解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := bench.live.applySet(patch); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "state": bench.live.liveStateSnapshot()})
+	})
+	mux.HandleFunc("POST /_bench/live/complete", func(w http.ResponseWriter, r *http.Request) {
+		if bench.live == nil {
+			http.Error(w, "非 live-engine 模式", http.StatusBadRequest)
+			return
+		}
+		slot := -1
+		if s := r.URL.Query().Get("slot"); s != "" {
+			fmt.Sscanf(s, "%d", &slot)
+		}
+		bench.live.completeActive(slot)
+		writeJSON(w, map[string]any{"ok": true, "state": bench.live.liveStateSnapshot()})
 	})
 	mux.HandleFunc("POST /_bench/upsert-daily", func(w http.ResponseWriter, r *http.Request) {
 		date := r.URL.Query().Get("date")

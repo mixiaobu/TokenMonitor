@@ -81,13 +81,24 @@ func TestInsertAggregateRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("TrendBuckets(%s): %v", gran, err)
 		}
-		var in, out int64
+		var in, out, cached, total, requests int64
 		for _, p := range pts {
 			in += p.InputTokens
 			out += p.OutputTokens
+			cached += p.CachedTokens
+			total += p.TotalTokens
+			requests += p.Requests
+			if p.TotalTokens != p.InputTokens+p.OutputTokens {
+				t.Errorf("trend(%s) bucket total %d != in+out %d", gran, p.TotalTokens, p.InputTokens+p.OutputTokens)
+			}
 		}
 		if in != agg.InputTokens || out != agg.OutputTokens {
 			t.Errorf("trend(%s) sums %d/%d != aggregate %d/%d", gran, in, out, agg.InputTokens, agg.OutputTokens)
+		}
+		// 扩展字段:cached/total/requests 与聚合对账(cached ⊆ input 不重复计入 total)。
+		if cached != agg.CachedTokens || total != agg.TotalTokens || requests != agg.RequestCount {
+			t.Errorf("trend(%s) cached/total/requests = %d/%d/%d != aggregate %d/%d/%d",
+				gran, cached, total, requests, agg.CachedTokens, agg.TotalTokens, agg.RequestCount)
 		}
 		want := 24
 		if gran == "day" {
@@ -95,6 +106,29 @@ func TestInsertAggregateRoundTrip(t *testing.T) {
 		}
 		if len(pts) != want {
 			t.Errorf("trend(%s) buckets = %d, want %d", gran, len(pts), want)
+		}
+		if gran == "day" {
+			// 单日桶:r1(09 时,in=1000,out=500,cached=300)+ r2 + r3 全部计入。
+			p0 := pts[0]
+			if p0.CachedTokens != 300 || p0.TotalTokens != 2900 || p0.Requests != 3 {
+				t.Errorf("day bucket cached/total/requests = %d/%d/%d, want 300/2900/3",
+					p0.CachedTokens, p0.TotalTokens, p0.Requests)
+			}
+		}
+		if gran == "hour" {
+			// 09 时桶仅 r1(cached=300,requests=1);10/11 时各 1 请求;空桶全 0。
+			hour9 := pts[9]
+			if hour9.CachedTokens != 300 || hour9.Requests != 1 || hour9.TotalTokens != 1500 {
+				t.Errorf("hour09 bucket = %+v, want cached=300 requests=1 total=1500", hour9)
+			}
+			hour10 := pts[10]
+			if hour10.CachedTokens != 0 || hour10.Requests != 1 || hour10.TotalTokens != 900 {
+				t.Errorf("hour10 bucket = %+v, want cached=0 requests=1 total=900", hour10)
+			}
+			hour0 := pts[0]
+			if hour0.CachedTokens != 0 || hour0.Requests != 0 || hour0.TotalTokens != 0 {
+				t.Errorf("hour00 empty bucket = %+v, want all zero", hour0)
+			}
 		}
 	}
 

@@ -9,9 +9,8 @@ package metrics
 //     and would draw false peaks / plateaus (rule A).
 //   - The 1h ring stores one point per tick with the REAL timestamp; no
 //     interpolation, no synthesized points, no random smoothing (rule G).
-//   - Smoothed() is a display-layer recency-weighted average over the last
-//     3s only. Online-idle renders 0 tok/s (idle samples keep arriving);
-//     offline / stale (>3s without a sample) renders nil → JSON null.
+//     v1.0.3 §2 gap rule: no active decode slot (idle / prefill-only) →
+//     decode = nil (chart gap), never a fabricated 0.
 //   - Historical averages from different windows are never summed (rule C).
 
 import (
@@ -109,46 +108,6 @@ func (r *throughputRing) window(window time.Duration) []model.ThroughputPoint {
 	}
 	since := r.pts[len(r.pts)-1].TS - window.Milliseconds()
 	return r.points(&since)
-}
-
-// smoothed returns the recency-weighted averages of decode / prefill over
-// the last `span` (display layer). Weights decay linearly with age: the
-// newest sample counts most, a sample exactly `span` old counts zero.
-//
-// nil results mean "no sample inside the span" → offline / stale (rule G:
-// 离线 —(null)). Points whose value is nil (field never reported) are
-// skipped for that series but still anchor the span.
-func (r *throughputRing) smoothed(now time.Time, span time.Duration) (decode, prefill *float64) {
-	var dSum, dW, pSum, pW float64
-	spanMS := float64(span.Milliseconds())
-	for i := len(r.pts) - 1; i >= 0; i-- {
-		p := r.pts[i]
-		age := now.UnixMilli() - p.TS
-		if age > span.Milliseconds() {
-			break // ring is ts-ascending; older points are out of span
-		}
-		w := 1 - float64(age)/spanMS // linear recency decay
-		if w <= 0 {
-			continue
-		}
-		if p.DecodeTokS != nil {
-			dSum += w * *p.DecodeTokS
-			dW += w
-		}
-		if p.PrefillTokS != nil {
-			pSum += w * *p.PrefillTokS
-			pW += w
-		}
-	}
-	if dW > 0 {
-		v := dSum / dW
-		decode = &v
-	}
-	if pW > 0 {
-		v := pSum / pW
-		prefill = &v
-	}
-	return decode, prefill
 }
 
 // ---------------------------------------------------------------------------

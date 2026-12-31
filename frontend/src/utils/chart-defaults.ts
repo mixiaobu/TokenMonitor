@@ -70,6 +70,8 @@ function baseOption(isBar: boolean): Record<string, any> {
     grid: { left: 8, right: 16, top: 30, bottom: 4, containLabel: true },
     tooltip: {
       trigger: 'axis',
+      // confine:窄屏/容器边缘时 tooltip 不溢出容器(移动端统计摘要与图表同屏必查)
+      confine: true,
       backgroundColor: c.surface,
       borderColor: c.border,
       borderWidth: 1,
@@ -186,4 +188,17 @@ export function lineSeriesDefaults(color: string, extra?: Record<string, any>): 
     itemStyle: { color },
     ...extra,
   }
+}
+
+/**
+ * 线系列缺口不连线(契约 v1.0.3 §2):调用方未显式设置 connectNulls 的 line series
+ * 强制 false(数据缺口不桥接直线;nil 点即断线)。显式设置(含 true)尊重调用方。
+ * 纯函数:TrendChart 应用 option 前调用;可单测。
+ */
+export function enforceLineConnectNulls(opt: Record<string, any>): Record<string, any> {
+  if (!Array.isArray(opt.series)) return opt
+  const series = opt.series.map((s: Record<string, any>) =>
+    s && s.type === 'line' && s.connectNulls === undefined ? { ...s, connectNulls: false } : s,
+  )
+  return { ...opt, series }
 }

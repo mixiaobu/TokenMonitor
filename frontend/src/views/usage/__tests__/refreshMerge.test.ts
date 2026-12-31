@@ -417,31 +417,29 @@ describe('聚合标志门控矩阵(契约 §2 消费侧)', () => {
       aggregatesChanged: true,
       allInvalidated: false,
       intersects: true,
-      rangeHasToday: true,
       completenessChanged: false,
       historyChanged: false,
       ...over,
     })
   }
 
-  it('①普通增量(聚合有变 + 交集):刷 summary/trend/hourly/daily;status 不刷', () => {
+  it('①普通增量(聚合有变 + 交集):刷 summary/trend/daily;status 不刷', () => {
     const p = plan({})
     expect(p.refreshSummary).toBe(true)
     expect(p.refreshTrend).toBe(true)
     expect(p.refreshDaily).toBe(true)
-    expect(p.refreshHourly).toBe(true) // rangeHasToday
     expect(p.refreshStatus).toBe(false)
     expect(p.refreshRequests).toBe(false)
   })
 
-  it('聚合有变但无交集(看历史日期):聚合全不刷;含今日才刷 hourly', () => {
-    const p = plan({ intersects: false, rangeHasToday: false })
+  it('聚合有变但无交集(看历史日期):聚合全不刷;全量失效仍刷 status', () => {
+    const p = plan({ intersects: false })
     expect(p.refreshSummary).toBe(false)
     expect(p.refreshTrend).toBe(false)
     expect(p.refreshDaily).toBe(false)
-    expect(p.refreshHourly).toBe(false)
-    const withToday = plan({ intersects: false, rangeHasToday: false, allInvalidated: true })
-    expect(withToday.refreshHourly).toBe(true) // 全量失效无条件刷 hourly
+    const allInv = plan({ intersects: false, allInvalidated: true })
+    expect(allInv.refreshSummary).toBe(false) // 无交集:聚合仍不刷
+    expect(allInv.refreshStatus).toBe(true) // 全量失效无条件刷 status
   })
 
   it('completeness 变化 → status;与聚合标志无关', () => {
@@ -463,25 +461,22 @@ describe('聚合标志门控矩阵(契约 §2 消费侧)', () => {
     expect(p.refreshSummary).toBe(true)
     expect(p.refreshTrend).toBe(true)
     expect(p.refreshDaily).toBe(true)
-    expect(p.refreshHourly).toBe(true)
     expect(p.refreshStatus).toBe(true) // 全量失效 → status
     expect(p.refreshRequests).toBe(true)
   })
 
   it('组合语义裁定:仅清理请求记录(aggregates_changed=false + 全量失效)→ 不清空每日汇总', () => {
     // requests-only 清理:聚合未变;affected_dates 可为空(全量失效形态)。
-    // 保证:不刷 summary/trend/hourly/daily;historyChanged 刷明细;全量失效刷 status。
+    // 保证:不刷 summary/trend/daily;historyChanged 刷明细;全量失效刷 status。
     const p = plan({
       aggregatesChanged: false,
       allInvalidated: true,
       intersects: true,
-      rangeHasToday: true,
       historyChanged: true,
     })
     expect(p.refreshSummary).toBe(false)
     expect(p.refreshTrend).toBe(false)
     expect(p.refreshDaily).toBe(false)
-    expect(p.refreshHourly).toBe(false)
     expect(p.refreshStatus).toBe(true)
     expect(p.refreshRequests).toBe(true)
   })
@@ -491,12 +486,10 @@ describe('聚合标志门控矩阵(契约 §2 消费侧)', () => {
       aggregatesChanged: false,
       allInvalidated: false,
       intersects: true,
-      rangeHasToday: true,
       historyChanged: true,
     })
     expect(p.refreshSummary).toBe(false)
     expect(p.refreshDaily).toBe(false)
-    expect(p.refreshHourly).toBe(false)
     expect(p.refreshRequests).toBe(true)
   })
 
@@ -508,7 +501,6 @@ describe('聚合标志门控矩阵(契约 §2 消费侧)', () => {
       aggregatesChanged: snap.aggregatesChanged,
       allInvalidated: snap.allInvalidated,
       intersects: true,
-      rangeHasToday: true,
       historyChanged: snap.historyChanged,
     })
     expect(snap.aggregatesChanged).toBe(true)
@@ -559,7 +551,6 @@ describe('清理事件分流(lead 裁定②:明细无条件强制,聚合经缓�
       aggregatesChanged: snap.aggregatesChanged,
       allInvalidated: snap.allInvalidated,
       intersects: intersectsQueryRange(snap, '2026-12-01', '2026-12-31'),
-      rangeHasToday: true,
       completenessChanged: false,
       historyChanged: snap.historyChanged,
     })
@@ -567,13 +558,12 @@ describe('清理事件分流(lead 裁定②:明细无条件强制,聚合经缓�
   }
 
   it('requests-only 清理(cleanup=true + aggregates_changed=false):0 聚合重取,明细强制', () => {
-    // D 用例④b 两端之一:聚合(summary/trend/hourly/daily)0 次重取。
+    // D 用例④b 两端之一:聚合(summary/trend/daily)0 次重取。
     const r = runCleanupFlow(ev([], true, false))
     expect(r.dailyForced).toBe(1) // 明细无条件强制(含钳页)
     expect(r.requestsForced).toBe(1)
     expect(r.plan.refreshSummary).toBe(false)
     expect(r.plan.refreshTrend).toBe(false)
-    expect(r.plan.refreshHourly).toBe(false)
     expect(r.plan.refreshDaily).toBe(false)
     expect(r.plan.refreshStatus).toBe(true) // 全量失效 → status 仍刷
     expect(r.plan.refreshRequests).toBe(true) // historyChanged → 明细增量信号
@@ -583,7 +573,6 @@ describe('清理事件分流(lead 裁定②:明细无条件强制,聚合经缓�
     const r = runCleanupFlow(ev(['2026-12-05'], true, false))
     expect(r.plan.refreshSummary).toBe(false)
     expect(r.plan.refreshTrend).toBe(false)
-    expect(r.plan.refreshHourly).toBe(false)
     expect(r.plan.refreshDaily).toBe(false)
     expect(r.plan.refreshRequests).toBe(true)
     expect(r.plan.refreshStatus).toBe(false) // 非全量失效且 completeness 未变
@@ -594,7 +583,6 @@ describe('清理事件分流(lead 裁定②:明细无条件强制,聚合经缓�
     expect(r.plan.refreshSummary).toBe(true)
     expect(r.plan.refreshTrend).toBe(true)
     expect(r.plan.refreshDaily).toBe(true)
-    expect(r.plan.refreshHourly).toBe(true)
     expect(r.plan.refreshStatus).toBe(true)
     expect(r.plan.refreshRequests).toBe(true)
   })

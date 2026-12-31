@@ -265,8 +265,6 @@ export interface AggregationRefreshInput {
   allInvalidated: boolean
   /** 失效日期(或全量)与查询范围是否有交集。 */
   intersects: boolean
-  /** 查询范围是否包含统计日(hourly 按日查询,仅含今日才刷)。 */
-  rangeHasToday: boolean
   /** 窗口 completeness 是否与 status 已反映值不同。 */
   completenessChanged: boolean
   /** 窗口 request_history_changed 取或(明细刷新,独立于聚合标志)。 */
@@ -276,7 +274,6 @@ export interface AggregationRefreshInput {
 export interface AggregationRefreshPlan {
   refreshSummary: boolean
   refreshTrend: boolean
-  refreshHourly: boolean
   refreshStatus: boolean
   refreshDaily: boolean
   refreshRequests: boolean
@@ -285,7 +282,6 @@ export interface AggregationRefreshPlan {
 /**
  * 门控矩阵(契约 §2;「仅清理请求记录不清空每日汇总」保证):
  * - 聚合刷新(aggregatesChanged)且与范围有交集 → summary/trend/daily;
- *   聚合刷新且(全量失效或范围含今日)→ hourly;
  * - status 与聚合标志无关:全量失效或 completeness 变化才刷;
  * - requests 明细与聚合标志无关:historyChanged 即刷。
  * 组合语义裁定(全量失效 × aggregates_changed):
@@ -293,13 +289,13 @@ export interface AggregationRefreshPlan {
  * - 仅清理请求记录:aggregates_changed=false(affected_dates 可为空)→
  *   聚合不刷(每日汇总保留),historyChanged 驱动明细,status 按全量失效刷;
  * - 旧后端字段缺省(undefined)→ 缓冲按「有变」处理,行为与升级前一致(保守)。
+ * v1.0.3:今日小时趋势并入单一用量趋势(按范围自动粒度),refreshHourly/rangeHasToday 移除。
  */
 export function planAggregationRefresh(input: AggregationRefreshInput): AggregationRefreshPlan {
   const aggregatesRefresh = input.aggregatesChanged
   return {
     refreshSummary: aggregatesRefresh && input.intersects,
     refreshTrend: aggregatesRefresh && input.intersects,
-    refreshHourly: aggregatesRefresh && (input.allInvalidated || input.rangeHasToday),
     refreshStatus: input.allInvalidated || input.completenessChanged,
     refreshDaily: aggregatesRefresh && input.intersects,
     refreshRequests: input.historyChanged,

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-// 实时推理趋势 — spec §5:Panel 包裹;头部桌面=标题左、时间范围+指标切换右;
+// 实时吞吐 — spec §5:Panel 包裹;头部桌面=标题左、时间范围+指标切换右;
 // 移动两行:行1 标题+时间范围,行2 指标切换(独立成行,子项均分)。
 // 切换控件一律 SegmentedControl(ui 契约,可换行、触控达标),禁止裸 nowrap 按钮行。
+// 指标切换(契约 v1.0.3 §6):生成 / 预填充 / 全部;图例/series/Tooltip 用 生成吞吐/预填充吞吐。
 // TrendChart(ui):高度桌面 280px(design-system §4 概览主图)/ 移动 220px(200–240);
 // 增量 setOption 不整图重建;缺口不连线(connectNulls:false 在 option 与组件双保险)。
 // 数据流:窗口切换 GET /engine/throughput 拉历史点;SSE throughput 每秒推点入 store 环形缓冲,按 ts 去重合并。
@@ -26,9 +27,9 @@ type WindowKey = (typeof WINDOWS)[number]['value']
 
 const windowOptions = WINDOWS.map(w => ({ label: w.label, value: w.value }))
 const modeOptions = [
-  { label: '生成速度', value: 'decode' },
-  { label: '输入速度', value: 'prefill' },
-  { label: '对比', value: 'compare' },
+  { label: '生成', value: 'decode' },
+  { label: '预填充', value: 'prefill' },
+  { label: '全部', value: 'all' },
 ]
 
 const { throughput, engineOnline, live, streamConnected } = useOverviewData()
@@ -80,11 +81,11 @@ const option = computed(() =>
 
 const chartHeight = computed(() => (isMobile.value ? '220px' : '280px'))
 
-/** 空闲:引擎在线且不在 生成/预填充/排队(零吞吐直线 + 「当前空闲」)。 */
+/** 空闲(契约 v1.0.3 §2):引擎在线确认空闲(completed)→「空闲」;
+ *  unavailable=数据缺失,不算空闲(与 KPI 语义一致,不伪装)。 */
 const idle = computed(() => {
   if (!engineOnline.value) return false
-  const s = live.value?.state
-  return s === 'completed' || s === 'unavailable'
+  return live.value?.state === 'completed'
 })
 
 /** 断线:SSE 连接断开;图表保留最后数据画缺口。 */
@@ -94,7 +95,7 @@ const disconnected = computed(() => !streamConnected.value)
 <template>
   <Panel>
     <div class="trend-head">
-      <h2 class="trend-title">实时推理趋势</h2>
+      <h2 class="trend-title">实时吞吐</h2>
       <SegmentedControl
         class="win-ctrl"
         :options="windowOptions"
@@ -113,7 +114,7 @@ const disconnected = computed(() => !streamConnected.value)
     </div>
 
     <p v-if="disconnected" class="chart-notice danger-notice">引擎连接断开</p>
-    <p v-else-if="idle" class="chart-notice">当前空闲</p>
+    <p v-else-if="idle" class="chart-notice">空闲</p>
     <TrendChart :option="option" :height="chartHeight" />
   </Panel>
 </template>

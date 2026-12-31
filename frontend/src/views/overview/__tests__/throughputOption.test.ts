@@ -1,0 +1,90 @@
+// 实时吞吐图 option 测试(契约 v1.0.3 §6 术语 + §2 断线)— node 环境最小 DOM 桩
+// (baseLineOption 调用时读 CSS 变量,getComputedStyle/documentElement 打桩即可)。
+// 覆盖:图表切换 生成/预填充/全部;series.name/legend 生成吞吐/预填充吞吐;
+// nil decode → [ts, null] gap 标记 + connectNulls=false(断线不画 0)。
+import { describe, expect, it } from 'vitest'
+import { buildThroughputOption, type ThroughputMode } from '../throughputOption'
+import { formatThroughput } from '@/utils/format'
+
+// 最小 DOM 桩:readChartColors 在调用时读 documentElement 的 CSS 变量(import 无模块级 DOM 依赖)。
+const g = globalThis as unknown as Record<string, unknown>
+if (!g.document) g.document = { documentElement: {} }
+if (!g.getComputedStyle) g.getComputedStyle = () => ({ getPropertyValue: () => '#000000' })
+
+const palette = {
+  decode: '#111111',
+  prefill: '#222222',
+  grid: '#333333',
+  fillDecode: '#444444',
+  text2: '#555555',
+  text3: '#666666',
+}
+
+function points() {
+  return [
+    { ts: 1000, decode_tok_s: 120.5, prefill_tok_s: null },
+    { ts: 2000, decode_tok_s: null, prefill_tok_s: 245.8 }, // 空闲/仅预填充 → decode gap
+    { ts: 3000, decode_tok_s: 80, prefill_tok_s: null },
+  ]
+}
+
+function build(mode: ThroughputMode) {
+  return buildThroughputOption({
+    points: points(),
+    mode,
+    palette,
+    nowTs: 3000,
+    windowMs: 5 * 60 * 1000,
+  }) as Record<string, any>
+}
+
+describe('buildThroughputOption(术语与断线,契约 v1.0.3 §6/§2)', () => {
+  it('生成模式:单系列「生成吞吐」,图例隐藏,connectNulls=false', () => {
+    const opt = build('decode')
+    expect(opt.series.length).toBe(1)
+    expect(opt.series[0].name).toBe('生成吞吐')
+    expect(opt.series[0].connectNulls).toBe(false)
+    expect(opt.legend.show).toBe(false)
+    expect(Array.isArray(opt.yAxis)).toBe(false) // 单轴
+  })
+
+  it('预填充模式:单系列「预填充吞吐」', () => {
+    const opt = build('prefill')
+    expect(opt.series.length).toBe(1)
+    expect(opt.series[0].name).toBe('预填充吞吐')
+    expect(opt.series[0].connectNulls).toBe(false)
+  })
+
+  it('全部模式:双系列「生成吞吐/预填充吞吐」,legend 同步,双 Y 轴 yAxisIndex 0/1', () => {
+    const opt = build('all')
+    expect(opt.series.length).toBe(2)
+    expect(opt.series.map((s: any) => s.name)).toEqual(['生成吞吐', '预填充吞吐'])
+    expect(opt.series[0].yAxisIndex).toBe(0)
+    expect(opt.series[1].yAxisIndex).toBe(1)
+    expect(opt.legend.show).toBe(true)
+    expect(opt.legend.data).toEqual(['生成吞吐', '预填充吞吐'])
+    expect(Array.isArray(opt.yAxis)).toBe(true) // 全部模式双轴
+  })
+
+  it('nil decode → [ts, null] gap 标记(图表断线,不画 0)', () => {
+    const opt = build('decode')
+    const data = opt.series[0].data as [number, number | null][]
+    expect(data).toEqual([
+      [1000, 120.5],
+      [2000, null], // 无解码槽位 → gap(断线)
+      [3000, 80],
+    ])
+    // 全部模式两条系列同样断线
+    const optAll = build('all')
+    expect(optAll.series[0].connectNulls).toBe(false)
+    expect(optAll.series[1].connectNulls).toBe(false)
+  })
+
+  it('Tooltip valueFormatter:数值 → formatThroughput,非数值 → 「—」', () => {
+    const opt = build('decode')
+    const fmt = opt.tooltip.valueFormatter as (v: unknown) => string
+    expect(fmt(120.5)).toBe(formatThroughput(120.5))
+    expect(fmt(null)).toBe('—')
+    expect(fmt(undefined)).toBe('—')
+  })
+})

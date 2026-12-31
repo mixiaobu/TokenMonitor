@@ -62,12 +62,11 @@ func main() {
 		Addr:     *addr,
 		StaticFS: os.DirFS("frontend/dist"),
 		API: api.Deps{
-			Cfg:      store,
-			DB:       db,
-			RealDB:   db,
-			Hub:      hub,
-			SSE:      sse,
-			ProbeURL: "http://" + *addr + "/api/v1/health",
+			Cfg:    store,
+			DB:     db,
+			RealDB: db,
+			Hub:    hub,
+			SSE:    sse,
 		},
 		SSE: sse,
 	})

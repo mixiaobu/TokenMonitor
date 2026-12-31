@@ -157,9 +157,6 @@ type settingsNetworkResponse struct {
 	// Refreshing: true while a background enumeration is in flight (the UI
 	// keeps showing the stale payload and polls once more).
 	Refreshing bool `json:"refreshing"`
-	// NetLatency: latest loopback probe result (P50/P95). nil until the
-	// first probe run lands — the settings page shows "测量中…" then.
-	NetLatency *model.NetLatencyInfo `json:"net_latency"`
 }
 
 // usageHourlyResponse is GET /api/v1/usage/hourly (freeze doc §6.2). The

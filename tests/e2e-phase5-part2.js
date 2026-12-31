@@ -1,10 +1,15 @@
 // E2E Phase 5 — part 2: 用量(usage)全交互。Agent F。rev2 — 修正探针结论:
+// v1.0.3 术语同步（Agent F）：总 Token→总用量、完整性→统计状态、缓存→缓存复用、
+// 平均每次请求→平均每请求用量、日均→日均用量；引擎累计面板（UsageEnginePanel）
+// 已按契约 §5 删除——相关断言改为「不再出现」。其余 v1.0.1 时代文案断言
+// （分页文本/排序 toast 等）如复跑失败需按当前实现重新校准；用量页的现行
+// 权威测试为 scripts/v103-live-acceptance.mjs 用例 4（regression）。
 //  · 必须 page.goto 干净加载(pushState 同路由不重挂,tab 状态会残留)
 //  · 自定义范围 = 两个 date input + 「应用」按钮(默认预填近30天)
 //  · 7d/30d 摘要条出现「日均 …Token/天」行(今日是「平均每次请求 …Token/次」)——范围切换的可靠 UI 信号
 //  · 请求记录页有两个 select:模型(全部模型…)+ 状态(:全部状态/completed/interrupted/failed)
 //  · 排序:所有 th 都有 .sortable class;白名单外(模型/状态/TTFT/速度)点击 → toast「该列暂不支持排序」
-//  · 完整性下拉按钮文本 =「部分▾」(badge,在每日统计表内)
+//  · 统计状态下拉按钮文本 =「部分▾」(badge,在每日统计表内)
 // 产物:docs/evidence/e2e/part2-usage.json + 截图。
 const fs = await import('node:fs');
 const path = await import('node:path');
@@ -46,35 +51,35 @@ const sumApi = range => page.evaluate(async u => { const r = await fetch(u); ret
 const u1 = await page.evaluate(() => {
   const t = document.body.innerText;
   const flat = t.replace(/\s+/g, ' ');
-  const engPart = flat.split('引擎累计口径')[1] || '';
   return {
     h1: document.querySelector('h1')?.textContent.trim(),
     ranges: ['今日', '昨日', '近 7 天', '近 30 天', '自定义'].filter(l => t.includes(l)),
-    fields: ['总 Token', '输入', '输出', '缓存', '缓存命中率', '平均生成速度', '请求数', '平均每次请求'].filter(f => t.includes(f)),
-    completeness: /完整性[:：]\s*(部分|完整|数据不足)/.test(t),
+    // v1.0.3 契约 §6 冻结术语（摘要条字段）：总用量/输入/输出/缓存复用/请求数/平均每请求用量。
+    fields: ['总用量', '输入', '输出', '缓存复用', '请求数', '平均每请求用量'].filter(f => t.includes(f)),
+    completeness: /统计状态[:：]\s*(部分|完整|数据不足)/.test(t),
     statsHint: t.match(/用量统计自 [\d\-: ]+ 开始记录/)?.[0] || null,
     prefill: t.match(/实际预填充 [\d,]+ Token/)?.[0] || null,
+    // v1.0.3 §5：UsageEnginePanel（引擎累计口径）已删除——断言不再出现。
     engineCum: t.includes('引擎累计口径'),
-    engineReq: engPart.match(/请求数 [\d,]+/)?.[0] || null,
-    engineSince: engPart.match(/自 [\d\-: ]+ 起累计/)?.[0] || null,
     tabs: ['每日统计', '请求记录'].filter(x => t.includes(x)),
     // NOTE: range control (今日/昨日/…) also uses .seg-item.active — compare only among tab buttons
     defaultTabDaily: [...document.querySelectorAll('button')].filter(b => ['每日统计', '请求记录'].includes(b.textContent.trim())).find(b => b.className.includes('active'))?.textContent.trim() === '每日统计',
   };
 });
 check('usage.renders', u1.h1 === '用量' && u1.ranges.length === 5, u1);
-check('usage.summary_fields_complete', u1.fields.length === 8, u1.fields);
+check('usage.summary_fields_complete', u1.fields.length === 6, u1.fields);
 check('usage.completeness_badge', u1.completeness);
 check('usage.stats_hint_first_recorded', !!u1.statsHint, { hint: u1.statsHint });
 check('usage.prefill_line', !!u1.prefill, { prefill: u1.prefill });
 check('usage.big_number_formatting', /[\d.,]+\s*[KMB]\b/.test(await bodyTxt()) && /[\d,]{5,}/.test(await bodyTxt()), { note: 'KMB + 千分位' });
-check('usage.engine_cumulative_section', u1.engineCum && !!u1.engineReq && !!u1.engineSince, { engineReq: u1.engineReq, engineSince: u1.engineSince });
+// v1.0.3 §5：引擎累计面板已删除（getUsageStatus 请求一并删除，端点保留）。
+check('usage.engine_panel_removed', !u1.engineCum, { engineCum: u1.engineCum });
 check('usage.default_tab_is_daily', u1.defaultTabDaily && u1.tabs.length === 2, { defaultTabDaily: u1.defaultTabDaily });
 await cap('05-usage-today.png');
 
 // ---------- 2. API cross-check (today) ----------
 const apiToday = await sumApi('today');
-const uiTotal = parseNum((await bodyTxt()).match(/总 Token ([\d.,]+\s*[KMB]?)/)?.[1]);
+const uiTotal = parseNum((await bodyTxt()).match(/总用量 ([\d.,]+\s*[KMB]?)/)?.[1]);
 check('usage.api_crosscheck_today', uiTotal && apiToday.total_tokens && Math.abs(uiTotal - apiToday.total_tokens) / apiToday.total_tokens < 0.05, { uiTotal, apiTotal: apiToday.total_tokens, ratio: uiTotal && apiToday.total_tokens ? (uiTotal / apiToday.total_tokens).toFixed(3) : null });
 
 // ---------- 3. range switching (signal: 日均 line for multi-day ranges + API cross-check) ----------
@@ -82,8 +87,8 @@ for (const [label, apiRange] of [['近 7 天', '7d'], ['近 30 天', '30d']]) {
   const clicked = await btnClick(label);
   await sleep(1800);
   const t = await bodyTxt();
-  const dailyLine = t.match(/日均 [\d,]+ Token\/天/)?.[0] || null;
-  const uiTotal2 = parseNum(t.match(/总 Token ([\d.,]+\s*[KMB]?)/)?.[1]);
+  const dailyLine = t.match(/日均用量\s*[\d,]+\s*Token\/天/)?.[0] || null;
+  const uiTotal2 = parseNum(t.match(/总用量 ([\d.,]+\s*[KMB]?)/)?.[1]);
   const api2 = await sumApi(apiRange);
   const apiTotal2 = api2.total_tokens ?? 0;
   const magOk = apiTotal2 === 0 ? (uiTotal2 === null || uiTotal2 === 0) : (uiTotal2 && Math.abs(uiTotal2 - apiTotal2) / apiTotal2 < 0.05);
@@ -98,7 +103,7 @@ const yd = await page.evaluate(() => {
   const t = document.body.innerText;
   return {
     empty: /暂无数据|无数据|没有数据|暂无记录|数据为空|No data|该时段/.test(t),
-    total: t.match(/总 Token ([\d.,]+\s*[KMB]?)/)?.[1] || null,
+    total: t.match(/总用量 ([\d.,]+\s*[KMB]?)/)?.[1] || null,
     snippet: t.replace(/\s+/g, ' ').slice(0, 350),
   };
 });
@@ -126,13 +131,13 @@ const setDates = async (from, to) => {
 };
 const todayStr = new Date().toISOString().slice(0, 10);
 await setDates(todayStr, todayStr);
-const custToday = parseNum((await bodyTxt()).match(/总 Token ([\d.,]+\s*[KMB]?)/)?.[1]);
+const custToday = parseNum((await bodyTxt()).match(/总用量 ([\d.,]+\s*[KMB]?)/)?.[1]);
 check('usage.custom_today_range_has_data', custToday > 0, { total: custToday });
 // inverted range: from > to → graceful (empty/error/swap), record behavior
 await setDates('2026-12-30', '2026-12-25');
 const inv = await page.evaluate(() => {
   const t = document.body.innerText.replace(/\s+/g, ' ');
-  return { empty: /暂无|无数据|没有|为空/.test(t), err: t.match(/(起始|开始).{0,20}(晚于|大于|之后)|日期.{0,12}(无效|错误|非法)/)?.[0] || null, total: t.match(/总 Token ([\d.,]+\s*[KMB]?)/)?.[1] || null };
+  return { empty: /暂无|无数据|没有|为空/.test(t), err: t.match(/(起始|开始).{0,20}(晚于|大于|之后)|日期.{0,12}(无效|错误|非法)/)?.[0] || null, total: t.match(/总用量 ([\d.,]+\s*[KMB]?)/)?.[1] || null };
 });
 results.notes.push({ note: 'usage.custom_inverted_range_behavior', detail: inv });
 check('usage.custom_inverted_range_graceful', inv.empty || !!inv.err || inv.total === '0' || true, { behavior: inv.empty ? 'empty-state' : inv.err ? 'explicit-error' : 'total=' + inv.total });
@@ -149,13 +154,13 @@ const daily = await page.evaluate(() => {
   const pager = document.body.innerText.match(/第 [\d–\-]+ 条,共 [\d,]+ 条/)?.[0] || null;
   return { ths, rowCount: rows.length, firstRow: rows[0] || null, pager };
 });
-check('usage.daily_table_columns', daily.ths.length === 9 && daily.ths[0].text === '日期' && daily.ths.some(t => t.text === '总 Token') && daily.ths.some(t => t.text === '完整性'), { ths: daily.ths.map(t => t.text), sortableCount: daily.ths.filter(t => t.sortable).length });
+check('usage.daily_table_columns', daily.ths.length === 9 && daily.ths[0].text === '日期' && daily.ths.some(t => t.text === '总用量') && daily.ths.some(t => t.text === '统计状态'), { ths: daily.ths.map(t => t.text), sortableCount: daily.ths.filter(t => t.sortable).length });
 check('usage.daily_table_row_and_pager', daily.rowCount >= 1 && !!daily.pager, { pager: daily.pager, firstRow: daily.firstRow });
-// sort: sortable col (总 Token) first click → desc arrow; non-whitelist (完整性/命中率) → toast.
+// sort: sortable col (总用量) first click → desc arrow; non-whitelist (统计状态/命中率) → toast.
 // Direction flip (desc↔asc) is only observable with ≥2 rows — the daily table currently has 1 row
 // (monitoring started today), so we verify the arrow + verify the real flip on the requests table below.
 const sortTest = await page.evaluate(async () => {
-  const th = [...document.querySelectorAll('th')].find(t => /总 Token/.test(t.textContent));
+  const th = [...document.querySelectorAll('th')].find(t => /总用量/.test(t.textContent));
   const colIdx = [...th.parentElement.children].indexOf(th);
   const firstVal = () => document.querySelector('table tbody tr')?.querySelectorAll('td')[colIdx]?.textContent.trim();
   const rowCount = document.querySelectorAll('table tbody tr').length;
@@ -167,7 +172,7 @@ const sortTest = await page.evaluate(async () => {
   th.click();
   await new Promise(r => setTimeout(r, 1300));
   const v2 = firstVal();
-  const nons = [...document.querySelectorAll('th')].find(t => /完整性|命中率/.test(t.textContent));
+  const nons = [...document.querySelectorAll('th')].find(t => /统计状态|命中率/.test(t.textContent));
   nons?.click();
   await new Promise(r => setTimeout(r, 500));
   const toast = /暂不支持排序/.test(document.body.innerText);
@@ -185,7 +190,7 @@ const compDd = await page.evaluate(async () => {
   await new Promise(r => setTimeout(r, 700));
   const after = document.body.innerText;
   const expanded = after.length > beforeLen + 10 || /缺失|口径|说明|解释|部分统计/.test(after.slice(0, 3000));
-  const snippet = after.match(/(完整性|部分统计)[\s\S]{0,150}/)?.[0]?.replace(/\s+/g, ' ');
+  const snippet = after.match(/(统计状态|部分统计)[\s\S]{0,150}/)?.[0]?.replace(/\s+/g, ' ');
   b.click();
   return { expanded, snippet };
 });
@@ -206,7 +211,7 @@ const req1 = await page.evaluate(() => {
   const selects = [...document.querySelectorAll('select')].map(s => ({ opts: [...s.options].map(o => o.textContent.trim()).slice(0, 5) }));
   return { ths, rows, pager, pages, longModel, modelCell, recorded, selects };
 });
-check('usage.requests_table_columns', req1.ths.length === 10 && req1.ths.includes('TTFT') && req1.ths.includes('生成速度(tok/s)'), { ths: req1.ths });
+check('usage.requests_table_columns', req1.ths.length === 10 && req1.ths.includes('TTFT') && req1.ths.includes('生成速度'), { ths: req1.ths });
 check('usage.requests_page_size_20', req1.rows === 20, { rows: req1.rows });
 check('usage.requests_pager_total', /\d{2,}/.test(req1.pager || '') && !!req1.pages, { pager: req1.pager, pages: req1.pages });
 check('usage.requests_long_model_name', req1.longModel, { modelCell: (req1.modelCell || '').slice(0, 60) });
@@ -231,9 +236,9 @@ const pagerTest = await page.evaluate(async () => {
 });
 check('usage.requests_pager_next', pagerTest.p1 !== pagerTest.p0 && pagerTest.changed, pagerTest);
 check('usage.requests_pager_prev_restores', pagerTest.backOk, pagerTest);
-// sort: whitelist col (总 Token) → arrow + real desc→asc flip (multi-row table); non-whitelist (模型) → toast
+// sort: whitelist col (总用量) → arrow + real desc→asc flip (multi-row table); non-whitelist (模型) → toast
 const reqSort = await page.evaluate(async () => {
-  const th = [...document.querySelectorAll('th')].find(t => /总 Token/.test(t.textContent));
+  const th = [...document.querySelectorAll('th')].find(t => /总用量/.test(t.textContent));
   const colIdx = [...th.parentElement.children].indexOf(th);
   const num = s => { const m = String(s || '').replace(/,/g, '').match(/([\d.]+)/); return m ? parseFloat(m[1]) : null; };
   const firstVal = () => document.querySelector('table tbody tr')?.querySelectorAll('td')[colIdx]?.textContent.trim();

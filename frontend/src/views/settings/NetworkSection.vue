@@ -1,13 +1,12 @@
 <script setup lang="ts">
-// 网络访问分区:局域网访问开关 / 监听地址 / 服务端口 / 访问地址。
+// 网络访问分区:局域网访问开关 / 监听地址 / 服务端口 / 推荐访问地址(复制)/ 其他地址折叠。
 // - 推荐 LAN IPv4(服务端从实际网卡+监听地址+默认路由选出)CopyRow 展示;
 // - 其余地址折叠「其他网络地址(N)」,按 本机/局域网IPv4/IPv6/虚拟网卡/VPN 分类;
 // - 无 URL 的条目(监听地址族不支持/虚拟/VPN)只展示地址,不给链接;
 // - 旧版服务无 addresses 字段时回落 local_urls/lan_urls 兼容展示。
 // 端口/监听地址热生效(服务端 restart_required/note 由操作条展示)。
-// 网卡地址/延迟异步化:本分区挂载后调 GET /api/v1/settings/network(服务端网卡
-// 缓存,普通配置不等枚举);net_latency(P50/P95)后台探测,首次落地前「测量中…」;
-// 「刷新」按钮 → ?refresh=1 手动刷新(服务端有界等待 ≤3s),不阻塞其他页面。
+// 网卡地址异步化:本分区挂载后调 GET /api/v1/settings/network(服务端网卡缓存,
+// 普通配置不等枚举;后台仍在枚举时 1.5s 后补取一次)。
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
 import CopyRow from '@/components/ui/CopyRow.vue'
@@ -15,7 +14,6 @@ import SettingRow from '@/components/settings/SettingRow.vue'
 import { useSettingsStore } from '@/stores/settings'
 import { ApiError, getSettingsNetwork } from '@/api/client'
 import type { SettingsNetworkResponse } from '@/api/types'
-import { fmtFullDateTime } from '../usage/format'
 import { networkDraft, errors } from './draft'
 import { networkExt, groupByKind, kindLabel, type NetAddress } from './network-types'
 
@@ -28,32 +26,28 @@ const showOthers = ref(false)
 const ext = computed(() => networkExt(store.settings))
 
 // ---------------------------------------------------------------------------
-// 异步网卡信息(/api/v1/settings/network)
+// 异步网卡地址(/api/v1/settings/network)
 // ---------------------------------------------------------------------------
 const netInfo = ref<SettingsNetworkResponse | null>(null)
-const netLoading = ref(false)
 const netError = ref<string | null>(null)
 let netRetryTimer: number | undefined
 
-async function loadNetwork(refresh = false): Promise<void> {
-  netLoading.value = true
+async function loadNetwork(): Promise<void> {
   netError.value = null
   try {
-    const res = await getSettingsNetwork(refresh)
+    const res = await getSettingsNetwork(false)
     netInfo.value = res
-    // 服务端仍在后台枚举且尚无缓存 → 1.5s 后补取一次(仅自动加载路径;手动刷新由服务端有界等待)。
-    if (!refresh && res.fetched_at === 0 && res.refreshing) {
-      netRetryTimer = window.setTimeout(() => void loadNetwork(false), 1500)
+    // 服务端仍在后台枚举且尚无缓存 → 1.5s 后补取一次。
+    if (res.fetched_at === 0 && res.refreshing) {
+      netRetryTimer = window.setTimeout(() => void loadNetwork(), 1500)
     }
   } catch (e) {
     netError.value = e instanceof ApiError ? e.message : '网络请求失败'
-  } finally {
-    netLoading.value = false
   }
 }
 
 onMounted(() => {
-  void loadNetwork(false)
+  void loadNetwork()
 })
 onUnmounted(() => {
   if (netRetryTimer !== undefined) window.clearTimeout(netRetryTimer)
@@ -90,22 +84,6 @@ const hasStructured = computed(() => addresses.value.length > 0)
 const recommended = computed<NetAddress | null>(() => {
   const r = ext.value?.recommended ?? netInfo.value?.network.recommended ?? null
   return r ? toLocalNetAddress(r) : null
-})
-
-/** 网卡延迟展示文本(异步探测,首次落地前「测量中…」。 */
-const latencyText = computed(() => {
-  const l = netInfo.value?.net_latency
-  if (l && l.samples > 0) {
-    return `P50 ${l.p50_ms.toFixed(1)} ms · P95 ${l.p95_ms.toFixed(1)} ms(${l.samples} 次采样)`
-  }
-  return netError.value ? '暂不可用' : '测量中…'
-})
-const latencyTitle = computed(() => {
-  const l = netInfo.value?.net_latency
-  if (l && l.samples > 0) {
-    return `测量时间:${fmtFullDateTime(l.measured_at)};方法:对 /api/v1/health 顺序采样 10 次取 P50/P95;后台探测,不阻塞页面`
-  }
-  return '本机接口延迟由后台探测(10 次顺序 GET /api/v1/health 取 P50/P95),首次落地前显示「测量中…」;可点「刷新」立即重测'
 })
 
 /** 「其他网络地址(N)」= 除推荐条目外的全部地址。 */
@@ -232,22 +210,7 @@ const bindOptions = computed(() => {
       </div>
     </template>
 
-    <!-- 网卡延迟(异步探测;手动刷新;不阻塞其他页面) -->
-    <div class="addr-block">
-      <div class="addr-block-label">网卡延迟(本机接口探测)</div>
-      <div class="latency-row">
-        <span class="latency-value" :title="latencyTitle">{{ latencyText }}</span>
-        <button
-          type="button"
-          class="btn btn-ghost latency-refresh"
-          :disabled="netLoading"
-          @click="loadNetwork(true)"
-        >
-          {{ netLoading ? '刷新中…' : '刷新' }}
-        </button>
-      </div>
-      <p v-if="netError" class="addr-empty">网卡信息加载失败:{{ netError }}</p>
-    </div>
+    <p v-if="netError" class="addr-empty net-error">网络地址加载失败:{{ netError }}</p>
   </Panel>
 </template>
 
@@ -393,31 +356,7 @@ const bindOptions = computed(() => {
     min-height: var(--touch-min); /* 触控目标 */
   }
 }
-.latency-row {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  flex-wrap: wrap;
-  min-width: 0;
-}
-.latency-value {
-  font-size: var(--fs-aux);
-  color: var(--text-2);
-  font-variant-numeric: tabular-nums;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.latency-refresh {
-  height: 28px;
-  padding: 0 10px;
-  font-size: 12.5px;
-  flex: none;
-}
-@media (max-width: 767px) {
-  .latency-refresh {
-    height: var(--touch-min); /* 触控目标 ≥44px */
-    padding: 0 14px;
-    font-size: 13px;
-  }
+.net-error {
+  margin-top: var(--sp-4);
 }
 </style>

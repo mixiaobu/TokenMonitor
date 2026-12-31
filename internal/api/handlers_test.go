@@ -117,7 +117,7 @@ func TestEndpointSmoke(t *testing.T) {
 		{"/api/v1/system", []string{"demo_mode", "system"}},
 		{"/api/v1/system/history?metric=gpu_util&window=15m&gpu=0", []string{"demo_mode", "metric", "window", "gpu", "points"}},
 		{"/api/v1/settings", []string{"settings"}},
-		{"/api/v1/settings/network", []string{"demo_mode", "network", "fetched_at", "refreshing", "net_latency"}},
+		{"/api/v1/settings/network", []string{"demo_mode", "network", "fetched_at", "refreshing"}},
 	}
 	for _, c := range cases {
 		w := env.do(t, http.MethodGet, c.target, "127.0.0.1:1234", "")
@@ -167,7 +167,8 @@ func TestNestedShapes(t *testing.T) {
 	if len(pts) == 0 {
 		t.Fatalf("today trend points empty")
 	}
-	hasKeys(t, pts[0].(map[string]any), "ts", "input_tokens", "output_tokens")
+	hasKeys(t, pts[0].(map[string]any), "ts", "input_tokens", "output_tokens",
+		"cached_tokens", "total_tokens", "requests")
 
 	// paged shapes
 	w = env.do(t, http.MethodGet, "/api/v1/usage/daily?page=1&page_size=5", "127.0.0.1:1", "")
@@ -1185,5 +1186,37 @@ func TestDemoIsolation(t *testing.T) {
 	}
 	if mAgg.RequestCount != 0 || mAgg.TotalTokens != 0 {
 		t.Errorf("monitor.db aggregate not empty: requests=%d tokens=%d", mAgg.RequestCount, mAgg.TotalTokens)
+	}
+}
+
+// TestTrendGranularityRules 契约 §9 用量趋势自动粒度规则:
+// today/yesterday/custom 跨度 ≤2 天 → hour;7d/30d/custom 多日 → day;
+// 显式 granularity 须满足同样的合法性规则(不合法 → 400)。
+func TestTrendGranularityRules(t *testing.T) {
+	env := newTestEnv(t)
+	cases := []struct {
+		target string
+		want   string
+	}{
+		{"/api/v1/usage/trend?range=today", "hour"},
+		{"/api/v1/usage/trend?range=yesterday", "hour"},
+		{"/api/v1/usage/trend?range=custom&from=2026-12-01&to=2026-12-01", "hour"},
+		{"/api/v1/usage/trend?range=custom&from=2026-12-01&to=2026-12-02", "hour"},
+		{"/api/v1/usage/trend?range=custom&from=2026-12-01&to=2026-12-03", "day"},
+		{"/api/v1/usage/trend?range=7d", "day"},
+		{"/api/v1/usage/trend?range=30d", "day"},
+		{"/api/v1/usage/trend?range=7d&granularity=day", "day"},
+		{"/api/v1/usage/trend?range=today&granularity=hour", "hour"},
+	}
+	for _, c := range cases {
+		w := env.do(t, http.MethodGet, c.target, "127.0.0.1:1", "")
+		if w.Code != http.StatusOK {
+			t.Errorf("GET %s → %d (%s)", c.target, w.Code, w.Body.String())
+			continue
+		}
+		m := keysOf(t, w.Body.Bytes())
+		if m["granularity"] != c.want {
+			t.Errorf("GET %s granularity = %v, want %s", c.target, m["granularity"], c.want)
+		}
 	}
 }

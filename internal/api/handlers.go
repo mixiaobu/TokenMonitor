@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"tokenmonitor/internal/collector"
@@ -46,11 +45,6 @@ type Deps struct {
 	// engine-connection change (demo_mode / engine.base_url / engine.api_key
 	// in PUT /settings). May be nil in unit tests.
 	ReloadCollector func()
-	// ProbeURL is the built-in service's own base URL (e.g.
-	// http://127.0.0.1:7687) used by the background loopback latency probe
-	// (settings net_latency P50/P95). Empty = probe disabled
-	// (unit tests); the settings page then shows net_latency: null.
-	ProbeURL string
 	// Relisten hot-swaps the built-in HTTP listener to addr ("host:port")
 	// when PUT /settings changes network.port / network.bind_address.
 	// server.New wires it to Server.Relisten when nil.
@@ -87,40 +81,14 @@ type Handler struct {
 	deps Deps
 	// net caches NIC-address enumeration off the request path.
 	net *netCache
-	// probe measures loopback P50/P95 in the background.
-	// SetProbeURL swaps it after a hot re-listen, so all access goes
-	// through currentProbe().
-	probe   *latencyProbe
-	probeMu sync.Mutex
 }
 
 // New builds the API handler.
 func New(d Deps) *Handler {
 	return &Handler{
-		deps:  d,
-		net:   newNetCache(d.Cfg),
-		probe: newLatencyProbe(d.ProbeURL, netProbeInterval),
+		deps: d,
+		net:  newNetCache(d.Cfg),
 	}
-}
-
-// currentProbe returns the active latency probe (safe against concurrent
-// SetProbeURL swaps).
-func (h *Handler) currentProbe() *latencyProbe {
-	h.probeMu.Lock()
-	defer h.probeMu.Unlock()
-	return h.probe
-}
-
-// SetProbeURL repoints the loopback latency probe at a new URL and restarts
-// it: server.New calls this after a successful Relisten so the settings
-// page's net_latency measures the CURRENT port, not the port the process
-// started with.
-func (h *Handler) SetProbeURL(url string) {
-	h.probeMu.Lock()
-	defer h.probeMu.Unlock()
-	h.probe.Stop()
-	h.probe = newLatencyProbe(url, netProbeInterval)
-	h.probe.start()
 }
 
 // Register mounts every contract §1 endpoint on the mux.
@@ -294,13 +262,14 @@ func resolveUsageRange(q url.Values, now time.Time) (usageRange, string, bool) {
 	}
 }
 
-// resolveGranularity applies the contract §1 trend rules: today/yesterday →
-// hour; 7d/30d/custom → day; hour additionally allowed for custom spans ≤2
-// days; an explicit granularity must satisfy the same validity rules.
+// resolveGranularity applies the contract §1 trend rules: today/yesterday/
+// custom spans ≤2 days → hour; 7d/30d/custom multi-day → day. An explicit
+// granularity must satisfy the same validity rules (hour only where hour is
+// the automatic choice's window).
 func resolveGranularity(q url.Values, ur usageRange) (string, string, bool) {
-	auto := "day"
 	hourOK := ur.Kind == "today" || ur.Kind == "yesterday" || (ur.Kind == "custom" && ur.Days <= 2)
-	if ur.Kind == "today" || ur.Kind == "yesterday" {
+	auto := "day"
+	if hourOK {
 		auto = "hour"
 	}
 	g := q.Get("granularity")
@@ -515,7 +484,9 @@ func (h *Handler) usageTrend(w http.ResponseWriter, r *http.Request) {
 	}
 	points, err := h.activeDB().TrendBuckets(fms, tme, gran)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, CodeInternal, "聚合失败: "+err.Error())
+		// 用户文案不透传 SQL/堆栈;内部错误进日志。
+		log.Printf("usage/trend 聚合失败: %v", err)
+		WriteError(w, http.StatusInternalServerError, CodeInternal, "用量趋势加载失败,请稍后重试")
 		return
 	}
 	if points == nil {
@@ -565,7 +536,8 @@ func (h *Handler) usageDaily(w http.ResponseWriter, r *http.Request) {
 	}
 	paged, err := h.activeDB().DailyPage(from, to, page, pageSize, sort, order)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, CodeInternal, "查询失败: "+err.Error())
+		log.Printf("usage/daily 查询失败: %v", err)
+		WriteError(w, http.StatusInternalServerError, CodeInternal, "每日统计加载失败,请稍后重试")
 		return
 	}
 	WriteJSON(w, http.StatusOK, dailyPageResponse{DemoMode: h.demoMode(), Page: paged})
@@ -618,7 +590,8 @@ func (h *Handler) usageRequests(w http.ResponseWriter, r *http.Request) {
 	}
 	paged, err := h.activeDB().RequestLogPage(from, to, page, pageSize, sort, order, modelFilter, statusFilter)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, CodeInternal, "查询失败: "+err.Error())
+		log.Printf("usage/requests 查询失败: %v", err)
+		WriteError(w, http.StatusInternalServerError, CodeInternal, "请求记录加载失败,请稍后重试")
 		return
 	}
 	resp := requestLogPageResponse{DemoMode: h.demoMode(), Page: paged}
@@ -666,19 +639,23 @@ func (h *Handler) usageStatus(w http.ResponseWriter, _ *http.Request) {
 	db := h.activeDB()
 	s := h.deps.Cfg.Get()
 
+	// 内部查询错误进日志,用户文案统一为可理解的加载失败提示(不透传 SQL)。
 	schemaVersion, err := db.SchemaVersion()
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, CodeInternal, "查询 schema 版本失败: "+err.Error())
+		log.Printf("usage/status 查询 schema 版本失败: %v", err)
+		WriteError(w, http.StatusInternalServerError, CodeInternal, "统计数据加载失败,请稍后重试")
 		return
 	}
 	firstRecordedAt, err := db.FirstRecordedAt()
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, CodeInternal, "查询首次记录时间失败: "+err.Error())
+		log.Printf("usage/status 查询首次记录时间失败: %v", err)
+		WriteError(w, http.StatusInternalServerError, CodeInternal, "统计数据加载失败,请稍后重试")
 		return
 	}
 	gaps, err := db.RecentGaps(recentGapsLimit)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, CodeInternal, "查询缺口记录失败: "+err.Error())
+		log.Printf("usage/status 查询缺口记录失败: %v", err)
+		WriteError(w, http.StatusInternalServerError, CodeInternal, "统计数据加载失败,请稍后重试")
 		return
 	}
 	if gaps == nil {
@@ -854,14 +831,16 @@ func (h *Handler) usageHourly(w http.ResponseWriter, r *http.Request) {
 	}
 	buckets, err := db.UsageHourly(date)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, CodeInternal, "查询小时桶失败: "+err.Error())
+		log.Printf("usage/hourly 查询小时桶失败: %v", err)
+		WriteError(w, http.StatusInternalServerError, CodeInternal, "小时统计加载失败,请稍后重试")
 		return
 	}
 	if len(buckets) == 0 {
 		// Rollup never refreshed for this day → aggregate live from request_log.
 		buckets, err = db.UsageHourlyLive(date)
 		if err != nil {
-			WriteError(w, http.StatusInternalServerError, CodeInternal, "聚合小时桶失败: "+err.Error())
+			log.Printf("usage/hourly 聚合小时桶失败: %v", err)
+			WriteError(w, http.StatusInternalServerError, CodeInternal, "小时统计加载失败,请稍后重试")
 			return
 		}
 	}
@@ -987,50 +966,35 @@ func (h *Handler) getSettings(w http.ResponseWriter, _ *http.Request) {
 	s := h.deps.Cfg.Get()
 	s = h.net.overlay(s)
 	h.net.ensureFresh(h.deps.Cfg)
-	// Lazy probe start: the listener is only reachable once serving, so the
-	// first settings read is the earliest safe point to probe loopback.
-	h.currentProbe().start()
-	s.NetLatency = h.currentProbe().Result()
 	WriteJSON(w, http.StatusOK, settingsResponse{Settings: s})
 }
 
 // settingsNetwork serves GET /api/v1/settings/network: the
-// async NIC-address block + loopback latency probe result.
+// async NIC-address block.
 //
 //   - 默认(无参数):新鲜缓存直接返回;过期/缺失→后台刷新(refreshing=true),
 //     同时返回现有快照(可能为过期值,UI 标注"更新中")。
 //   - ?refresh=1:手动刷新——单次飞行地等待一次全新枚举(上限 netManualWait),
-//     超时则回退 stale 快照并置 refreshing=true;同时触发一次新的延迟探测并
-//     等待新结果。
+//     超时则回退 stale 快照并置 refreshing=true。
 func (h *Handler) settingsNetwork(w http.ResponseWriter, r *http.Request) {
 	refresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
-	h.currentProbe().start()
 	var (
 		snap     *netSnap
 		fresh    bool
 		timedOut bool
-		latency  *model.NetLatencyInfo
 	)
 	if refresh {
-		prevAt := int64(0)
-		if cur := h.currentProbe().Result(); cur != nil {
-			prevAt = cur.MeasuredAt
-		}
-		h.currentProbe().RefreshNow()
 		snap, fresh, timedOut = h.net.refreshNow(h.deps.Cfg, netManualWait)
-		latency = h.currentProbe().WaitFreshResult(prevAt, netManualWait)
 	} else {
 		s, f := h.net.snapshot()
 		snap, fresh = s, f
 		if !fresh {
 			h.net.ensureFresh(h.deps.Cfg)
 		}
-		latency = h.currentProbe().Result()
 	}
 	resp := settingsNetworkResponse{
 		DemoMode:   h.demoMode(),
 		Refreshing: timedOut || (!fresh && h.net.isRefreshing()),
-		NetLatency: latency,
 	}
 	if snap != nil {
 		resp.Network = snap.net
@@ -1069,16 +1033,18 @@ func (h *Handler) putSettings(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, http.StatusBadRequest, CodeConfigInvalid, ve.Field+": "+ve.Message)
 			return
 		}
-		WriteError(w, http.StatusBadRequest, CodeConfigInvalid, "配置无效: "+err.Error())
+		// 非校验类失败(配置序列化/写盘等):细节进日志,不透传内部错误。
+		log.Printf("保存设置失败: %v", err)
+		WriteError(w, http.StatusInternalServerError, CodeInternal, "设置保存失败,请重试")
 		return
 	}
 	// Safe hot re-listen for network.port / network.bind_address.
 	// ApplyPatch's restart flag is true exactly when the effective listen
 	// address changed. Flow: config validated+persisted by ApplyPatch →
 	// bind the NEW listener → swap → SSE relisten frame + desktop-proxy
-	// hook + probe follow → drain the old generation. On ANY failure the
-	// old listener keeps serving and the config rolls back: a busy port
-	// never tears the process down.
+	// hook → drain the old generation. On ANY failure the old listener
+	// keeps serving and the config rolls back: a busy port never tears the
+	// process down.
 	hotAddr := ""
 	if restart && patch.Network != nil && h.deps.Relisten != nil &&
 		(patch.Network.Port != nil || patch.Network.BindAddress != nil) {
@@ -1102,22 +1068,19 @@ func (h *Handler) putSettings(w http.ResponseWriter, r *http.Request) {
 						"监听地址 "+newAddr+" 已被占用,已保留原监听地址 "+cur)
 					return
 				}
-				WriteError(w, http.StatusInternalServerError, CodeInternal, "监听切换失败: "+rerr.Error())
+				log.Printf("监听切换失败(%s): %v", newAddr, rerr)
+				WriteError(w, http.StatusInternalServerError, CodeInternal,
+					"监听地址切换失败,已保留原监听地址 "+cur)
 				return
 			}
 			restart = false
 			hotAddr = newAddr
 		}
 	}
-	// attach the latest probe result and keep the NIC-address
-	// cache consistent — seed it with the freshly enumerated block ApplyPatch
-	// just computed (no second enumeration); unrelated patches leave the
-	// cached snapshot valid (ensureFresh is a no-op while fresh).
-	// currentProbe() 而非裸字段:并发 PUT /settings 的网络变更可能经
-	// Relisten → SetProbeURL 在本请求执行期间换掉 h.probe。
-	p := h.currentProbe()
-	p.start()
-	settings.NetLatency = p.Result()
+	// Keep the NIC-address cache consistent — seed it with the freshly
+	// enumerated block ApplyPatch just computed (no second enumeration);
+	// unrelated patches leave the cached snapshot valid (ensureFresh is a
+	// no-op while fresh).
 	if patch.Network != nil {
 		h.net.seed(settings.Network)
 	} else {
@@ -1147,7 +1110,7 @@ func (h *Handler) putSettings(w http.ResponseWriter, r *http.Request) {
 		if note != "" {
 			note += ";"
 		}
-		note += "采集器已按新设置重建"
+		note += "采集设置已生效"
 	}
 	WriteJSON(w, http.StatusOK, settingsPutResponse{Settings: settings, RestartRequired: restart, Note: note})
 }

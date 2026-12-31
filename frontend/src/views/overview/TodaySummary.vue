@@ -1,26 +1,33 @@
 <script setup lang="ts">
 // 关键数据摘要 — design-system §5(2):横向五列,列间 1px 竖细分割线,padding 16px 0。
-// 五列:今日 Token 总量 / 输入 / 输出 / 当前生成速度 / 今日请求数;每列 StatLine。
+// 五列:今日用量 / 输入 / 输出 / 生成吞吐 / 今日请求数;每列 StatLine。
 // 今日 Token 五件套由 store.today 响应式驱动,usage_updated 事件到达即更新(契约 v1.0.1 §2)。
-// 生成速度 tone:生成中 ok;空闲(completed/unavailable)显示 0 + 副标「空闲」;
-// 引擎离线→「— 引擎离线」;统计未就绪→「— 统计未就绪」;SSE 断开→「— 已断开」;等待/预填充→「—」+对应副标。
+// v1.0.3 §5 解耦:notReady 复合门控拆分——historyReady(仅门历史统计:今日未加载
+// 不得阻止实时吞吐)、liveStale/连接/离线各门实时指标(live 暂不可用不得隐藏今日累计);
+// 硬件独立判定(HardwareSummary 按 hardwareStale)。
+// 生成吞吐(契约 v1.0.3 §2/§3,读 store.live.decode_tok_s,与环最新非 nil 点同源):
+// 生成中→最新有效吞吐(ok);仅预填充→0+副标「预填充」(+预填充实际值);
+// 在线确认空闲(completed)→0+副标「空闲」;引擎离线→「— 引擎离线」;
+// 数据缺失/unavailable/采样停摆→「—」(不得伪装空闲);SSE 断开→「— 已断开」。
 // 移动(<768):2×2+1,最后一列(今日请求数)占满整行。
 // 数字:Token 紧凑档 + title 完整千分位值;请求次数千分位整数;绝不出 undefined/NaN。
 import { computed } from 'vue'
 import StatLine from '@/components/StatLine.vue'
-import { formatExactInteger, formatThroughput, formatTokenUsage } from '@/utils/format'
+import { formatExactInteger, formatTokenUsage } from '@/utils/format'
 import { useFreshness } from '@/composables/useFreshness'
 import { useOverviewData } from './useOverviewData'
 import CompletenessBadge from './CompletenessBadge.vue'
+import { resolveThroughputKpi } from './throughputKpi'
 
 const { today, live, engineOnline, streamConnected, statsIncomplete } = useOverviewData()
-const { engineStale } = useFreshness()
+const { liveStale } = useFreshness()
 
-/** 统计未就绪(加载中/离线/未流式):Token 数字一律「—」。 */
-const notReady = computed(() => !engineOnline.value || !live.value || !today.value)
+/** 历史统计门控(契约 v1.0.3 §5):仅判 today 是否已加载——与引擎在线/采样状态无关,
+ *  引擎离线不得抹掉已持久化的今日统计。 */
+const historyReady = computed(() => today.value !== null)
 
 function tok(value: number | null | undefined): { value: string; title: string } {
-  if (notReady.value || value === null || value === undefined) {
+  if (!historyReady.value || value === null || value === undefined) {
     return { value: '—', title: '' }
   }
   return { value: formatTokenUsage(value), title: formatExactInteger(value) }
@@ -30,30 +37,20 @@ const totalTok = computed(() => tok(today.value?.total_tokens))
 const inputTok = computed(() => tok(today.value?.input_tokens))
 const outputTok = computed(() => tok(today.value?.output_tokens))
 /** 今日请求数:计数语义 → 千分位整数,不走 Token 紧凑档。 */
-const requestCount = computed(() => (notReady.value ? '—' : formatExactInteger(today.value?.request_count)))
+const requestCount = computed(() =>
+  historyReady.value ? formatExactInteger(today.value?.request_count) : '—',
+)
 
-/** 当前生成速度:生成中 ok 色;空闲 0+副标「空闲」;
- *  引擎数据停摆(新鲜度过期,契约 v1.0.2 §7)→ 实时速度「—」,历史累计保留;
- *  SSE 断开/离线/未就绪/等待/预填充 → 「—」+副标说明(断线时实时值不可用,历史 Token 保留)。 */
-const speed = computed<{ value: string; tone: 'default' | 'ok'; sub: string }>(() => {
-  if (!streamConnected.value) return { value: '—', tone: 'default', sub: '已断开' }
-  if (!engineOnline.value) return { value: '—', tone: 'default', sub: '引擎离线' }
-  if (!live.value || !today.value) return { value: '—', tone: 'default', sub: '统计未就绪' }
-  // 引擎事件停摆超阈值(契约 §7):实时速度不可用 →「—」;历史累计不受影响。
-  if (engineStale.value) return { value: '—', tone: 'default', sub: '' }
-  const state = live.value.state
-  if (state === 'decoding') {
-    const v = live.value.decode_tok_s
-    return { value: formatThroughput(v), tone: 'ok', sub: '' }
-  }
-  if (state === 'waiting') return { value: '—', tone: 'default', sub: '排队中' }
-  if (state === 'prefill') return { value: '—', tone: 'default', sub: '预填充中' }
-  if (state === 'disconnected') return { value: '—', tone: 'default', sub: '引擎已断开' }
-  if (state === 'completed' || state === 'unavailable') {
-    return { value: formatThroughput(0), tone: 'default', sub: '空闲' }
-  }
-  return { value: '—', tone: 'default', sub: '' }
-})
+/** 生成吞吐(契约 v1.0.3 §2/§3):状态语义判定纯函数化(throughputKpi.resolveThroughputKpi,
+ *  可单测);各门控独立——today 未加载不阻塞本列,live 暂不可用不影响今日累计(Token 列)。 */
+const speed = computed(() =>
+  resolveThroughputKpi({
+    streamConnected: streamConnected.value,
+    engineOnline: engineOnline.value,
+    live: live.value,
+    liveStale: liveStale.value,
+  }),
+)
 </script>
 
 <template>
@@ -63,7 +60,7 @@ const speed = computed<{ value: string; tone: 'default' | 'ok'; sub: string }>((
     </div>
     <div class="ts-grid">
       <div class="ts-cell" :title="totalTok.title || undefined">
-        <StatLine label="今日 Token 总量" :value="totalTok.value" />
+        <StatLine label="今日用量" :value="totalTok.value" unit="Token" />
       </div>
       <div class="ts-cell" :title="inputTok.title || undefined">
         <StatLine label="输入" :value="inputTok.value" unit="Token" />
@@ -72,7 +69,7 @@ const speed = computed<{ value: string; tone: 'default' | 'ok'; sub: string }>((
         <StatLine label="输出" :value="outputTok.value" unit="Token" />
       </div>
       <div class="ts-cell">
-        <StatLine label="当前生成速度" :value="speed.value" :tone="speed.tone" :sub="speed.sub || undefined" />
+        <StatLine label="生成吞吐" :value="speed.value" :tone="speed.tone" :sub="speed.sub || undefined" />
       </div>
       <div class="ts-cell ts-cell-last">
         <StatLine label="今日请求数" :value="requestCount" />

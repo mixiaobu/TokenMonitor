@@ -340,12 +340,6 @@ func buildStack(opts Options) (st *stack, err error) {
 			ReloadCollector: reloadCollector,
 			// 清理发布点：POST /api/v1/usage/cleanup 提交成功后经此发布 usage_updated。
 			UsageNotifier: usageNotifier,
-			// PHASE3.5 §八: loopback latency probe target — the built-in
-			// service itself. Phase 5 task 4: this URL is NOT frozen —
-			// server.New installs an internal hook that re-points the probe
-			// (Handler.SetProbeURL) at the new port after every successful
-			// Relisten, so it stays correct across hot listen changes.
-			ProbeURL: "http://127.0.0.1:" + strconv.Itoa(settings.Network.Port) + "/api/v1/health",
 		},
 		SSE: sseHub,
 		// Phase 5 task 4 (Agent C's Server.Relisten): after the new listener

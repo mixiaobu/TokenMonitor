@@ -1,6 +1,9 @@
 <script setup lang="ts">
-// 用量页:日期范围筛选 → 汇总卡 → 今日小时趋势 → Token 趋势 → 明细(每日统计/请求记录)
-// → 引擎累计 vs 监控记录口径面板。数据全部来自契约 usage 端点,前端只渲染不重算。
+// 用量页(v1.0.3 精简):日期筛选 → 统计摘要 → 用量趋势 → 明细(每日统计/请求记录)。
+// 无其他常驻面板(引擎累计对比/今日小时趋势已移除)。数据全部来自契约 usage 端点,
+// 前端只渲染不重算。单一「用量趋势」粒度由后端按范围自动决定
+// (today/yesterday/custom≤2 天→hour;7d/30d/custom 多日→day),范围统一作用于
+// 摘要/趋势/每日统计/请求记录。
 // 实时刷新(契约 v1.0.2 §2/§3):SSE usage_updated 事件驱动,七类更新——
 // 强制类(②清理失效 ③漏帧校准 ④SSE重连 ⑤服务端重启 ⑥自然日切换 ⑦回前台校准):
 //   无论第几页/何种排序,重取当前查询条件的有效数据(保留日期筛选/排序/分页);
@@ -9,28 +12,20 @@
 // 增量类(①普通增量):合并窗口(带最大等待 + 三态失效缓冲 + 聚合标志),
 //   明细表仅「第一页 + 默认最新排序」时自动刷新,阅读历史时视口稳定。
 // 聚合门控(契约 §2):aggregates_changed=false 且非全量失效 → 不刷 summary/trend/
-//   hourly/daily(仅清理请求记录不清空每日汇总);true 或全量失效 → 按日期交集刷;
+//   daily(仅清理请求记录不清空每日汇总);true 或全量失效 → 按日期交集刷;
 //   request_history_changed → 明细刷新(独立于聚合标志);completeness 变化 → status。
 // 在途:每资源同时一个请求,在途中再触发 → 置脏,完成后用最新状态补发(不重叠、不饿死);
 //   卸载 dispose + seq 守卫:dispose 后在途响应不再写 ref(契约 §4)。
 // 跨天(§4):dayEpoch 变化 → 预设范围按新 serverToday 滑动重算(自定义不变)+ 强制校准。
-// usage/hourly 与 usage/status 端点未上线(404)→ 占位文案,不白屏不报错。
+// usage/status 端点未上线(404)→ 缺口明细不可得占位,不白屏不报错。
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import Panel from '@/components/ui/Panel.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import { useMobile } from '@/composables/useMobile'
-import {
-  ApiError,
-  getUsageHourly,
-  getUsageStatus,
-  getUsageSummary,
-  getUsageTrend,
-  normalizeHourly,
-} from '@/api/client'
+import { ApiError, getUsageStatus, getUsageSummary, getUsageTrend } from '@/api/client'
 import { useEngineStore } from '@/stores/engine'
 import type {
-  HourlyBucket,
   TrendPoint,
   UsageCompleteness,
   UsageQuery,
@@ -41,10 +36,8 @@ import type {
 import UsageRangeControl from './usage/UsageRangeControl.vue'
 import UsageSummaryBar from './usage/UsageSummaryBar.vue'
 import UsageTrendChart from './usage/UsageTrendChart.vue'
-import UsageHourlyChart from './usage/UsageHourlyChart.vue'
 import UsageDailyTable from './usage/UsageDailyTable.vue'
 import UsageRequestsTable from './usage/UsageRequestsTable.vue'
-import UsageEnginePanel from './usage/UsageEnginePanel.vue'
 import { presetRangeFor } from '@/utils/daybound'
 import { todayStr, type RangeKey } from './usage/format'
 import {
@@ -138,46 +131,7 @@ function reloadAll(): void {
 watch(query, reloadAll)
 
 // ---------------------------------------------------------------------------
-// 今日小时趋势(冻结文档 §6.2:GET /api/v1/usage/hourly?date=YYYY-MM-DD)
-// 端点未上线(404)→ unavailable 占位;空数据 → 组件内「暂无数据」空态。
-// date 用统计日权威 serverToday(缺失回退客户端本地日期):跨天后自动切到新的一天。
-// ---------------------------------------------------------------------------
-const hourlyBuckets = ref<HourlyBucket[]>([])
-const hourlyLoading = ref(false)
-const hourlyUnavailable = ref(false)
-const hourlyUnavailableText = ref<string | undefined>(undefined)
-
-let hourlySeq = 0
-async function loadHourly(): Promise<void> {
-  const my = ++hourlySeq
-  hourlyLoading.value = true
-  try {
-    const res = await getUsageHourly(statsToday.value)
-    if (my !== hourlySeq || viewDisposed) return
-    hourlyBuckets.value = normalizeHourly(res)
-    hourlyUnavailable.value = false
-    hourlyUnavailableText.value = undefined
-  } catch (e) {
-    if (my !== hourlySeq || viewDisposed) return
-    hourlyBuckets.value = []
-    hourlyUnavailable.value = true
-    // 404=端点未上线(用组件默认占位文案);其他错误→带信息的占位(事件/校准刷新自动恢复)。
-    hourlyUnavailableText.value =
-      e instanceof ApiError && e.status === 404
-        ? undefined
-        : `小时趋势加载失败:${e instanceof ApiError ? e.message : '网络请求失败'}`
-  } finally {
-    if (my === hourlySeq && !viewDisposed) hourlyLoading.value = false
-  }
-}
-
-const hourlyRunner = createDedupRunner(loadHourly)
-function triggerHourly(): void {
-  void hourlyRunner.trigger()
-}
-
-// ---------------------------------------------------------------------------
-// 引擎累计 vs 监控记录(usage/status;404 容错)+ 每日表 gap 明细数据源
+// usage/status:唯一消费方为每日统计的缺口明细(recent_gaps 按 day 过滤)。
 // ---------------------------------------------------------------------------
 const usageStatus = ref<UsageStatusResponse | null>(null)
 const statusLoading = ref(false)
@@ -204,7 +158,7 @@ async function loadStatus(): Promise<void> {
     statusUnavailableText.value =
       e instanceof ApiError && e.status === 404
         ? undefined
-        : `口径面板加载失败:${e instanceof ApiError ? e.message : '网络请求失败'}`
+        : `缺口明细加载失败:${e instanceof ApiError ? e.message : '网络请求失败'}`
   } finally {
     if (my === statusSeq && !viewDisposed) statusLoading.value = false
   }
@@ -277,19 +231,15 @@ function flushIncrementalRefresh(): void {
   const { from, to } = effectiveDates.value
   // 交集判定:全量失效,或任一具体日期落在查询范围内(日期字符串字典序=时间序)。
   const intersects = intersectsQueryRange(snap, from, to)
-  const today = statsToday.value
-  const rangeHasToday = from <= today && today <= to
   const plan = planAggregationRefresh({
     aggregatesChanged: snap.aggregatesChanged,
     allInvalidated: snap.allInvalidated,
     intersects,
-    rangeHasToday,
     completenessChanged,
     historyChanged: snap.historyChanged,
   })
   if (plan.refreshSummary) triggerSummary()
   if (plan.refreshTrend) triggerTrend()
-  if (plan.refreshHourly) triggerHourly()
   if (plan.refreshStatus) triggerStatus()
   if (plan.refreshDaily) dailyIncrToken.value += 1
   if (plan.refreshRequests) requestsIncrToken.value += 1
@@ -306,7 +256,7 @@ function forceDetailTokens(): void {
  * (校准前事件由本次全量重取接管),重取当前查询条件的全部资源(含聚合——
  * 真校准场景聚合大概率已变,不做门控);明细表发强制信号。
  * ②清理不走本函数(lead 裁定②):明细无条件强制,聚合仍经缓冲+门控,
- * 避免 requests-only 清理重取 summary/trend/hourly。
+ * 避免 requests-only 清理重取 summary/trend/status。
  */
 function forcedRefresh(): void {
   if (document.hidden) return // 隐藏时跳过;回前台校准兜底
@@ -316,7 +266,6 @@ function forcedRefresh(): void {
   calibrating = true
   triggerSummary()
   triggerTrend()
-  triggerHourly()
   triggerStatus()
   forceDetailTokens()
   void settleCalibration()
@@ -325,12 +274,7 @@ function forcedRefresh(): void {
 /** 等待全部校准资源(含在途去重的脏补发轮)结束:复位标志;缓冲非空 → 一次增量 flush。 */
 async function settleCalibration(): Promise<void> {
   try {
-    await Promise.all([
-      summaryRunner.whenIdle(),
-      trendRunner.whenIdle(),
-      hourlyRunner.whenIdle(),
-      statusRunner.whenIdle(),
-    ])
+    await Promise.all([summaryRunner.whenIdle(), trendRunner.whenIdle(), statusRunner.whenIdle()])
   } finally {
     if (viewDisposed) return
     calibrating = false
@@ -388,7 +332,7 @@ watch(
 )
 
 // 跨天(契约 §4/⑥):dayEpoch 变化 → 预设范围按新 serverToday 滑动重算,
-// 自定义范围保持不变;小时图/明细过滤随 effectiveDates/statsToday 同步,并强制校准。
+// 自定义范围保持不变;明细过滤随 effectiveDates/statsToday 同步,并强制校准。
 watch(
   () => engineStore.dayEpoch,
   (v) => {
@@ -424,12 +368,11 @@ onUnmounted(() => {
   pendingCompleteness = undefined
   summaryRunner.dispose()
   trendRunner.dispose()
-  hourlyRunner.dispose()
   statusRunner.dispose()
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 
-// 单日判定:今日/昨日预设,或自定义起止同一天 → 摘要末项换「平均每次请求 Token」。
+// 单日判定:今日/昨日预设,或自定义起止同一天 → 摘要末项换「平均每请求用量」。
 const isSingleDay = computed<boolean>(() => {
   const q = query.value
   if (q.range === 'today' || q.range === 'yesterday') return true
@@ -472,7 +415,6 @@ function onRangeApply(q: UsageQuery): void {
 }
 
 reloadAll()
-void loadHourly()
 void loadStatus()
 </script>
 
@@ -489,22 +431,13 @@ void loadStatus()
       :loading="summaryLoading"
       :error="summaryError"
       :single-day="isSingleDay"
+      :overview-completeness="engineStore.usageCompleteness"
+      :overview-started-at="engineStore.usageStartedAt"
+      :overview-gaps="engineStore.todayGaps"
       @retry="loadSummary"
     />
 
-    <Panel title="今日小时趋势" class="block-panel">
-      <template #actions>
-        <span class="head-hint" title="输入/输出堆叠柱;缓存为输入的子集,不重复计数">缓存含于输入</span>
-      </template>
-      <UsageHourlyChart
-        :buckets="hourlyBuckets"
-        :loading="hourlyLoading"
-        :unavailable="hourlyUnavailable"
-        :unavailable-text="hourlyUnavailableText"
-      />
-    </Panel>
-
-    <Panel title="Token 趋势" class="block-panel">
+    <Panel title="用量趋势" class="block-panel">
       <template #actions>
         <span v-if="granularityHint" class="head-hint">{{ granularityHint }}</span>
       </template>
@@ -545,16 +478,6 @@ void loadStatus()
         :to="effectiveDates.to"
         :incremental-token="requestsIncrToken"
         :forced-token="requestsForceToken"
-      />
-    </Panel>
-
-    <Panel title="引擎累计 vs 监控记录" class="block-panel">
-      <UsageEnginePanel
-        :status="usageStatus"
-        :loading="statusLoading"
-        :unavailable="statusUnavailable"
-        :unavailable-text="statusUnavailableText"
-        :first-recorded-at="summary?.first_recorded_at"
       />
     </Panel>
   </div>

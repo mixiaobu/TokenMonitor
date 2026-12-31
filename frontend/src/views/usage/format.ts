@@ -119,14 +119,6 @@ export function completenessTone(c: string | null | undefined): 'ok' | 'warn' | 
   return 'neutral'
 }
 
-/** 小时 0–23 → "HH:00"(小时趋势图 X 轴标签);非法 → ''。 */
-export function fmtHourLabel(hour: number | null | undefined): string {
-  if (hour === null || hour === undefined || !Number.isInteger(hour) || hour < 0 || hour > 23) {
-    return ''
-  }
-  return `${pad2(hour)}:00`
-}
-
 /** 毫秒耗时人性化:≥1000ms → "x.x s";否则 "N ms"(请求表 TTFT/耗时列共用)。
  *  保留原因(v1.0.2 §8 裁定):TTFT 需亚秒精度(1.5 s 不得取整成 2 s),
  *  formatDuration 只到整数秒,会丢信息——故不并入统一时长函数。 */

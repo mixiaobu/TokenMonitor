@@ -550,8 +550,10 @@ func (m *Mock) Tick(now time.Time) []collector.Event {
 
 	if m.online {
 		m.advanceRequestsLocked(now, dt)
-		if tp := m.throughputPointLocked(now); tp != nil {
-			events = append(events, collector.Event{Type: "throughput", Data: *tp})
+		// v1.0.3 契约 §2：单帧 = 环点 + sampled_at + live 快照（与 basalt
+		// 发射点同形状）；离线不追加点（环自然断）。
+		if ev := m.throughputEventLocked(now); ev != nil {
+			events = append(events, collector.Event{Type: "throughput", Data: *ev})
 		}
 	}
 
@@ -792,32 +794,49 @@ func (m *Mock) spawnLocked(now time.Time) {
 	m.reqChanged = true
 }
 
-// throughputPointLocked emits one point per second while online (contract §2:
-// idle → 0 values; offline → no point at all, the ring keeps its gap).
-func (m *Mock) throughputPointLocked(now time.Time) *model.ThroughputPoint {
+// throughputEventLocked emits one event per second while online
+// (v1.0.3 契约 §2 形状：环点 + sampled_at + live 快照). Gap rule (契约 §2,
+// 用户实机反馈): 有活动解码槽位 → decode = 最新真实采样; 无解码槽位
+// (空闲或仅预填充) → decode = nil (gap, 图表断线), 不画 0; prefill 有值
+// 才填 prefill; 离线 → 不追加点 (环自然断). sampled_at = 本 tick 采样完成
+// 时刻 (unix ms), 与环点 TS 同源.
+func (m *Mock) throughputEventLocked(now time.Time) *model.ThroughputEvent {
 	if now.Sub(m.lastTP) < time.Second {
 		return nil
 	}
 	m.lastTP = now
-	var decode, prefill float64
+	var decodeSum, prefillSum float64
 	for _, r := range m.active {
 		switch r.phase {
 		case model.PhaseDecoding:
-			decode += r.decodeSpeed * (0.95 + 0.1*m.rnd.Float64())
+			decodeSum += r.decodeSpeed * (0.95 + 0.1*m.rnd.Float64())
 		case model.PhasePrefill:
-			prefill += r.prefillSpeed
+			prefillSum += r.prefillSpeed
 		}
 	}
-	pt := model.ThroughputPoint{
-		TS:          now.UnixMilli(),
-		DecodeTokS:  f1(decode),
-		PrefillTokS: f1(prefill),
+	var decode, prefill *float64
+	// gap 规则：仅当存在解码槽位时填 decode（无 → nil，环断线）。
+	if decodeSum > 0 {
+		decode = f1(decodeSum)
+	} else {
+		decode = nil
 	}
+	if prefillSum > 0 {
+		prefill = f1(prefillSum)
+	}
+	ts := now.UnixMilli()
+	pt := model.ThroughputPoint{TS: ts, DecodeTokS: decode, PrefillTokS: prefill}
 	m.tpRing = append(m.tpRing, pt)
 	if len(m.tpRing) > throughputRingMax {
 		m.tpRing = m.tpRing[len(m.tpRing)-throughputRingMax:]
 	}
-	return &pt
+	return &model.ThroughputEvent{
+		TS:          ts,
+		DecodeTokS:  decode,
+		PrefillTokS: prefill,
+		SampledAt:   ts,
+		Live:        m.liveSnapshotLocked(),
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1062,11 +1081,21 @@ func (m *Mock) LiveState() model.LiveState {
 	return m.liveStateLocked()
 }
 
+// liveStateLocked builds the live view (v1.0.3 §5 状态语义):
+//   - 离线 → unavailable（—，绝不伪装空闲）;
+//   - 在线确认空闲 → decode=0（标签 空闲）;
+//   - 仅预填充 → decode=0 + state=prefill（标签 预填充）+ prefill 实际值;
+//   - 生成中 → decode = 解码槽位速度之和（并发聚合）。
 func (m *Mock) liveStateLocked() model.LiveState {
 	if !m.online {
 		return model.LiveState{State: model.PhaseUnavailable}
 	}
 	st := model.LiveState{State: model.PhaseCompleted} // idle-but-online
+	// 在线确认有数据：decode 缺省 0（rule G），不是 nil。
+	st.DecodeTokS = f1(0)
+	if len(m.pending) > 0 {
+		st.Queued = intPtr(len(m.pending))
+	}
 	var decode, prefill float64
 	anyDecode, anyPrefill, anyWait := false, false, false
 	for _, r := range m.active {
@@ -1095,6 +1124,24 @@ func (m *Mock) liveStateLocked() model.LiveState {
 		st.State = model.PhaseWaiting
 	}
 	return st
+}
+
+// liveSnapshotLocked builds the live block of a throughput event
+// (v1.0.3 契约 §2, 与 basalt liveSnapshotLocked 同语义): 修正后的 live
+// 快照 + 并发锚（running/queued；未报告 → null）。Caller holds m.mu.
+func (m *Mock) liveSnapshotLocked() model.LiveSnapshot {
+	live := m.liveStateLocked()
+	snap := model.LiveSnapshot{
+		State:       live.State,
+		DecodeTokS:  live.DecodeTokS,
+		PrefillTokS: live.PrefillTokS,
+		Queued:      live.Queued,
+	}
+	if st := m.engineStatusLocked(); st.Concurrency != nil {
+		r := st.Concurrency.Running
+		snap.Running = &r
+	}
+	return snap
 }
 
 // Today computes today's stats from request_log via the SAME aggregate used

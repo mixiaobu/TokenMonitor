@@ -8,6 +8,7 @@ import type {
   TodayStats,
   LiveState,
   ThroughputPoint,
+  ThroughputEvent,
   UsageUpdatedEvent,
 } from './types'
 
@@ -31,7 +32,9 @@ export interface StreamHandlers {
   }) => void
   onEngine?: (d: EngineStatus) => void
   onRequests?: (d: { items: RequestInfo[] }) => void
-  onThroughput?: (d: ThroughputPoint) => void
+  /** 吞吐事件(契约 v1.0.3 §2):环点 + sampled_at + live 快照;
+   *  旧后端缺省 sampled_at/live → 处理器自行回退。 */
+  onThroughput?: (d: ThroughputEvent) => void
   onSystem?: (d: SystemStatus) => void
   onSettingsChanged?: (d: { settings: Settings }) => void
   /** 统计事务提交后的用量更新事件(契约 v1.0.1 §2);驱动用量页增量刷新。 */
@@ -200,7 +203,7 @@ export function connectStream(h: StreamHandlers): StreamConnection {
     bind<Parameters<NonNullable<StreamHandlers['onSnapshot']>>[0]>('snapshot', h.onSnapshot)
     bind<EngineStatus>('engine', h.onEngine)
     bind<{ items: RequestInfo[] }>('requests', h.onRequests)
-    bind<ThroughputPoint>('throughput', h.onThroughput)
+    bind<ThroughputEvent>('throughput', h.onThroughput)
     bind<SystemStatus>('system', h.onSystem)
     bind<{ settings: Settings }>('settings_changed', h.onSettingsChanged)
     bind<UsageUpdatedEvent>('usage_updated', h.onUsageUpdated)

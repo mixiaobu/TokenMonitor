@@ -20,6 +20,7 @@ import { GridComponent, LegendComponent, MarkLineComponent, TooltipComponent } f
 import { init, use, type ECharts, type SetOptionOpts } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { enforceLineConnectNulls } from '@/utils/chart-defaults'
 
 use([LineChart, BarChart, GridComponent, TooltipComponent, LegendComponent, MarkLineComponent, CanvasRenderer])
 
@@ -57,18 +58,9 @@ function yAxisAsArray(o: Record<string, any>): unknown[] {
   return o.yAxis ? [o.yAxis] : []
 }
 
-/** 线系列缺口不连线(spec §3):调用方未显式设置 connectNulls 时强制 false。 */
-function enforceConnectNulls(opt: Record<string, any>): Record<string, any> {
-  if (!Array.isArray(opt.series)) return opt
-  const series = opt.series.map((s: Record<string, any>) =>
-    s && s.type === 'line' && s.connectNulls === undefined ? { ...s, connectNulls: false } : s,
-  )
-  return { ...opt, series }
-}
-
 function applyOption(opt: Record<string, any>) {
   if (!chart) return
-  const prepared = enforceConnectNulls(opt)
+  const prepared = enforceLineConnectNulls(opt)
   const series = Array.isArray(prepared.series) ? prepared.series : []
   const yAxis = yAxisAsArray(prepared)
   const replaceMerge: string[] = []

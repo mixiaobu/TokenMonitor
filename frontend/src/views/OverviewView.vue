@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 概览页 — design-system §5:
 // PageHeader(ui;移动隐藏 h1,顶栏承载页名)→ 引擎状态行 → 关键数据摘要(五列)
-// → 实时推理趋势(Panel)→ 双列区(当前请求 1.6fr | 硬件摘要 1fr,gap 24px;移动单列)。模块间距 16px。
+// → 实时吞吐(Panel)→ 双列区(活动请求 1.6fr | 硬件概况 1fr,gap 24px;移动单列)。模块间距 16px。
 // 状态:init 幂等(首屏 REST + SSE,store 常驻,unmount 不 close);status=error → EmptyState+重试。
 // 标题用「概览」,与导航菜单及 §5 节名一致;清除「总览」字样(本边界内)。
 import { onMounted } from 'vue'
@@ -64,7 +64,7 @@ onMounted(() => {
   flex-direction: column;
   min-width: 0;
 }
-/* 桌面双列:当前请求 1.6fr / 硬件摘要 1fr,gap 24px(design-system §5(4)) */
+/* 桌面双列:活动请求 1.6fr / 硬件概况 1fr,gap 24px(design-system §5(4)) */
 .two-col {
   display: grid;
   grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);

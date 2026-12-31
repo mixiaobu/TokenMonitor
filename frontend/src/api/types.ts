@@ -177,6 +177,31 @@ export interface ThroughputPoint {
   prefill_tok_s: number | null
 }
 
+/** 吞吐事件内的 live 快照(契约 v1.0.3 §2;internal/model LiveSnapshot):
+ *  采集器 liveStateLocked 修正后的快照,与环点同 tick 同源。
+ *  KPI「生成吞吐」读 decode_tok_s(与环最新非 nil 点同口径)。 */
+export interface LiveSnapshot {
+  state: Phase
+  decode_tok_s: number | null
+  prefill_tok_s: number | null
+  /** 排队请求数;不可得→null→「—」。 */
+  queued: number | null
+  /** 当前解码中的请求数(活动解码槽位);旧后端缺省→undefined(消费方按不可得处理)。 */
+  running?: number | null
+}
+
+/** throughput SSE 事件载荷(契约 v1.0.3 §2):顶层环点字段不变,新增 sampled_at
+ *  与 live 快照;旧后端(缺省两字段)→ 消费方回退(ts 作采样时刻/live 不更新)。 */
+export interface ThroughputEvent {
+  ts: number
+  decode_tok_s: number | null
+  prefill_tok_s: number | null
+  /** 本 tick 采样完成时刻(unix ms);旧后端缺省→回退 ts。 */
+  sampled_at?: number
+  /** 采集器 live 快照(同 tick);旧后端缺省→store.live 保持 snapshot/REST 口径。 */
+  live?: LiveSnapshot
+}
+
 /** 用量变化的最小粒度键:本地自然日 + 小时桶(契约 v1.0.1 §2)。 */
 export interface UsageBucketKey {
   day: string
@@ -245,6 +270,12 @@ export interface TrendPoint {
   ts: number
   input_tokens: number
   output_tokens: number
+  /** 桶内缓存复用 Token(输入的子集,不单独堆叠,仅 Tooltip 行)。 */
+  cached_tokens: number
+  /** 桶内总用量 = 输入 + 输出(缓存复用不重复计入)。 */
+  total_tokens: number
+  /** 桶内请求数。 */
+  requests: number
 }
 
 export interface DailyStat {
@@ -428,15 +459,6 @@ export interface ReconciliationCoverage {
   cached_coverage: number | null
 }
 
-/** 本机接口延迟探测结果(§八):10 次顺序 GET 的 P50/P95。 */
-export interface NetLatencyInfo {
-  p50_ms: number
-  p95_ms: number
-  samples: number
-  /** 测量时间(unix ms)。 */
-  measured_at: number
-}
-
 /** 结构化网络地址条目(internal/model NetAddress;§8)。 */
 export interface NetAddress {
   /** loopback|lan_ipv4|ipv6|virtual|vpn。 */
@@ -456,8 +478,6 @@ export interface SettingsNetworkResponse {
   network: Settings['network']
   fetched_at: number
   refreshing: boolean
-  /** 最近一次延迟探测结果;首次探测落地前→null(UI「测量中…」。 */
-  net_latency: NetLatencyInfo | null
 }
 
 export interface Paged<T> {
@@ -492,8 +512,6 @@ export interface Settings {
   }
   appearance: { theme: ThemeMode }
   about: { name: string; version: string; data_dir: string }
-  /** 本机接口延迟(§八):后台探测,首次落地前→null/缺省→「测量中…」。 */
-  net_latency?: NetLatencyInfo | null
 }
 
 export interface SettingsPatch {

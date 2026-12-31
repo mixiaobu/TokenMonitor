@@ -3,7 +3,6 @@ import type {
   DailyStat,
   EngineStatus,
   HardwareStatusInfo,
-  HourlyBucket,
   Overview,
   Paged,
   PagedQuery,
@@ -125,29 +124,9 @@ export const getUsageRequests = (q: UsageRequestsQuery) =>
   api<UsageRequestsResponse>('/api/v1/usage/requests?' + qs(q))
 
 /** GET /api/v1/usage/status(冻结文档 §6.2;后端可能尚未上线→调用方须容错 404)。
- *  响应顶层即 UsageStatusResponse 字段(demo_mode 在内)。 */
+ *  响应顶层即 UsageStatusResponse 字段(demo_mode 在内)。
+ *  v1.0.3 用量页唯一消费方:每日统计的缺口明细(recent_gaps)。 */
 export const getUsageStatus = () => api<UsageStatusResponse>('/api/v1/usage/status')
-
-/** GET /api/v1/usage/hourly?date=YYYY-MM-DD(冻结文档 §6.2;后端可能尚未上线→调用方须容错 404)。
- *  响应包裹形状文档未冻结:此处假设 {demo_mode, date?, buckets};同时兼容 points 别名,
- *  调用方用 normalizeHourly 兜底。 */
-export interface UsageHourlyResponse {
-  demo_mode: boolean
-  date?: string
-  buckets?: HourlyBucket[]
-  /** 兼容别名(若后端用 points 包裹)。 */
-  points?: HourlyBucket[]
-}
-
-export const getUsageHourly = (date: string) =>
-  api<UsageHourlyResponse>('/api/v1/usage/hourly?' + qs({ date }))
-
-/** 小时桶归一化:buckets 优先,points 别名兜底,均无→[]。 */
-export function normalizeHourly(res: UsageHourlyResponse): HourlyBucket[] {
-  if (Array.isArray(res.buckets)) return res.buckets
-  if (Array.isArray(res.points)) return res.points
-  return []
-}
 
 export const getSystem = () => api<{ demo_mode: boolean; system: SystemStatus }>('/api/v1/system')
 

@@ -1,4 +1,4 @@
-﻿// E2E Phase 5 — part 1: 概览(overview)+ 引擎离线/恢复。Agent F。
+// E2E Phase 5 — part 1: 概览(overview)+ 引擎离线/恢复。Agent F。
 // 运行:经 ego-browser bcdp_script 执行(page/cdp 全局)。目标实例 :9192(隔离 APPDATA+临时库)。
 // 产物:docs/evidence/e2e/part1-overview.json + 截图。结果判读见 docs/PHASE5-E2E.md(lead 汇总)。
 const fs = await import('node:fs');
@@ -36,7 +36,7 @@ const initial = await page.evaluate(() => {
   return {
     h1: document.querySelector('h1')?.textContent.trim(),
     hasEngineOnline: t.includes('引擎在线') || t.includes('在线'),
-    todayTokens: t.match(/今日 Token\s*\n?\s*([\d.,]+\s*[KMB]?)/)?.[1] || null,
+    todayTokens: t.match(/今日用量\s*\n?\s*([\d.,]+\s*[KMB]?)/)?.[1] || null,
     reqRows: document.querySelectorAll('table tbody tr, table tr').length,
     hwGpus: [...document.querySelectorAll('*')].filter(e => /^GPU \d ·/.test(e.textContent.trim()) && e.children.length === 0).map(e => e.textContent.trim()).slice(0, 4),
     bigNumberFormatted: /[\d.,]+\s*[KMB]\b/.test(t),
@@ -77,8 +77,8 @@ for (const label of ['5 分钟', '15 分钟', '1 小时']) {
 }
 await cap('02-overview-1h.png');
 
-// ---------- 3. metric switching (生成速度/输入速度/对比) ----------
-for (const label of ['输入速度', '对比', '生成速度']) {
+// ---------- 3. metric switching (v1.0.3 契约 §6 冻结术语:生成/预填充/全部) ----------
+for (const label of ['预填充', '全部', '生成']) {
   const before = await chartSig();
   const clicked = await page.evaluate(l => {
     const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === l);

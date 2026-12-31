@@ -72,6 +72,15 @@
   }
 }
 
+/* 超窄屏(≤360px,如 320×568):关键数字再收敛一档,摘要两列不致数值/单位断裂
+   (v1.0.3 §8 手机摘要排版;390px 不受影响)。 */
+@media (max-width: 360px) {
+  :root {
+    --fs-hero: 20px;
+    --fs-primary: 18px;
+  }
+}
+
 [data-theme='dark'] {
   --bg-page: #12151A;
   --bg-surface: #1A1E26;

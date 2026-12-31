@@ -10,6 +10,7 @@ package api
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"time"
 
@@ -46,7 +47,9 @@ func (h *Handler) usageCleanupPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.activeDB().CleanupPreview(typ, scope, time.Now(), h.cleanupEngineTotals())
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, CodeInternal, "清理预览失败: "+err.Error())
+		// 内部错误进日志,用户只见可行动文案(SQLite 细节对普通页面无意义)。
+		log.Printf("清理预览失败: %v", err)
+		WriteError(w, http.StatusInternalServerError, CodeInternal, "清理预览失败,请重试")
 		return
 	}
 	WriteJSON(w, http.StatusOK, cleanupPreviewResponse{
@@ -83,7 +86,8 @@ func (h *Handler) usageCleanup(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.activeDB().CleanupUsage(req.Type, req.Scope, time.Now(), opts)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, CodeInternal, "清理失败: "+err.Error())
+		log.Printf("清理失败(type=%s scope=%s): %v", req.Type, req.Scope, err)
+		WriteError(w, http.StatusInternalServerError, CodeInternal, "清理失败,请重试")
 		return
 	}
 	// 事务已提交 → 发布 usage_updated（契约 §2 发布点 3）。

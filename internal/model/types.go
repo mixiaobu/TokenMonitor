@@ -236,6 +236,37 @@ type ThroughputPoint struct {
 	PrefillTokS *float64 `json:"prefill_tok_s"`
 }
 
+// ThroughputEvent is the SSE "throughput" event payload (v1.0.3 契约 §2):
+// the ring point fields stay at the top level unchanged, plus the tick's
+// real sampling time and the collector's corrected live snapshot. B consumes
+// it in one frame: append the ring point + write store.live + set
+// lastLiveSampleAt from SampledAt.
+type ThroughputEvent struct {
+	TS          int64    `json:"ts"`
+	DecodeTokS  *float64 `json:"decode_tok_s"`
+	PrefillTokS *float64 `json:"prefill_tok_s"`
+	// SampledAt is the unix ms instant this tick's sampling COMPLETED — the
+	// real sample time (never a heartbeat, never interpolated); identical to
+	// TS by construction (the ring point timestamp IS the sample time).
+	SampledAt int64        `json:"sampled_at"`
+	Live      LiveSnapshot `json:"live"`
+}
+
+// LiveSnapshot is the collector's liveStateLocked-corrected snapshot carried
+// inside every throughput event (v1.0.3 契约 §2). Semantics (contract §2/§5):
+// online-confirmed idle → DecodeTokS 0 (label 空闲); prefill-only → 0 with
+// State prefill + the real prefill value; offline / data-missing → nil (—,
+// never a fabricated idle).
+type LiveSnapshot struct {
+	State       Phase    `json:"state"`
+	DecodeTokS  *float64 `json:"decode_tok_s"`
+	PrefillTokS *float64 `json:"prefill_tok_s"`
+	// Queued / Running are nullable: null = not reported / unsupported
+	// (live.queued / engine.running anchors), never a fabricated 0.
+	Queued  *int `json:"queued"`
+	Running *int `json:"running"`
+}
+
 // HistPoint is one point of a system-history series (contract §1
 // GET /api/v1/system/history: points:[{ts,value}]; value may be null).
 type HistPoint struct {
@@ -277,6 +308,13 @@ type TrendPoint struct {
 	TS           int64 `json:"ts"`
 	InputTokens  int64 `json:"input_tokens"`
 	OutputTokens int64 `json:"output_tokens"`
+	// CachedTokens = Σcached in the bucket (subset of input, never stacked
+	// separately on the chart — shown as a tooltip row only).
+	CachedTokens int64 `json:"cached_tokens"`
+	// TotalTokens = input + output (tooltip 总用量;cached ⊆ input 不重复计入).
+	TotalTokens int64 `json:"total_tokens"`
+	// Requests = request-detail rows counted into the bucket.
+	Requests int64 `json:"requests"`
 }
 
 // DailyStat mirrors contract §0 DailyStat.
@@ -479,16 +517,6 @@ type ReconciliationCoverage struct {
 	CachedCoverage   *float64 `json:"cached_coverage"`
 }
 
-// NetLatencyInfo is the loopback probe result shown on the settings page
-// (PHASE3.5 §八): P50/P95 of N sequential GETs against the built-in service
-// itself. Runtime-only — never persisted to config.json.
-type NetLatencyInfo struct {
-	P50Ms      float64 `json:"p50_ms"`
-	P95Ms      float64 `json:"p95_ms"`
-	Samples    int     `json:"samples"`
-	MeasuredAt int64   `json:"measured_at"` // unix ms
-}
-
 // UsageRetentionInfo reports the retention configuration (freeze doc §5.3).
 type UsageRetentionInfo struct {
 	RequestDays int `json:"request_days"`
@@ -522,7 +550,7 @@ type Paged[T any] struct {
 	PageSize int   `json:"page_size"`
 }
 
-// Settings mirrors contract §0 Settings (+ PHASE3.5 §七 net_latency).
+// Settings mirrors contract §0 Settings.
 type Settings struct {
 	DemoMode   bool             `json:"demo_mode"`
 	Engine     EngineSettings   `json:"engine"`
@@ -530,11 +558,6 @@ type Settings struct {
 	Network    NetworkConfig    `json:"network"`
 	Appearance AppearanceConfig `json:"appearance"`
 	About      AboutInfo        `json:"about"`
-	// NetLatency: loopback probe P50/P95 (PHASE3.5 §八). Runtime-only —
-	// omitempty keeps config.json clean (the store never persists it); the
-	// API layer attaches the current probe result on every settings read.
-	// nil = probe not finished yet (settings page shows "measuring…").
-	NetLatency *NetLatencyInfo `json:"net_latency,omitempty"`
 }
 
 // EngineSettings mirrors contract §0 Settings.engine.

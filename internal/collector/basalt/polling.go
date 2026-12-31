@@ -563,9 +563,11 @@ func (c *BasaltCollector) tick(now time.Time, forward bool) []collector.Event {
 		// Engine event: connection transition or observable signature change
 		// (mock convention: uptime is NOT part of the signature so it does not
 		// fire every second; speeds ARE part of it——见 engineSigLocked 注释).
+		// 速度取原始采样（v1.0.3 §3 口径统一：Smoothed 展示层覆盖已删除，
+		// 签名与 live/环同源）。
 		st := c.enrichedStatusLocked(now)
-		dec, pre := c.eng.Smoothed(now)
-		if sig := engineSigLocked(st, dec, pre); c.conn.state.Online() != prevOnline || sig != c.lastEngineSig {
+		lv := c.eng.Live()
+		if sig := engineSigLocked(st, lv.DecodeTokS, lv.PrefillTokS); c.conn.state.Online() != prevOnline || sig != c.lastEngineSig {
 			c.lastEngineSig = sig
 			events = append(events, collector.Event{Type: "engine", Data: st})
 		}
@@ -576,17 +578,34 @@ func (c *BasaltCollector) tick(now time.Time, forward bool) []collector.Event {
 				Data: collector.RequestsPayload{Items: c.requestListLocked()}})
 		}
 		// Throughput event: emit every ring point a forward Tick has not
-		// emitted yet (one event per point — wire shape unchanged: Data is a
-		// single model.ThroughputPoint). The ring is ts-ascending (D's
-		// buffer); points fetched by the INTERNAL loop are picked up here
-		// instead of being lost. Strict `>`: same-millisecond points
-		// (frozen-clock Mode A driving) emit once — ring/REST still carry
-		// every point.
+		// emitted yet (one event per point — wire shape v1.0.3 契约 §2: Data
+		// is a single model.ThroughputEvent, ring point + sampled_at + live
+		// 快照). The ring is ts-ascending (D's buffer); points fetched by the
+		// INTERNAL loop are picked up here instead of being lost. Strict `>`:
+		// same-millisecond points (frozen-clock Mode A driving) emit once —
+		// ring/REST still carry every point.
+		//
+		// sampled_at = 环点 TS = 本 tick 采样完成时刻（OnMetrics 的
+		// fetchedAt，真实 time.Now()）——§6：心跳/补发不参与，值不变仍逐
+		// tick 前进。live 快照取发射时刻的修正 liveStateLocked（契约 §2：
+		// B 按帧写 store.live，latest-wins，最新帧即最新采样口径）。
 		if pts := c.eng.Throughput(); len(pts) > 0 {
+			var liveSnap *model.LiveSnapshot
 			for _, pt := range pts {
 				if pt.TS > c.lastThroughputTs {
 					c.lastThroughputTs = pt.TS
-					events = append(events, collector.Event{Type: "throughput", Data: pt})
+					if liveSnap == nil {
+						snap := c.liveSnapshotLocked(now)
+						liveSnap = &snap
+					}
+					events = append(events, collector.Event{Type: "throughput",
+						Data: model.ThroughputEvent{
+							TS:          pt.TS,
+							DecodeTokS:  pt.DecodeTokS,
+							PrefillTokS: pt.PrefillTokS,
+							SampledAt:   pt.TS,
+							Live:        *liveSnap,
+						}})
 				}
 			}
 		}

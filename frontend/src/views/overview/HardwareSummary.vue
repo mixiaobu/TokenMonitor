@@ -1,8 +1,9 @@
 <script setup lang="ts">
-// 硬件摘要 — design-system §5(4):每块明确命名与标签。
+// 硬件概况 — design-system §5(4):每块明确命名与标签。
 // 每 GPU:名称行 + 利用率 ProgressBar + 显存 ProgressBar(成对统一单位)+ 温度;GPU 间 1px 分割。
 // CPU(名称 ellipsis+title / 核心线程 / 利用率条)、内存(名称 + 已用成对条)。
 // null → 「—」(不可得字段不显示伪值;风扇等详情在系统页)。
+// 术语(契约 v1.0.3 §6):硬件概况/GPU温度/物理核心/逻辑处理器。
 // 头部 actions 硬件采集状态点随 SSE system 事件的 system.status 更新;
 // 硬件采集独立于 Basalt 引擎——引擎离线时本卡片照常更新。
 // 显存条占比优先后端 mem_percent(容量口径),缺失→used/total 派生。
@@ -74,8 +75,8 @@ const cpuSub = computed(() => {
   const c = system.value?.cpu
   if (!c) return '—'
   const parts: string[] = []
-  if (c.cores !== null && c.cores !== undefined) parts.push(`${c.cores} 核`)
-  if (c.threads !== null && c.threads !== undefined) parts.push(`${c.threads} 线程`)
+  if (c.cores !== null && c.cores !== undefined) parts.push(`${c.cores} 物理核心`)
+  if (c.threads !== null && c.threads !== undefined) parts.push(`${c.threads} 逻辑处理器`)
   return parts.length ? parts.join(' · ') : '—'
 })
 
@@ -99,7 +100,7 @@ const loadingSkeleton = computed(() => status.value === 'loading' && !system.val
 </script>
 
 <template>
-  <Panel :title="'硬件摘要'">
+  <Panel :title="'硬件概况'">
     <template #actions>
       <!-- 硬件采集状态点:SSE system.status 驱动(§D12:引擎离线也更新)。
            status nil(demo 模式/旧后端/尚未上报)→ 不渲染,不伪造状态(§D3)。 -->
@@ -135,8 +136,8 @@ const loadingSkeleton = computed(() => status.value === 'loading' && !system.val
           :percent="hardwareStale ? null : gpuMemPercent(gpu)"
           tone="auto"
         />
-        <!-- 温度:文本行(12px text-3,design-system §5(4));不可得 →「温度 —」 -->
-        <div class="hw-temp tnum">温度 {{ fmtTempC(hardwareStale ? null : gpu.temp_c) }}</div>
+        <!-- 温度:文本行(12px text-3,design-system §5(4));不可得 →「GPU温度 —」 -->
+        <div class="hw-temp tnum">GPU温度 {{ fmtTempC(hardwareStale ? null : gpu.temp_c) }}</div>
       </div>
       <p v-if="system.gpus.length === 0" class="hw-none">未检测到 GPU</p>
 

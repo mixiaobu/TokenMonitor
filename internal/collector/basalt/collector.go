@@ -71,11 +71,6 @@ type engineMetrics interface {
 	// OnMetrics (1h bounded, real timestamps, never interpolated).
 	Throughput() []model.ThroughputPoint
 
-	// Smoothed returns the display-layer smoothed speeds (3s window). Nil
-	// means "no sample yet" — never fabricate; LiveState keeps the
-	// engine-reported values in that case.
-	Smoothed(now time.Time) (decodeTokS, prefillTokS *float64)
-
 	// SystemHistory returns the local system-history ring (gpu_util /
 	// gpu_mem / cpu / mem; 1h bounded) filtered by window and gpu index —
 	// the exact Collector.SystemHistory signature.
@@ -429,10 +424,14 @@ func (c *BasaltCollector) SystemStatus() *model.SystemStatus {
 }
 
 // LiveState implements collector.Collector. Offline → PhaseUnavailable (red
-// line: never fabricate). Online → D's live state; when D's display-layer
-// 3s smoothing has samples it overrides the speeds (task 口径:采集器 3s 平滑
-// 仅展示层,趋势图用真实点). Nil smoothed values keep the engine-reported
-// ones — never fabricated.
+// line: never fabricate; unavailable ≠ idle). Online → D's live state with
+// the collector-layer corrections below (v1.0.3 §3/§4/§5):
+//   - decode = 最新原始采样（引擎 2s 窗口聚合）—— Smoothed() 覆盖已取消，
+//     KPI 与环最新非 nil 点同 tick 同源（§3 口径统一）;
+//   - 仅预填充（无解码槽位 + live.phase=prefill）→ decode=0、state=prefill
+//     （标签 预填充）+ prefill 实际值（§5）;
+//   - 在线确认空闲 → decode=0（D 的 rule-G 兜底，标签 空闲）;
+//   - 数据缺失 → nil（D 的 unavailable，绝不伪装空闲）。
 func (c *BasaltCollector) LiveState() model.LiveState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -444,23 +443,51 @@ func (c *BasaltCollector) liveStateLocked() model.LiveState {
 		return model.LiveState{State: model.PhaseUnavailable}
 	}
 	st := c.eng.Live()
-	dec, pre := c.eng.Smoothed(time.Now())
-	if dec != nil {
-		st.DecodeTokS = dec
-	}
-	if pre != nil {
-		st.PrefillTokS = pre
-	}
-	// §3.10 prefill suppression: the engine reports live.phase="prefill"
-	// while no decode has started yet. D's rule-G fallback renders idle 0
-	// tok/s for any online engine with a live section — during prefill that
-	// 0 would be a fabricated decode speed, so the display layer drops it to
-	// null (scenario 4 口径). live.state alone cannot detect this: engines
-	// report state="generating" + phase="prefill" (hence liveHints.phase).
-	if c.hints.phase == "prefill" {
-		st.DecodeTokS = nil
+	// §4 多并发 prefill 抑制：按解码槽位数判定（/slots 活动列表计数），
+	// 不再仅凭 phase=prefill 清空全局 decode——A 生成 100 + B 生成 80 +
+	// C 预填充 + D 排队时，live.phase 可能仍报 "prefill"，但解码槽位 >0，
+	// 全局 decode（引擎 live.tok_s 本即全局聚合）必须保留。
+	// 仅当确无解码槽位且引擎自报 phase=prefill 时才按「仅预填充」渲染：
+	// decode=0（标签 预填充），state 同步为 prefill（§5 状态语义）。
+	if c.decodeSlotsLocked() == 0 && c.hints.phase == "prefill" {
+		st.DecodeTokS = model.F64(0)
+		st.State = model.PhasePrefill
 	}
 	return st
+}
+
+// decodeSlotsLocked counts the ACTIVE DECODING slots from the /slots-derived
+// active list (v1.0.3 §4: the slot/request list is the count authority).
+// Queued and prefill-only requests do not count. Before the first successful
+// /slots poll the list is empty → 0 (the live.phase hint then carries the
+// prefill-only signal through the rule above).
+func (c *BasaltCollector) decodeSlotsLocked() int {
+	n := 0
+	for _, r := range c.slotsActive {
+		if r.Phase == model.PhaseDecoding {
+			n++
+		}
+	}
+	return n
+}
+
+// liveSnapshotLocked builds the live block of a throughput event (v1.0.3
+// 契约 §2): the corrected liveStateLocked snapshot + the concurrency anchors
+// (queued ← live.queued, running ← engine.running via Concurrency; null when
+// the engine does not report them — never a fabricated 0). Caller holds c.mu.
+func (c *BasaltCollector) liveSnapshotLocked(now time.Time) model.LiveSnapshot {
+	live := c.liveStateLocked()
+	snap := model.LiveSnapshot{
+		State:       live.State,
+		DecodeTokS:  live.DecodeTokS,
+		PrefillTokS: live.PrefillTokS,
+		Queued:      live.Queued,
+	}
+	if st := c.enrichedStatusLocked(now); st.Concurrency != nil {
+		r := st.Concurrency.Running
+		snap.Running = &r
+	}
+	return snap
 }
 
 // Today implements collector.Collector: monitor.db same-day aggregate via

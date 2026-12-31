@@ -255,14 +255,18 @@ func TestScenario04_PrefillPhase(t *testing.T) {
 	if reqs[0].InputTokens != 2048 {
 		t.Errorf("InputTokens = %d, want 2048", reqs[0].InputTokens)
 	}
-	// §3.6/D: prefill speed observable via live.prefill_tok_s_mean; the decode
-	// rate must stay null during prefill (never fabricated).
+	// §3.6/D: prefill speed observable via live.prefill_tok_s_mean.
+	// v1.0.3 §5 状态语义：仅预填充（无解码槽位 + phase=prefill）→
+	// decode=0（标签 预填充）+ prefill 实际值；环点 decode 为 gap（nil）。
 	live := c.LiveState()
 	if live.PrefillTokS == nil || absF(*live.PrefillTokS-5000.0) > 0.001 {
 		t.Errorf("LiveState.PrefillTokS = %v, want 5000 (§3.6)", derefF(live.PrefillTokS))
 	}
-	if live.DecodeTokS != nil {
-		t.Errorf("LiveState.DecodeTokS = %v during prefill, want nil (§3.10)", *live.DecodeTokS)
+	if live.DecodeTokS == nil || absF(*live.DecodeTokS) > 0.001 {
+		t.Errorf("LiveState.DecodeTokS = %v during prefill-only, want 0 (§5: 标签 预填充)", derefF(live.DecodeTokS))
+	}
+	if live.State != model.PhasePrefill {
+		t.Errorf("LiveState.State = %q during prefill-only, want prefill (§5 标签)", live.State)
 	}
 	assertNoPrivacyViolations(t, fe)
 }

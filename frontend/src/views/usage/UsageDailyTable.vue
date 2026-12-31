@@ -59,12 +59,12 @@ const columns = [
   { key: 'date', title: '日期', align: 'left' as const, width: '110px' },
   { key: 'input_tokens', title: '输入', align: 'right' as const, numeric: true },
   { key: 'output_tokens', title: '输出', align: 'right' as const, numeric: true },
-  { key: 'cached_tokens', title: '缓存', align: 'right' as const, numeric: true },
-  { key: 'cache_hit_rate', title: '命中率', align: 'right' as const, numeric: true },
-  { key: 'total_tokens', title: '总 Token', align: 'right' as const, numeric: true },
+  { key: 'cached_tokens', title: '缓存复用', align: 'right' as const, numeric: true },
+  { key: 'cache_hit_rate', title: '缓存命中率', align: 'right' as const, numeric: true },
+  { key: 'total_tokens', title: '总用量', align: 'right' as const, numeric: true },
   { key: 'requests', title: '请求数', align: 'right' as const, numeric: true },
   { key: 'avg_decode_tok_s', title: '平均生成速度', align: 'right' as const, numeric: true },
-  { key: 'completeness', title: '完整性', align: 'left' as const, width: '96px' },
+  { key: 'completeness', title: '统计状态', align: 'left' as const, width: '96px' },
 ]
 
 let seq = 0
@@ -174,7 +174,7 @@ const expandedGaps = computed<UsageGap[]>(() => {
 })
 
 function gapRange(g: UsageGap): string {
-  const start = g.start_ts && g.start_ts > 0 ? fmtFullDateTime(g.start_ts) : '时间不可得'
+  const start = fmtFullDateTime(g.start_ts)
   const end = g.end_ts && g.end_ts > 0 ? fmtFullDateTime(g.end_ts) : '持续中'
   return `${start} ~ ${end}`
 }
@@ -243,7 +243,7 @@ triggerLoad()
           <button type="button" class="btn btn-ghost gap-close" @click="expandedDay = null">收起</button>
         </div>
         <p v-if="!props.gapsAvailable" class="gap-note">
-          缺口明细暂不可得:后端尚未提供 usage/status 端点(该日标记为「部分」表示存在时间缺口,缺口期间的请求无法恢复)
+          暂无统计数据(该日标记为「部分」表示存在时间缺口,缺口期间的请求无法恢复)
         </p>
         <p v-else-if="expandedGaps.length === 0" class="gap-note">
           该日暂无缺口记录(标记为「部分」表示存在时间缺口;缺口明细来自监控自身日志,可能不全)
@@ -268,7 +268,7 @@ triggerLoad()
         <article v-for="r in rows" :key="r.date" class="day-card">
           <div class="row row-1">
             <span class="day-date">{{ r.date }}</span>
-            <span class="day-total" :title="formatExactInteger(r.total_tokens)">总 {{ formatExactInteger(r.total_tokens) }}</span>
+            <span class="day-total" :title="formatExactInteger(r.total_tokens)">总用量 {{ formatExactInteger(r.total_tokens) }}</span>
           </div>
           <div class="row">
             <span class="kv">
@@ -280,13 +280,13 @@ triggerLoad()
               <b :title="formatExactInteger(r.output_tokens)">{{ formatExactInteger(r.output_tokens) }}</b>
             </span>
             <span class="kv">
-              <i>缓存</i>
+              <i>缓存复用</i>
               <b :title="formatExactInteger(r.cached_tokens)">{{ formatExactInteger(r.cached_tokens) }}</b>
             </span>
           </div>
           <div class="row">
             <span class="kv">
-              <i>命中率</i>
+              <i>缓存命中率</i>
               <b>{{ formatPercentFromRatio(r.cache_hit_rate) }}</b>
             </span>
             <span class="kv">
@@ -317,7 +317,7 @@ triggerLoad()
           </div>
           <!-- 移动:卡片内联展开缺口明细 -->
           <template v-if="expandedDay === r.date">
-            <p v-if="!props.gapsAvailable" class="gap-note">缺口明细暂不可得:后端尚未提供 usage/status 端点</p>
+            <p v-if="!props.gapsAvailable" class="gap-note">暂无统计数据(缺口明细不可得)</p>
             <p v-else-if="expandedGaps.length === 0" class="gap-note">该日暂无缺口记录(明细来自监控自身日志,可能不全)</p>
             <ul v-else class="gap-list">
               <li v-for="g in expandedGaps" :key="g.id" class="gap-item">

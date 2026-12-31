@@ -20,6 +20,11 @@ export function useOverviewData() {
     throughput,
     status,
     errorMessage,
+    // 独立时间戳(契约 v1.0.3 §3):新鲜度判定经 useFreshness 消费,此处透出备查。
+    engineStateAt,
+    lastLiveSampleAt,
+    requestsAt,
+    hardwareAt,
   } = storeToRefs(store)
 
   /** 引擎在线(SSE engine 事件驱动;离线→恢复自动反映)。 */
@@ -49,6 +54,10 @@ export function useOverviewData() {
     throughput,
     status,
     errorMessage,
+    engineStateAt,
+    lastLiveSampleAt,
+    requestsAt,
+    hardwareAt,
     engineOnline,
     statsIncomplete,
     // 动作

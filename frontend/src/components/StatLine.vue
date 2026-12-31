@@ -37,6 +37,8 @@ withDefaults(
   display: flex;
   align-items: baseline;
   gap: 4px;
+  min-width: 0; /* 长值/窄列不撑破格子(spec §3/§4) */
+  flex-wrap: wrap; /* 超窄屏(320)单位换行到次行,数值本身不断裂 */
 }
 .value {
   font-size: var(--fs-hero);
@@ -44,6 +46,7 @@ withDefaults(
   font-variant-numeric: tabular-nums;
   color: var(--text-1);
   line-height: 1.2;
+  white-space: nowrap; /* 紧凑档数值(≤8 字符)保持单行,避免「693.63 / M」式断裂 */
 }
 .value.ok {
   color: var(--ok);

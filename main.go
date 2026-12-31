@@ -46,6 +46,7 @@ func main() {
 }
 
 func run() error {
+	applyInstanceSuffix()
 	// Single-instance gate BEFORE anything binds or opens a window. A second
 	// launch raises the first instance's window and exits 0 without touching
 	// the port, the databases or NVML.
@@ -144,6 +145,16 @@ var (
 	activateEventName       = "Local\\TokenMonitor.Activate"
 	activatedEventName      = "Local\\TokenMonitor.Activated"
 )
+
+// 开发/测试并行实例:设置 TM_INSTANCE 后缀时,单实例三件套加后缀隔离
+// (并发代理各自起后端互不抢锁;生产启动不设该变量,行为不变)。
+func applyInstanceSuffix() {
+	if s := os.Getenv("TM_INSTANCE"); s != "" {
+		singleInstanceMutexName += "-" + s
+		activateEventName += "-" + s
+		activatedEventName += "-" + s
+	}
+}
 
 const (
 	errorAlreadyExists = 183 // ERROR_ALREADY_EXISTS

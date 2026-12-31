@@ -1,11 +1,11 @@
 <script setup lang="ts">
-// 硬件采集状态条 — 冻结 §4/§D3/§D7):仅真实模式渲染(SystemStatus.status 非空;
+// 硬件采集状态条:仅真实模式渲染(SystemStatus.status 非空;
 // demo 模式后端置 nil → 父级不渲染本组件,两源不混)。
-// 内容:三子系统状态点(GPU=NVML / CPU / 内存,§D7 各自独立可降级)+ 最近错误(last_error,
-// ellipsis+title)+ 采集元信息(间隔/最近采样/次数)+「重新检测」按钮 → 父级 reinitSystem()
-// (§D11:只刷新 status,不清历史曲线)。
+// 内容:三子系统状态点(GPU / CPU / 内存,各自独立可降级;正常态不加说明文字,
+// 异常态 title 给出简洁原因)+ 最近错误(last_error,ellipsis+title)
+// + 采集间隔 +「重新检测」按钮 → 父级 reinitSystem()(只刷新 status,不清历史曲线)。
+// 采样时间由页脚「硬件数据采集于」统一展示,本条不重复。
 import StatusDot from '@/components/StatusDot.vue'
-import { fmtTime } from '@/utils/format'
 import type { HardwareStatusInfo } from '@/api/types'
 
 defineProps<{
@@ -20,16 +20,13 @@ defineEmits<{ reinit: [] }>()
 <template>
   <div class="hw-status" role="status">
     <div class="hw-status-dots">
-      <span
-        class="hw-status-item"
-        :title="status.nvml_available ? 'NVML 可用,GPU 采集中' : 'NVML 不可用:GPU 列表为空(可重新检测)'"
-      >
+      <span class="hw-status-item" :title="status.nvml_available ? undefined : '未获取到 GPU 数据,可重新检测'">
         <StatusDot :state="status.nvml_available ? 'online' : 'offline'" label="GPU" />
       </span>
-      <span class="hw-status-item" :title="status.cpu_ok ? 'CPU 采样正常' : 'CPU 子系统采样失败(其余照常)'">
+      <span class="hw-status-item" :title="status.cpu_ok ? undefined : 'CPU 数据采样失败'">
         <StatusDot :state="status.cpu_ok ? 'online' : 'offline'" label="CPU" />
       </span>
-      <span class="hw-status-item" :title="status.mem_ok ? '内存采样正常' : '内存子系统采样失败(其余照常)'">
+      <span class="hw-status-item" :title="status.mem_ok ? undefined : '内存数据采样失败'">
         <StatusDot :state="status.mem_ok ? 'online' : 'offline'" label="内存" />
       </span>
     </div>
@@ -39,8 +36,7 @@ defineEmits<{ reinit: [] }>()
     </p>
 
     <div class="hw-status-meta">
-      <span v-if="status.last_sample_at">最近采样 {{ fmtTime(status.last_sample_at) }}</span>
-      <span>间隔 {{ status.interval_ms }}ms · 已采样 {{ status.samples }} 次</span>
+      <span>间隔 {{ status.interval_ms }}ms</span>
       <button type="button" class="btn btn-secondary" :disabled="busy" @click="$emit('reinit')">
         {{ busy ? '重新检测…' : '重新检测' }}
       </button>

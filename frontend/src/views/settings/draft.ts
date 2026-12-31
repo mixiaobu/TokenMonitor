@@ -111,7 +111,8 @@ export const isDirty = computed((): boolean => {
 })
 
 export function validateIntervalMs(ms: number, label: string): string | undefined {
-  if (!Number.isInteger(ms) || ms < 250 || ms > 60000) return `${label}范围:250–60000 毫秒`
+  // UI 以秒显示/输入,错误文案同样用秒(与控件一致,不暴露内部毫秒口径)。
+  if (!Number.isInteger(ms) || ms < 250 || ms > 60000) return `${label}范围:0.25–60 秒`
   return undefined
 }
 
@@ -198,7 +199,7 @@ export async function saveAll(): Promise<void> {
     useToast().success('设置已保存')
     engineDraft.value.apiKey = '' // 已持久化,清空输入
     if (res.restart_required) restartNote.value = res.note || '部分设置将在下次启动时生效'
-    else if (res.note) restartNote.value = res.note // 如「采集器已按新设置重建」
+    else if (res.note) restartNote.value = res.note // 如「采集设置已生效」
     // 用服务端回写值重置草稿(消除舍入/规范化差异)
     if (store.settings) syncDraftFromSettings(store.settings)
   } else {

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-// 统一保存操作条 — Phase 1.5 §8:全页一致的单入口保存(底部 sticky)。
-// 规则:未修改禁用;修改后提示「存在未保存内容」;校验失败禁用;远程受限整体禁用。
+// 统一保存操作条:全页一致的单入口保存(底部 sticky)。
+// 规则:未修改不常驻展示;修改后展示「存在未保存内容」+ 保存按钮;校验失败禁用保存;
+// 保存出错/需重启提示时保持展示;远程受限整体禁用。
 // 主题即时生效不入本条;测试连接独立于本条(引擎分区 actions)。
-// 移动端 bottom 避开底部导航(--mobnav-h + safe-area),spec §8「保存条不遮底部导航」。
+// 移动端 bottom 避开底部导航(--mobnav-h + safe-area),保存条不遮底部导航。
 import { computed } from 'vue'
 import {
   isDirty,
@@ -18,6 +19,11 @@ defineProps<{
   disabled?: boolean
 }>()
 
+// 未修改且无错误/无保存后提示 → 不常驻展示(修改后才出现保存操作与状态)。
+const visible = computed(
+  () => isDirty.value || hasErrors.value || saving.value || saveError.value !== null || restartNote.value !== null,
+)
+
 const hintText = computed(() => {
   if (hasErrors.value) return '存在校验错误,请修正后再保存'
   if (isDirty.value) return '存在未保存内容'
@@ -30,7 +36,7 @@ const saveDisabled = computed(
 </script>
 
 <template>
-  <div class="save-bar">
+  <div v-if="visible" class="save-bar">
     <div class="save-bar-inner">
       <div class="save-bar-text">
         <span class="save-hint" :class="{ dirty: isDirty && !hasErrors }">

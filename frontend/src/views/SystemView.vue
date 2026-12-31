@@ -2,10 +2,12 @@
 // 系统页:N 个 GPU Section(v-for,key 优先 UUID,不硬编码卡数;参数网格 + 内嵌双图表)
 // + CPU/内存 Section(桌面宽屏左右并排、移动上下堆叠;使用率条 + 180px 内嵌趋势图)
 // + 硬件采集状态条(HwStatusBar:三子系统点 + 「重新检测」→ reinitSystem,不清曲线)。
+// 历史趋势时间范围由本页顶部单一控件控制(5m/15m/1h),下发到各 Section。
 // 数据流:engine store 的 system(SSE system/snapshot 驱动,全应用唯一连接,响应式);
 // store 未就绪时本页 REST 种子拉取一次兜底(不重复建连)。
 import { computed, onMounted, ref } from 'vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import { ApiError, getSystem, reinitSystem } from '@/api/client'
 import { useEngineStore } from '@/stores/engine'
 import { useToast } from '@/composables/useToast'
@@ -16,6 +18,7 @@ import GpuSection from './system/GpuSection.vue'
 import CpuSection from './system/CpuSection.vue'
 import MemSection from './system/MemSection.vue'
 import HwStatusBar from './system/HwStatusBar.vue'
+import { WINDOW_OPTIONS, type TrendWindow } from './system/trend-utils'
 
 const engineStore = useEngineStore()
 const toast = useToast()
@@ -48,6 +51,12 @@ onMounted(() => {
 
 const system = computed<SystemStatus | null>(() => engineStore.system ?? seed.value)
 
+// ---- 统一时间范围(顶部单一控制,作用于 GPU/CPU/内存全部历史趋势图)----
+const win = ref<TrendWindow>('15m')
+function onWin(v: string | number): void {
+  if (v === '5m' || v === '15m' || v === '1h') win.value = v
+}
+
 // ---- 重新检测(§D11/§4):POST /api/v1/system/reinit;只合并 status,不动历史曲线 ----
 const reinitBusy = ref(false)
 async function onReinit(): Promise<void> {
@@ -74,7 +83,7 @@ async function onReinit(): Promise<void> {
 
 <template>
   <div class="system-page">
-    <PageHeader title="系统" subtitle="不可得项以 — 显示" />
+    <PageHeader title="系统" />
 
     <p v-if="seedError" class="load-error">
       {{ seedError }}
@@ -92,9 +101,19 @@ async function onReinit(): Promise<void> {
         @reinit="onReinit"
       />
 
-      <p v-if="system.gpus?.length === 0" class="gpu-empty" title="硬件采集未接入、NVML 不可用或当前主机无可用 GPU">
-        暂未采集到 GPU 数据
+      <p v-if="system.gpus?.length === 0" class="gpu-empty">
+        未检测到 GPU
       </p>
+
+      <div class="win-row">
+        <span class="win-label">时间范围</span>
+        <SegmentedControl
+          :options="WINDOW_OPTIONS"
+          :model-value="win"
+          aria-label="历史时间窗口"
+          @update:model-value="onWin"
+        />
+      </div>
 
       <div class="blocks">
         <!-- N 个 GPU Section:key 优先 UUID(身份主键),旧后端缺 UUID 时以 index 兜底 -->
@@ -104,11 +123,12 @@ async function onReinit(): Promise<void> {
           :gpu="g"
           :system="system"
           :stale="hardwareStale"
+          :win="win"
         />
         <!-- CPU + 内存:桌面宽屏(≥1024)左右并排,移动/中宽上下 -->
         <div class="cpu-mem-row">
-          <CpuSection :system="system" :stale="hardwareStale" />
-          <MemSection :system="system" :stale="hardwareStale" />
+          <CpuSection :system="system" :stale="hardwareStale" :win="win" />
+          <MemSection :system="system" :stale="hardwareStale" :win="win" />
         </div>
       </div>
 
@@ -120,6 +140,18 @@ async function onReinit(): Promise<void> {
 <style scoped>
 .hw-status-bar {
   margin-bottom: var(--sp-4);
+}
+.win-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--sp-4);
+  min-width: 0;
+}
+.win-label {
+  font-size: var(--fs-aux);
+  color: var(--text-2);
 }
 .blocks {
   display: flex;

@@ -1,7 +1,10 @@
-// 数据新鲜度判定(契约 v1.0.2 §7)——引擎/硬件两类独立判定;用量事件驱动天然新鲜,不判定。
+// 数据新鲜度判定(契约 v1.0.3 §3)——按子系统独立判定;用量事件驱动天然新鲜,不判定。
 // 规则:now − 最近采样 > 3 × 采集间隔 且下限 5s → 该子系统实时动态值不可用(「—」语汇),
 // 历史累计保留,其他子系统不受影响。单次失败不翻转(须持续超阈值);新数据到达立即恢复
 // (computed 依赖 store 的采样时间戳 ref,事件驱动重算)。
+// v1.0.3 §2 根因:实时吞吐新鲜度以 lastLiveSampleAt(吞吐采样节奏)判定——引擎状态事件
+// 仅在状态迁移时发射,若按引擎事件到达时刻判定,「状态没变但采样正常」会被误判过期。
+// SSE ping 心跳为注释行,EventSource 不派发处理器,故不更新任何时间戳。
 // 判定 tick 用应用级单例 useNowTick(1s;页面隐藏停表,恢复可见立即对齐)。
 import { computed, type ComputedRef } from 'vue'
 import { useEngineStore } from '@/stores/engine'
@@ -33,10 +36,13 @@ export function isSampleStale(
 }
 
 export interface FreshnessState {
-  /** 引擎实时动态值过期(engine 事件节奏停摆;引擎离线时由既有离线语汇承载)。 */
-  engineStale: ComputedRef<boolean>
-  /** 硬件实时动态值过期(SystemStatus.collected_at / status.last_sample_at 停摆)。 */
+  /** 实时吞吐过期(lastLiveSampleAt 停摆;引擎离线由既有离线语汇承载,不在此判定)。 */
+  liveStale: ComputedRef<boolean>
+  /** 硬件实时动态值过期(hardwareAt 停摆;采集器存活信号 collected_at 驱动)。 */
   hardwareStale: ComputedRef<boolean>
+  /** 活动请求列表久未变化(requestsAt 停摆;requests 事件按变化驱动,
+   *  空闲期长时间无事件属正常——UI 不据此门控,空态/离线语汇承载)。 */
+  requestsStale: ComputedRef<boolean>
 }
 
 /** 应用级新鲜度判定(组件作用域内自动随 useNowTick 引用计数停表)。 */
@@ -44,28 +50,27 @@ export function useFreshness(): FreshnessState {
   const store = useEngineStore()
   const now = useNowTick()
 
-  const engineStale = computed<boolean>(() =>
-    isSampleStale(
-      store.lastEngineEventAt,
-      now.value,
-      store.engineIntervalMs,
-      DEFAULT_ENGINE_INTERVAL_MS,
-    ),
-  )
+  // 实时吞吐(契约 v1.0.3 §3):采样节奏为准——lastLiveSampleAt 由每个 throughput
+  // 事件推进(相同数值连续采样仍推进,值不变≠过期;采样恢复立即解除过期)。
+  // 从未采样(0,旧后端/无 metrics)→ 回退引擎状态事件时刻;两者皆 0 → 加载态不判过期。
+  const liveStale = computed<boolean>(() => {
+    const at = store.lastLiveSampleAt > 0 ? store.lastLiveSampleAt : store.engineStateAt
+    return isSampleStale(at, now.value, store.engineIntervalMs, DEFAULT_ENGINE_INTERVAL_MS)
+  })
 
-  const hardwareStale = computed<boolean>(() => {
-    const sys = store.system
-    if (!sys) return false
-    // 双时间戳取较新者:collected_at 为快照时间,status.last_sample_at 为采集器节奏
-    // (旧后端 collected_at 可能滞后;任一推进即视为有采样)。
-    const last = Math.max(sys.collected_at ?? 0, sys.status?.last_sample_at ?? 0)
-    return isSampleStale(
-      last,
+  const hardwareStale = computed<boolean>(() =>
+    isSampleStale(
+      store.hardwareAt,
       now.value,
       store.hardwareIntervalMs,
       DEFAULT_HARDWARE_INTERVAL_MS,
-    )
-  })
+    ),
+  )
 
-  return { engineStale, hardwareStale }
+  // 活动请求:借用引擎采集间隔作节奏参考(requests 事件随引擎轮询的槽位变化发射)。
+  const requestsStale = computed<boolean>(() =>
+    isSampleStale(store.requestsAt, now.value, store.engineIntervalMs, DEFAULT_ENGINE_INTERVAL_MS),
+  )
+
+  return { liveStale, hardwareStale, requestsStale }
 }

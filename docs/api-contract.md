@@ -79,6 +79,22 @@ export interface Overview {
 
 export interface ThroughputPoint { ts: number; decode_tok_s: number | null; prefill_tok_s: number | null; }
 
+// v1.0.3 契约 §2:SSE throughput 事件载荷(REST/快照仍用 ThroughputPoint)。
+export interface ThroughputEvent {
+  ts: number;                       // 环点时间戳(unix ms)
+  decode_tok_s: number | null;      // 无活动解码槽位(空闲/仅预填充)→ null(图表断线)
+  prefill_tok_s: number | null;
+  sampled_at: number;               // 本 tick 采样完成时刻(unix ms,恒 = ts;心跳不参与)
+  live: LiveSnapshot;               // 采集器 liveStateLocked 修正后快照
+}
+export interface LiveSnapshot {
+  state: Phase;                     // decoding/prefill/completed/waiting/unavailable
+  decode_tok_s: number | null;      // 在线确认空闲=0;仅预填充=0;离线/数据缺失=null(—)
+  prefill_tok_s: number | null;
+  queued: number | null;            // live.queued;null=未上报
+  running: number | null;           // engine.running;null=不支持
+}
+
 export interface UsageSummary {
   range: string; from: string; to: string;
   total_tokens: number; input_tokens: number; output_tokens: number; cached_tokens: number;
@@ -217,7 +233,7 @@ data: {"engine":EngineStatus,"requests":RequestInfo[],"system":SystemStatus,"tod
 |---|---|---|
 | `engine` | `EngineStatus` | 在线状态/并发/模型变化 |
 | `requests` | `{"items":RequestInfo[]}` | 请求列表变化(新请求/阶段推进/完成) |
-| `throughput` | `ThroughputPoint` | 每秒一条;生成中发实际值,**空闲发 0 值**(图表显示零吞吐基线),引擎断线时段**不发点**(前端画缺口,不伪造为零) |
+| `throughput` | `ThroughputEvent` | 每秒一条;有活动解码槽位发最新真实采样,**空闲/仅预填充发 decode=null**(图表断线,不画 0;prefill 有值照填),引擎断线/无 metrics 时段**不发点**(自然断)。附 `sampled_at`(采样完成时刻,值不变也前进)与 `live` 快照(KPI 口径,与环解耦:在线空闲→0、离线→—),v1.0.3 契约 §2 |
 | `system` | `SystemStatus` | 每个 hardware_interval |
 | `settings_changed` | `{"settings":Settings}` | 设置保存成功 |
 
@@ -266,7 +282,7 @@ export interface StreamHandlers {
   onSnapshot?: (d: {engine:EngineStatus; requests:RequestInfo[]; system:SystemStatus; today:TodayStats; live:LiveState; throughput:ThroughputPoint[]}) => void;
   onEngine?: (d: EngineStatus) => void;
   onRequests?: (d: {items:RequestInfo[]}) => void;
-  onThroughput?: (d: ThroughputPoint) => void;
+  onThroughput?: (d: ThroughputEvent) => void;   // v1.0.3 §2:环点+sampled_at+live 快照
   onSystem?: (d: SystemStatus) => void;
   onSettingsChanged?: (d: {settings:Settings}) => void;
 }

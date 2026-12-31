@@ -66,9 +66,6 @@ type Server struct {
 
 	onAddrChange func(oldAddr, newAddr string)
 	onRelisten   func(newAddr string)
-	// onRelistened is an internal hook installed by New: keeps the API
-	// layer's loopback latency probe pointed at the CURRENT port.
-	onRelistened func(newAddr string)
 }
 
 // relistenDrainGrace is the pause between broadcasting the relisten frame
@@ -131,27 +128,7 @@ func New(opts Options) (*Server, error) {
 		// Options.SSE. Explicit wiring (internal/app/app.go) wins.
 		opts.API.SSE = opts.SSE
 	}
-	origProbeURL := opts.API.ProbeURL
 	h := api.New(opts.API)
-	if origProbeURL != "" {
-		// Keep the loopback latency probe on the CURRENT port: after a
-		// successful Relisten the port baked into ProbeURL is stale. Probe
-		// the NEW bind's canonical base (baseURLFromAddr): wildcard binds
-		// keep probing 127.0.0.1 (unchanged behavior); a specific bind IP
-		// (e.g. 192.168.102.5) probes THAT address instead of a 127.0.0.1
-		// that is not bound at all.
-		s.onRelistened = func(newAddr string) {
-			base := baseURLFromAddr(newAddr)
-			if base == "" {
-				if _, port, err := net.SplitHostPort(newAddr); err == nil {
-					base = "http://127.0.0.1:" + port
-				}
-			}
-			if base != "" {
-				h.SetProbeURL(base + "/api/v1/health")
-			}
-		}
-	}
 
 	// REST routes (contract §1).
 	h.Register(mux)
@@ -302,9 +279,6 @@ func (s *Server) Relisten(addr string) error {
 	}
 	if s.onRelisten != nil {
 		s.onRelisten(newAddr)
-	}
-	if s.onRelistened != nil {
-		s.onRelistened(newAddr)
 	}
 
 	// Drain the old generation. oldLis may be nil only if Relisten somehow
