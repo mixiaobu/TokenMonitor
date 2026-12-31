@@ -111,6 +111,7 @@ jobs:
       # Playwright 需安装 chromium 浏览器二进制（quality 质量门不含 e2e）。
       - name: Install Playwright chromium
         shell: pwsh
+        working-directory: frontend # pnpm exec 需在包目录执行（仓库根无 package.json）
         run: pnpm.cmd exec playwright install chromium
 
       - name: Component e2e (v102 components + perf final)
