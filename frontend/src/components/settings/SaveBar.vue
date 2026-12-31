@@ -61,7 +61,7 @@ const saveDisabled = computed(
 .save-bar {
   position: sticky;
   bottom: var(--sp-4); /* 桌面悬浮于内容底部 */
-  z-index: 20;
+  z-index: var(--z-savebar);
   margin-top: var(--sp-5);
 }
 .save-bar-inner {

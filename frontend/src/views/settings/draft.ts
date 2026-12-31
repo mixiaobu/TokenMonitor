@@ -1,4 +1,4 @@
-// 设置页统一草稿状态:引擎/采集/网络三组控件绑定到这里的草稿,底部操作条单入口保存;
+// 设置页统一草稿状态:引擎/采集/网络/桌面行为四组控件绑定到这里的草稿,底部操作条单入口保存;
 // 主题走 store.setTheme 即时生效,不入草稿。
 // 规则:未修改 → 保存禁用;修改后 → 「存在未保存内容」;校验失败 → 保存禁用并内联报错。
 // 远程受限(remoteLimited)时除外观外全部禁用,保存条同样禁用。
@@ -35,6 +35,13 @@ export interface NetworkDraft {
   bindAddress: string
 }
 
+export interface DesktopDraft {
+  /** 关闭窗口时收起到托盘(默认开)。 */
+  closeToTray: boolean
+  /** 启动时最小化到托盘(默认关)。 */
+  startMinimized: boolean
+}
+
 export const engineDraft = ref<EngineDraft>({ baseUrl: '', apiKey: '' })
 export const collectionDraft = ref<CollectionDraft>({
   engineIntervalMs: 1000,
@@ -47,6 +54,7 @@ export const collectionDraft = ref<CollectionDraft>({
   slotsCustom: false,
 })
 export const networkDraft = ref<NetworkDraft>({ lanEnabled: true, port: '', bindAddress: '0.0.0.0' })
+export const desktopDraft = ref<DesktopDraft>({ closeToTray: true, startMinimized: false })
 
 export const draftInited = ref(false)
 export const saving = ref(false)
@@ -76,6 +84,10 @@ export function syncDraftFromSettings(s: Settings): void {
     lanEnabled: s.network.lan_enabled,
     port: String(s.network.port),
     bindAddress: s.network.bind_address,
+  }
+  desktopDraft.value = {
+    closeToTray: s.desktop.close_to_tray,
+    startMinimized: s.desktop.start_minimized,
   }
   draftInited.value = true
   saveError.value = null
@@ -107,6 +119,9 @@ export const isDirty = computed((): boolean => {
   if (n.bindAddress !== s.network.bind_address) return true
   const p = portNumber()
   if (!Number.isNaN(p) && p !== s.network.port) return true
+  const d = desktopDraft.value
+  if (d.closeToTray !== s.desktop.close_to_tray) return true
+  if (d.startMinimized !== s.desktop.start_minimized) return true
   return false
 })
 
@@ -190,6 +205,10 @@ export async function saveAll(): Promise<void> {
       lan_enabled: networkDraft.value.lanEnabled,
       port: portNumber(),
       bind_address: networkDraft.value.bindAddress,
+    },
+    desktop: {
+      close_to_tray: desktopDraft.value.closeToTray,
+      start_minimized: desktopDraft.value.startMinimized,
     },
   }
   patch.engine = enginePatch

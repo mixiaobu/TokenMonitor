@@ -46,6 +46,17 @@ type Options struct {
 	// (newAddr only). When both are set, OnAddrChange runs first, then
 	// OnRelisten. app.go only needs one of them.
 	OnRelisten func(newAddr string)
+	// WindowState, when set, backs GET /api/v1/debug/window (v1.0.4
+	// verification infra): it reports the desktop window state machine —
+	// state is "visible" or "hidden", minimized is the Win32 minimized flag.
+	// nil → the endpoint answers the placeholder {"state":"unknown"}.
+	WindowState func() (state string, minimized bool)
+	// WindowControl, when set, backs POST /api/v1/debug/window: it applies
+	// "show" / "hide" / "toggle" to the desktop window and returns whether
+	// the action was applied (false = rejected, e.g. window exiting).
+	// nil → the endpoint answers HTTP 501. Loopback-only, like the other
+	// state-changing routes.
+	WindowControl func(action string) bool
 }
 
 // Server wraps http.Server plus its mux.
@@ -66,6 +77,10 @@ type Server struct {
 
 	onAddrChange func(oldAddr, newAddr string)
 	onRelisten   func(newAddr string)
+
+	// v1.0.4 runtime-debug injections (Options.WindowState/WindowControl).
+	windowState   func() (state string, minimized bool)
+	windowControl func(action string) bool
 }
 
 // relistenDrainGrace is the pause between broadcasting the relisten frame
@@ -106,10 +121,12 @@ func New(opts Options) (*Server, error) {
 			Handler:           handler,
 			ReadHeaderTimeout: 10 * time.Second,
 		},
-		lis:          opts.Listener,
-		addr:         opts.Addr,
-		onAddrChange: opts.OnAddrChange,
-		onRelisten:   opts.OnRelisten,
+		lis:           opts.Listener,
+		addr:          opts.Addr,
+		onAddrChange:  opts.OnAddrChange,
+		onRelisten:    opts.OnRelisten,
+		windowState:   opts.WindowState,
+		windowControl: opts.WindowControl,
 	}
 
 	// Phase 5 task 4: wire the hot re-listen hooks the API layer needs
@@ -139,6 +156,11 @@ func New(opts Options) (*Server, error) {
 	// Gated debug endpoint (phase 5, Agent F): GET /api/v1/debug/stats,
 	// registered only when TOKENMONITOR_DEBUG=1 (debug.go).
 	registerDebug(mux, opts.SSE)
+
+	// Runtime debug endpoints (v1.0.4 verification, Agent E): always
+	// registered — GET /api/v1/debug/runtime + window state/control
+	// (runtime_debug.go).
+	registerRuntimeDebug(mux, s.windowState, s.windowControl)
 
 	// Static frontend + SPA fallback.
 	static := opts.StaticFS

@@ -85,7 +85,8 @@ type wsMonitorInfoW struct {
 
 // windowSession 持有一扇窗口的状态记忆会话。newWindowSession 创建;
 // Restore/Start 在 OnStartup(窗口已创建)里调用;Shutdown 在 OnBeforeClose
-// 里同步落盘并停轮询。全部方法线程安全、可重复调用、失败静默降级。
+// 里同步落盘并停轮询;隐藏收托再恢复显示时 Resume 重启轮询(v1.0.4 窗口
+// 状态机:隐藏只落盘不停记忆)。全部方法线程安全、可重复调用、失败静默降级。
 type windowSession struct {
 	path string // window-state.json 绝对路径
 
@@ -96,7 +97,6 @@ type windowSession struct {
 	pending  bool // 有未落盘的几何变化
 	stopped  bool
 	stopCh   chan struct{}
-	stopOnce sync.Once
 }
 
 // newWindowSession 只记录路径,不触碰 Win32(窗口尚未存在)。
@@ -324,18 +324,48 @@ func (ws *windowSession) Start() {
 }
 
 // Shutdown 停轮询并同步落盘当前几何(OnBeforeClose 调用,幂等)。
+// 用 stopped 标志而非 sync.Once:隐藏收托后 Resume 会重启会话,Once 不可复用。
 func (ws *windowSession) Shutdown() {
-	ws.stopOnce.Do(func() {
-		ws.mu.Lock()
-		ws.stopped = true
-		hwnd := ws.hwnd
+	ws.mu.Lock()
+	if ws.stopped {
 		ws.mu.Unlock()
-		close(ws.stopCh)
-		if hwnd == 0 {
-			return
-		}
-		if st, ok := sample(hwnd); ok {
-			_ = saveWindowState(ws.path, st)
-		}
-	})
+		return
+	}
+	ws.stopped = true
+	hwnd := ws.hwnd
+	close(ws.stopCh)
+	ws.mu.Unlock()
+	if hwnd == 0 {
+		return
+	}
+	if st, ok := sample(hwnd); ok {
+		_ = saveWindowState(ws.path, st)
+	}
+}
+
+// IsMinimized 报告窗口当前是否最小化(IsIconic 语义,调试端点用)。
+// 未定位窗口(hwnd=0)时返回 false。
+func (ws *windowSession) IsMinimized() bool {
+	ws.mu.Lock()
+	hwnd := ws.hwnd
+	ws.mu.Unlock()
+	if hwnd == 0 {
+		return false
+	}
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	return iconic != 0
+}
+
+// Resume 在 Shutdown 之后重启轮询(窗口从托盘恢复显示时调用,幂等)。
+// 已定位过窗口(hwnd != 0)才恢复;未定位过说明窗口从未找到,恢复无意义。
+func (ws *windowSession) Resume() {
+	ws.mu.Lock()
+	if !ws.stopped || ws.hwnd == 0 {
+		ws.mu.Unlock()
+		return
+	}
+	ws.stopped = false
+	ws.stopCh = make(chan struct{})
+	ws.mu.Unlock()
+	ws.Start()
 }

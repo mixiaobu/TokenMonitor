@@ -79,6 +79,9 @@ func newStressEnv(t *testing.T) *stressEnv {
 	st, err := buildStack(Options{
 		Store:    store,
 		Listener: netListenerForTest(t),
+		// 压力套件的 demo 翻转/种子幂等断言依赖 mock.db,与正式路径
+		// (不置 DemoDB → 不开 mock.db)区分。
+		DemoDB: true,
 	})
 	if err != nil {
 		t.Fatalf("buildStack: %v", err)
@@ -621,6 +624,8 @@ func TestStackShutdownReleasesEverything(t *testing.T) {
 	st, err := buildStack(Options{
 		Store:    config.NewStore(dir),
 		Listener: netListenerForTest(t),
+		// 本测试断言 mock.db 与 monitor.db 双文件落盘,需要演示库。
+		DemoDB: true,
 	})
 	if err != nil {
 		t.Fatalf("buildStack: %v", err)
@@ -662,5 +667,44 @@ func TestStackShutdownReleasesEverything(t *testing.T) {
 	}
 	if delta := goroutines() - before; delta > 6 {
 		t.Errorf("goroutines after shutdown: %+d over baseline (leak?)", delta)
+	}
+}
+
+// TestStackProductionPathHasNoMockDB 验证正式路径(不置 DemoDB)不再创建
+// mock.db:临时目录里只有 monitor.db;demo_mode 补丁仍被接受(兼容保留),
+// 但没有演示库可切换,采集器保持 Basalt。
+func TestStackProductionPathHasNoMockDB(t *testing.T) {
+	dir := t.TempDir()
+	store := config.NewStore(dir)
+	if _, err := store.Load(); err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	st, err := buildStack(Options{
+		Store:    store,
+		Listener: netListenerForTest(t),
+	})
+	if err != nil {
+		t.Fatalf("buildStack: %v", err)
+	}
+	defer shutdownStack(st)
+	time.Sleep(200 * time.Millisecond) // 让首轮 prune/tick 落盘
+
+	if st.mockDB != nil {
+		t.Errorf("mockDB opened although DemoDB is not set")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "mock.db")); err == nil {
+		t.Errorf("mock.db should NOT exist on the production path")
+	} else if !os.IsNotExist(err) {
+		t.Errorf("stat mock.db: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "monitor.db")); err != nil {
+		t.Errorf("monitor.db should exist: %v", err)
+	}
+	// demo_mode 补丁兼容保留:200 接受且持久化,但无演示库 → 采集器不切换。
+	env := &stressEnv{st: st, dir: dir}
+	demo := true
+	env.put(t, model.SettingsPatch{DemoMode: &demo})
+	if s, code, _ := env.last(); code != http.StatusOK || !s.DemoMode {
+		t.Errorf("demo_mode patch: status %d, demo_mode %v", code, s.DemoMode)
 	}
 }

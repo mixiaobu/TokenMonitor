@@ -29,6 +29,8 @@ type SettingsNotifier interface {
 type Deps struct {
 	Cfg *config.Store
 	// DB is the demo database (mock.db) — queried when DemoMode=true.
+	// 正式栈仅在 Options.DemoDB 置位时打开 mock.db(测试/响应式服务器);
+	// 常规桌面路径为 nil——该路径 DemoMode 恒 false,所有读走 RealDB。
 	DB *storage.DB
 	// RealDB is the production database (monitor.db) — queried when
 	// DemoMode=false (phase 2 real Basalt mode). May be nil in phase-1 tests,
@@ -67,10 +69,15 @@ type Deps struct {
 // and via activeDB()).
 func (h *Handler) demoMode() bool { return h.deps.Cfg.DemoMode() }
 
-// activeDB returns the database matching the current data source: monitor.db
-// in real mode, mock.db in demo mode. Falls back to DB when RealDB is nil.
+// activeDB returns the database matching the current data source: mock.db in
+// demo mode, monitor.db in real mode. 正式栈 DemoMode 恒 false(本就走 RealDB);
+// DemoMode=true 且 DB 为 nil(防御:测试注入 DemoDB 后才可能翻转)时回退
+// RealDB。无 RealDB 的 phase-1 接线保持用 DB 服务两种模式。
 func (h *Handler) activeDB() *storage.DB {
-	if !h.demoMode() && h.deps.RealDB != nil {
+	if h.demoMode() && h.deps.DB != nil {
+		return h.deps.DB
+	}
+	if h.deps.RealDB != nil {
 		return h.deps.RealDB
 	}
 	return h.deps.DB
@@ -1012,10 +1019,11 @@ func (h *Handler) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	// Permission (contract §1 PUT /settings, enforced server-side): loopback
 	// clients may write everything; remote clients may only change
-	// appearance.theme.
+	// appearance.theme(desktop 等其余字段一律 403,桌面行为仅本机有意义)。
 	if !isLoopback(r) {
 		themeOnly := patch.Appearance != nil && patch.Appearance.Theme != nil &&
-			patch.Engine == nil && patch.Collection == nil && patch.Network == nil && patch.DemoMode == nil
+			patch.Engine == nil && patch.Collection == nil && patch.Network == nil &&
+			patch.DemoMode == nil && patch.Desktop == nil
 		if !themeOnly {
 			WriteError(w, http.StatusForbidden, CodeForbiddenRemote, "仅允许从本机(127.0.0.1)修改除外观主题外的设置")
 			return

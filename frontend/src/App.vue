@@ -9,7 +9,8 @@
 // 内容区 padding-bottom = 导航高 + 16px + safe-area,末项不被遮挡;100dvh 适配动态地址栏。
 // 移动顶栏已显示页名,内容区 PageHeader 移动端隐藏 h1,避免重复大标题。
 // 生命周期:mounted → engine.init()(应用级 SSE 单例)+ settings.load();unmounted → engine.teardown()。
-// ToastHost 全局挂载(useToast() 模块级单例驱动)。
+// ToastHost 经 Teleport 挂到 body(v1.0.4 §十二:脱离父容器 stacking context,useToast() 模块级单例驱动);
+// useDesktopWindow 提供 isDesktopVisible:窗口隐藏时降级 Toast 入场动画。
 import { computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import {
@@ -24,6 +25,7 @@ import {
 } from 'lucide-vue-next'
 import StatusDot from '@/components/StatusDot.vue'
 import ToastHost from '@/components/ToastHost.vue'
+import { useDesktopWindow } from '@/composables/useDesktopWindow'
 import { useMobile } from '@/composables/useMobile'
 import { useEngineStore } from '@/stores/engine'
 import { useSettingsStore } from '@/stores/settings'
@@ -33,6 +35,8 @@ const engine = useEngineStore()
 const settings = useSettingsStore()
 const isMobile = useMobile()
 const route = useRoute()
+// 桌面窗口可见性(托盘隐藏/显示,v1.0.4 Agent B):Toast 动画降级钩子。
+const { isDesktopVisible } = useDesktopWindow()
 
 /** 顶部/底部导航 4 项(spec §2:概览/用量/系统/设置)。 */
 const navItems: { path: string; label: string; icon: LucideIcon }[] = [
@@ -159,7 +163,10 @@ onUnmounted(() => {
 </router-link>
     </nav>
 
-    <ToastHost />
+    <!-- Toast:Teleport 到 body,脱离父容器 overflow/transform/filter/stacking context(§十二)。 -->
+    <Teleport to="body">
+      <ToastHost :animate="isDesktopVisible" />
+    </Teleport>
   </div>
 </template>
 
@@ -175,7 +182,7 @@ onUnmounted(() => {
 .topnav {
   position: sticky;
   top: 0;
-  z-index: 50;
+  z-index: var(--z-nav);
   height: var(--nav-h);
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
@@ -288,7 +295,7 @@ onUnmounted(() => {
 .mobtop {
   position: sticky;
   top: 0;
-  z-index: 50;
+  z-index: var(--z-nav);
   height: 48px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
@@ -312,7 +319,7 @@ onUnmounted(() => {
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 50;
+  z-index: var(--z-nav);
   height: calc(var(--mobnav-h) + env(safe-area-inset-bottom));
   padding-bottom: env(safe-area-inset-bottom);
   background: var(--bg-surface);

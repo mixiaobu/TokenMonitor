@@ -99,15 +99,23 @@ func run() error {
 	// 窗口创建前探测 WebView2 运行时,缺失时给可操作的提示(不阻断)。
 	ensureWebView2()
 
+	// desktop 控制器由 app.Run 在 OnStartup 里交接(OnDesktopReady 钩子);
+	// 激活 watcher 收敛到它的 RestoreWindow(v1.0.4 §八 四路径收敛)。
+	var desktop *app.Desktop
+
 	return app.Run(app.Options{
 		Store:    store,
 		Listener: lis,
 		StaticFS: static,
+		OnDesktopReady: func(d *app.Desktop) {
+			desktop = d
+		},
 		// Start the activation watcher only once the Wails window runtime
-		// is live (runtime.Window* calls need it).
+		// is live (runtime.Window* calls need it) and the desktop controller
+		// is wired (OnDesktopReady runs first).
 		OnWailsStartup: func(ctx context.Context) {
-			if si != nil && si.first {
-				watchActivations(si, ctx)
+			if si != nil && si.first && desktop != nil {
+				watchActivations(si, ctx, desktop.RestoreWindow)
 			}
 		},
 	})
@@ -307,27 +315,21 @@ func (si *singleInstance) closeHandles() {
 }
 
 // watchActivations runs the activation loop: every time a second launch
-// signals, raise the window (unminimise + show + brief always-on-top flash)
-// and emit "app:activate" so the frontend can react (focus a tab, toast…).
+// signals, acknowledge, then converge on the shared window-restore path
+// (restore = Desktop.RestoreWindow: unminimise + show + brief always-on-top
+// flash — v1.0.4 §八 四路径收敛,闪烁逻辑只此一处) and emit "app:activate"
+// so the frontend can react (focus a tab, toast…).
 // Started from the Wails OnStartup hook — runtime.Window* calls require a
 // live window runtime.
-func watchActivations(si *singleInstance, ctx context.Context) {
+func watchActivations(si *singleInstance, ctx context.Context, restore func(context.Context)) {
 	go func() {
 		for si.waitActivation() {
-			// Wails v2.17.4 window calls carry no error return.
-			if runtime.WindowIsMinimised(ctx) {
-				runtime.WindowUnminimise(ctx)
-			}
-			runtime.WindowShow(ctx)
-			// Acknowledge BEFORE the flash: the waiting second instance can
-			// exit immediately instead of riding out the animation.
+			// Acknowledge BEFORE the restore: the waiting second instance can
+			// exit immediately instead of riding out the flash animation.
 			si.ackActivation()
+			// Wails v2.17.4 window calls carry no error return.
+			restore(ctx)
 			runtime.EventsEmit(ctx, "app:activate")
-			// Brief always-on-top flash to grab attention even when the
-			// window sits behind other apps.
-			runtime.WindowSetAlwaysOnTop(ctx, true)
-			time.Sleep(250 * time.Millisecond)
-			runtime.WindowSetAlwaysOnTop(ctx, false)
 		}
 	}()
 }

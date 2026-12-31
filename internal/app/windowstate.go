@@ -10,8 +10,8 @@ package app
 //
 // 生命周期:OnStartup 时 Restore(同步,窗口已创建、内容未加载,几乎无闪烁)
 // + Start(轮询 goroutine);窗口移动/调整/关闭时防抖落盘(见 windowstate_windows.go
-// 的 700ms 稳定期),OnBeforeClose 时同步落盘。不持久化「最小化」状态:
-// 上次最小化的窗口下次正常显示。
+// 的 700ms 稳定期),OnBeforeClose 时同步落盘;隐藏收托(Shutdown)后恢复显示
+// 时 Resume 重启轮询。不持久化「最小化」状态:上次最小化的窗口下次正常显示。
 //
 // Win32 采样/恢复在 windowstate_windows.go(构建标签 windows),非 Windows
 // 为空实现(windowstate_other.go),本文件保持平台无关、可单测。

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-// 设置页:分组(推理引擎/数据采集/网络访问/外观/数据管理/关于),各组 Panel 细边框+组间留白;
+// 设置页:分组(推理引擎/数据采集/网络访问/桌面行为/外观/数据管理/关于),各组 Panel 细边框+组间留白;
 // 桌面主体 max-width 960px 居中。统一保存走底部 sticky 操作条;主题即时生效(外观分区);
 // 测试连接独立(引擎分区);清理数据由 CleanupDialog 承担(数据管理分区低调入口)。
-// 权限:非回环客户端仅外观可改(remoteLimited → 其余分区、保存条与清理入口禁用)。
+// 权限:非回环客户端仅外观可改(remoteLimited → 其余分区、保存条与清理入口禁用;
+// 桌面行为仅本机有意义,远程受限时整组隐藏而非只读禁用)。
 import { computed, onMounted, ref, watch } from 'vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SaveBar from '@/components/settings/SaveBar.vue'
@@ -10,6 +11,7 @@ import { useSettingsStore } from '@/stores/settings'
 import EngineSection from './settings/EngineSection.vue'
 import CollectionSection from './settings/CollectionSection.vue'
 import NetworkSection from './settings/NetworkSection.vue'
+import DesktopSection from './settings/DesktopSection.vue'
 import AppearanceSection from './settings/AppearanceSection.vue'
 import DataSection from './settings/DataSection.vue'
 import CleanupDialog from './settings/CleanupDialog.vue'
@@ -73,6 +75,7 @@ watch(
         <EngineSection :disabled="remoteLimited" />
         <CollectionSection :disabled="remoteLimited" />
         <NetworkSection :disabled="remoteLimited" />
+        <DesktopSection v-if="!remoteLimited" :disabled="remoteLimited" />
         <AppearanceSection />
         <DataSection :disabled="remoteLimited" @open="cleanupOpen = true" />
         <AboutSection />

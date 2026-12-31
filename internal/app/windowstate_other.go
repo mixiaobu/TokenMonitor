@@ -19,3 +19,9 @@ func (ws *windowSession) Start() {}
 
 // Shutdown 空操作。
 func (ws *windowSession) Shutdown() {}
+
+// Resume 空操作。
+func (ws *windowSession) Resume() {}
+
+// IsMinimized 恒 false(非 Windows 无窗口定位)。
+func (ws *windowSession) IsMinimized() bool { return false }

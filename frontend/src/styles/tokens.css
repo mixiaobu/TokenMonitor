@@ -60,6 +60,14 @@
   --page-pad: 32px;
   --mobnav-h: 56px;    /* 移动底部导航高度(safe-area 另加) */
   --touch-min: 44px;   /* 触控目标下限(spec §1) */
+  /* 层级规范(v1.0.4 §十二):相对顺序 内容内弹出 < 保存栏 < 导航 < 遮罩 < Toast。
+     弹窗本体(CleanupDialog)是遮罩内的静态子元素,无需独立层级;
+     项目未使用原生 <dialog>/top layer,Teleport 到 body 后 z-index 变量即可完全控制。 */
+  --z-savebar: 20;     /* 设置页保存栏(sticky) */
+  --z-popover: 30;     /* 内容内悬停弹出层(完整性徽标/部分统计小卡) */
+  --z-nav: 50;         /* 桌面顶导 / 移动顶栏 / 移动底部导航 */
+  --z-overlay: 80;     /* 模态遮罩(清理弹窗等) */
+  --z-toast: 100;      /* Toast(最顶层,body Teleport) */
 }
 
 /* 移动端(≤767px):正文字号提升、关键数字收敛(spec §1 字号方案)。

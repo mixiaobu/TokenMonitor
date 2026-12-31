@@ -136,6 +136,10 @@ export interface Settings {
     interfaces: { name: string; address: string; virtual: boolean }[]; // 供选择监听地址
   };
   appearance: { theme: ThemeMode };
+  desktop: {                    // v1.0.4 桌面行为(仅本机桌面端生效;远程只读)
+    close_to_tray: boolean;     // 默认 true:关闭窗口时收起到托盘
+    start_minimized: boolean;   // 默认 false:启动时不最小化
+  };
   about: { name: string; version: string; data_dir: string };
 }
 
@@ -144,6 +148,7 @@ export interface SettingsPatch {
   collection?: Partial<Settings['collection']>;
   network?: { lan_enabled?: boolean; port?: number; bind_address?: string };
   appearance?: { theme?: ThemeMode };
+  desktop?: { close_to_tray?: boolean; start_minimized?: boolean }; // 仅本机可写;远程含 desktop → 403
 }
 
 export interface TestResult {

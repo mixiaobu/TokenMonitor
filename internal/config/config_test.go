@@ -38,7 +38,7 @@ func TestDefaults(t *testing.T) {
 	if len(s.Network.LocalURLs) == 0 || s.Network.LocalURLs[0] != "http://127.0.0.1:9191" {
 		t.Errorf("local_urls = %v", s.Network.LocalURLs)
 	}
-	if s.About.Name != "TokenMonitor" || s.About.Version != "1.0.3" {
+	if s.About.Name != "TokenMonitor" || s.About.Version != "1.0.4" {
 		t.Errorf("about = %+v", s.About)
 	}
 }
@@ -151,6 +151,239 @@ func TestLoadNormalizesLegacyDemoMode(t *testing.T) {
 	}
 	if s2.DemoMode {
 		t.Error("demo_mode must stay false after a second load")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 桌面行为(v1.0.4):默认值 / 补丁 / 廉价读 / 旧配置升级归一化
+// ---------------------------------------------------------------------------
+
+// TestDesktopDefaults 验证新装默认值:close_to_tray=true、start_minimized=false,
+// 且廉价读方法与配置一致。
+func TestDesktopDefaults(t *testing.T) {
+	d := Default()
+	if !d.Desktop.CloseToTray {
+		t.Error("desktop.close_to_tray should default to true")
+	}
+	if d.Desktop.StartMinimized {
+		t.Error("desktop.start_minimized should default to false")
+	}
+	st := NewStore(t.TempDir())
+	if _, err := st.Load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if !st.CloseToTray() || st.StartMinimizedToTray() {
+		t.Errorf("cheap reads = (%v, %v), want (true, false)", st.CloseToTray(), st.StartMinimizedToTray())
+	}
+}
+
+// TestDesktopPatch 验证补丁语义:nil 不改、单字段可改、持久化跨重启、
+// 补丁不触发任何热重载效果(桌面行为由窗口钩子廉价读,无需重建/重监听)。
+func TestDesktopPatch(t *testing.T) {
+	dir := t.TempDir()
+	st := NewStore(dir)
+	if _, err := st.Load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	// nil Desktop / nil 字段都不改值。
+	s, _, err := st.ApplyPatch(model.SettingsPatch{Desktop: nil})
+	if err != nil {
+		t.Fatalf("apply nil desktop: %v", err)
+	}
+	if !s.Desktop.CloseToTray || s.Desktop.StartMinimized {
+		t.Errorf("nil desktop patch changed values: %+v", s.Desktop)
+	}
+	s, _, err = st.ApplyPatch(model.SettingsPatch{Desktop: &model.DesktopPatchConfig{}})
+	if err != nil {
+		t.Fatalf("apply empty desktop patch: %v", err)
+	}
+	if !s.Desktop.CloseToTray || s.Desktop.StartMinimized {
+		t.Errorf("empty desktop patch changed values: %+v", s.Desktop)
+	}
+	// 单字段修改。
+	f := false
+	tr := true
+	s, eff, err := st.ApplyPatchEx(model.SettingsPatch{Desktop: &model.DesktopPatchConfig{CloseToTray: &f}})
+	if err != nil {
+		t.Fatalf("apply close_to_tray=false: %v", err)
+	}
+	if s.Desktop.CloseToTray {
+		t.Error("close_to_tray=false not applied")
+	}
+	if s.Desktop.StartMinimized {
+		t.Error("start_minimized must stay false (nil field)")
+	}
+	noDesktopEffect(t, eff)
+	s, eff, err = st.ApplyPatchEx(model.SettingsPatch{Desktop: &model.DesktopPatchConfig{StartMinimized: &tr}})
+	if err != nil {
+		t.Fatalf("apply start_minimized=true: %v", err)
+	}
+	if !s.Desktop.StartMinimized || s.Desktop.CloseToTray {
+		t.Errorf("desktop = %+v, want {false, true}", s.Desktop)
+	}
+	noDesktopEffect(t, eff)
+	// 持久化:重载后保持补丁值,廉价读同步。
+	st2 := NewStore(dir)
+	s2, err := st2.Load()
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if s2.Desktop.CloseToTray || !s2.Desktop.StartMinimized {
+		t.Errorf("reloaded desktop = %+v, want {false, true}", s2.Desktop)
+	}
+	if st2.CloseToTray() || !st2.StartMinimizedToTray() {
+		t.Error("cheap reads disagree with reloaded settings")
+	}
+}
+
+func noDesktopEffect(t *testing.T, eff PatchEffect) {
+	t.Helper()
+	if eff.RListen || eff.Rebuild || eff.RestartRequired || eff.NetEnum {
+		t.Errorf("desktop patch effect = %+v, want all-hot (no flags)", eff)
+	}
+}
+
+// TestLoadNormalizesLegacyDesktopMissing 验证升级路径:旧配置磁盘 JSON 没有
+// desktop 块 → 加载时按默认值补齐(close_to_tray=true)并立即写回;幂等。
+func TestLoadNormalizesLegacyDesktopMissing(t *testing.T) {
+	dir := t.TempDir()
+	legacy := `{
+  "demo_mode": false,
+  "engine": { "type": "basalt", "base_url": "http://127.0.0.1:9091" },
+  "collection": { "engine_interval_ms": 1000, "hardware_interval_ms": 2000 },
+  "network": { "lan_enabled": true, "port": 9191, "bind_address": "0.0.0.0" },
+  "appearance": { "theme": "dark" }
+}`
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(legacy), 0o644); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	st := NewStore(dir)
+	s, err := st.Load()
+	if err != nil {
+		t.Fatalf("load legacy config: %v", err)
+	}
+	if !s.Desktop.CloseToTray || s.Desktop.StartMinimized {
+		t.Errorf("desktop = %+v, want defaults {true, false}", s.Desktop)
+	}
+	if s.Appearance.Theme != "dark" || s.Network.Port != 9191 {
+		t.Errorf("normalization must not touch other fields: %+v", s)
+	}
+	// 写回:磁盘 desktop 块补齐且取默认值。
+	raw, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("read config.json: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("config.json not valid JSON: %v", err)
+	}
+	block, ok := m["desktop"].(map[string]any)
+	if !ok {
+		t.Fatalf("desktop block missing/wrong on disk: %v", m["desktop"])
+	}
+	if v, ok := block["close_to_tray"].(bool); !ok || !v {
+		t.Errorf("desktop.close_to_tray on disk = %v, want true", block["close_to_tray"])
+	}
+	if v, ok := block["start_minimized"].(bool); !ok || v {
+		t.Errorf("desktop.start_minimized on disk = %v, want false", block["start_minimized"])
+	}
+	// 幂等:再次加载值不变。
+	st2 := NewStore(dir)
+	s2, err := st2.Load()
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if s2.Desktop != s.Desktop {
+		t.Errorf("desktop changed after a second load: %+v vs %+v", s2.Desktop, s.Desktop)
+	}
+}
+
+// TestLoadNormalizesLegacyDesktopPartialKeys 验证块内缺键的补齐:旧配置带
+// desktop 但只有 close_to_tray=false → start_minimized 补默认 false,
+// 已存在的 close_to_tray=false 不被默认值 true 覆盖(bool 零值陷阱)。
+func TestLoadNormalizesLegacyDesktopPartialKeys(t *testing.T) {
+	dir := t.TempDir()
+	legacy := `{
+  "engine": { "type": "basalt", "base_url": "http://127.0.0.1:9091" },
+  "desktop": { "close_to_tray": false }
+}`
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(legacy), 0o644); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	st := NewStore(dir)
+	s, err := st.Load()
+	if err != nil {
+		t.Fatalf("load legacy config: %v", err)
+	}
+	if s.Desktop.CloseToTray {
+		t.Error("existing close_to_tray=false must NOT be overwritten by the default true")
+	}
+	if s.Desktop.StartMinimized {
+		t.Error("missing start_minimized must default to false")
+	}
+	// 写回后两个键都在磁盘上。
+	raw, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("read config.json: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("config.json not valid JSON: %v", err)
+	}
+	block, ok := m["desktop"].(map[string]any)
+	if !ok {
+		t.Fatalf("desktop block missing on disk: %v", m["desktop"])
+	}
+	if v, ok := block["close_to_tray"].(bool); !ok || v {
+		t.Errorf("desktop.close_to_tray on disk = %v, want false (user value kept)", block["close_to_tray"])
+	}
+	if _, ok := block["start_minimized"].(bool); !ok {
+		t.Errorf("desktop.start_minimized missing on disk after fill: %v", block)
+	}
+}
+
+// TestLoadToleratesUTF8BOM 验证 BOM 容忍:PowerShell 5.1 的 Set-Content
+// -Encoding UTF8 等工具存盘带 BOM;不去除则 Unmarshal 报「invalid character」
+// 假损坏 → main 回退 Reset(默认设置,端口回 9191 与运行实例冲突)。
+// desktop 缺键补齐仍生效,且归一化写回后文件自愈为无 BOM。
+func TestLoadToleratesUTF8BOM(t *testing.T) {
+	dir := t.TempDir()
+	legacy := `{
+  "engine": { "type": "basalt", "base_url": "http://127.0.0.1:9091" },
+  "appearance": { "theme": "dark" },
+  "network": { "port": 9292 }
+}`
+	bom := append([]byte{0xEF, 0xBB, 0xBF}, []byte(legacy)...)
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), bom, 0o644); err != nil {
+		t.Fatalf("write BOM config: %v", err)
+	}
+	st := NewStore(dir)
+	s, err := st.Load()
+	if err != nil {
+		t.Fatalf("load BOM config: %v (BOM must be tolerated, not 'corrupt')", err)
+	}
+	if s.Appearance.Theme != "dark" || s.Network.Port != 9292 || s.Engine.BaseURL != "http://127.0.0.1:9091" {
+		t.Errorf("BOM config values lost: %+v", s)
+	}
+	if !s.Desktop.CloseToTray || s.Desktop.StartMinimized {
+		t.Errorf("desktop defaults must still apply with a BOM config: %+v", s.Desktop)
+	}
+	// 自愈:desktop 缺键触发归一化写回,写回的文件不再带 BOM。
+	raw, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("read config.json: %v", err)
+	}
+	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
+		t.Error("config.json still carries the BOM after normalization write-back")
+	}
+	// 重载一次确认值稳定。
+	st2 := NewStore(dir)
+	s2, err := st2.Load()
+	if err != nil {
+		t.Fatalf("reload after BOM write-back: %v", err)
+	}
+	if s2.Appearance.Theme != "dark" || s2.Network.Port != 9292 {
+		t.Errorf("values changed after reload: %+v", s2)
 	}
 }
 

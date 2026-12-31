@@ -347,7 +347,9 @@ func TestPhase5LANAccessMatrix(t *testing.T) {
 		`{"network":{"lan_enabled":false}}`,
 		`{"collection":{"engine_interval_ms":500}}`,
 		`{"demo_mode":true}`,
-		`{"appearance":{"theme":"dark"},"engine":{"base_url":"http://x"}}`, // mixed → sensitive wins
+		`{"desktop":{"close_to_tray":false}}`,
+		`{"appearance":{"theme":"dark"},"desktop":{"start_minimized":true}}`, // mixed → non-theme wins
+		`{"appearance":{"theme":"dark"},"engine":{"base_url":"http://x"}}`,   // mixed → sensitive wins
 		`{}`,
 	} {
 		w := e.do(t, http.MethodPut, "/api/v1/settings", lanAddr, body)
@@ -368,6 +370,10 @@ func TestPhase5LANAccessMatrix(t *testing.T) {
 	// And the theme actually persisted.
 	if got := e.cfg.Get().Appearance.Theme; got != "dark" {
 		t.Errorf("LAN theme not persisted: %q", got)
+	}
+	// desktop 块对远程只读可见(GET /settings 已含,此处直接核对存储值)。
+	if d := e.cfg.Get().Desktop; !d.CloseToTray || d.StartMinimized {
+		t.Errorf("LAN-visible desktop = %+v, want defaults {true, false} (remote cannot write it)", d)
 	}
 }
 

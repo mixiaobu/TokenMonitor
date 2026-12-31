@@ -271,7 +271,7 @@ const firstRecordedText = computed<string>(() => {
 .ps-pop {
   display: none;
   position: absolute;
-  z-index: 30;
+  z-index: var(--z-popover);
   top: calc(100% + 6px);
   left: 0;
   min-width: 260px;

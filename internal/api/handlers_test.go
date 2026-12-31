@@ -309,6 +309,7 @@ func TestPutSettingsPermissions(t *testing.T) {
 		{loop, `{"collection":{"request_retention_days":45}}`, http.StatusOK, ""},
 		{loop, `{"network":{"port":9292}}`, http.StatusOK, ""},
 		{loop, `{"appearance":{"theme":"dark"}}`, http.StatusOK, ""},
+		{loop, `{"desktop":{"close_to_tray":false}}`, http.StatusOK, ""},
 		{loop, `{"engine":{"base_url":"http://127.0.0.1:9091","api_key":"***"}}`, http.StatusOK, ""},
 		// IPv6 loopback counts as loopback.
 		{loop6, `{"appearance":{"theme":"light"}}`, http.StatusOK, ""},
@@ -318,6 +319,8 @@ func TestPutSettingsPermissions(t *testing.T) {
 		{remote, `{"collection":{"request_retention_days":45}}`, http.StatusForbidden, CodeForbiddenRemote},
 		{remote, `{"network":{"port":9292}}`, http.StatusForbidden, CodeForbiddenRemote},
 		{remote, `{"engine":{"base_url":"http://example.com"}}`, http.StatusForbidden, CodeForbiddenRemote},
+		{remote, `{"desktop":{"close_to_tray":false,"start_minimized":true}}`, http.StatusForbidden, CodeForbiddenRemote},
+		{remote, `{"appearance":{"theme":"dark"},"desktop":{"start_minimized":true}}`, http.StatusForbidden, CodeForbiddenRemote},
 		{remote, `{"appearance":{"theme":"dark"},"collection":{"engine_interval_ms":500}}`, http.StatusForbidden, CodeForbiddenRemote},
 		{remote, `{}`, http.StatusForbidden, CodeForbiddenRemote},
 	}
@@ -355,6 +358,34 @@ func TestPutSettingsPermissions(t *testing.T) {
 	m = keysOf(t, w.Body.Bytes())
 	if restart, _ := m["restart_required"].(bool); restart {
 		t.Errorf("theme patch must not set restart_required")
+	}
+
+	// Desktop 行为补丁:回环写入即生效,响应回显 desktop 块;远程 GET 可见
+	// (只读无害),但远程 PUT desktop 已被上方用例拒绝。
+	w = env.do(t, http.MethodPut, "/api/v1/settings", loop, `{"desktop":{"close_to_tray":false,"start_minimized":true}}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("desktop PUT → %d (%s)", w.Code, w.Body.String())
+	}
+	m = keysOf(t, w.Body.Bytes())
+	set = m["settings"].(map[string]any)
+	desk, ok := set["desktop"].(map[string]any)
+	if !ok {
+		t.Fatalf("settings response missing desktop block: %s", w.Body.String())
+	}
+	if v, _ := desk["close_to_tray"].(bool); v {
+		t.Errorf("settings.desktop.close_to_tray = %v, want false", v)
+	}
+	if v, _ := desk["start_minimized"].(bool); !v {
+		t.Errorf("settings.desktop.start_minimized = %v, want true", v)
+	}
+	w = env.do(t, http.MethodGet, "/api/v1/settings", remote, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET settings from remote → %d", w.Code)
+	}
+	m = keysOf(t, w.Body.Bytes())
+	set = m["settings"].(map[string]any)
+	if _, ok := set["desktop"].(map[string]any); !ok {
+		t.Errorf("GET /settings from remote missing desktop block: %s", w.Body.String())
 	}
 
 	// Invalid values → 400 config_invalid (loopback).

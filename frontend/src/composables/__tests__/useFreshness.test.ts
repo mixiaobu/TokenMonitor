@@ -354,6 +354,7 @@ describe('engine store(实时链路 §2 / 时间戳 §3)', () => {
         collection: { engine_interval_ms: 1000, hardware_interval_ms: 2000, slots_interval_ms: 1000, request_retention_days: 30, history_retention_days: 90 },
         network: { lan_enabled: false, port: 9292, bind_address: '127.0.0.1', local_urls: [], lan_urls: [], interfaces: [] },
         appearance: { theme: 'system' },
+        desktop: { close_to_tray: true, start_minimized: false },
         about: { name: 'TokenMonitor', version: '1.0.3', data_dir: '.' },
       },
     })

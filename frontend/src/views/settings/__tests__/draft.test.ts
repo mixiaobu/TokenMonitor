@@ -25,6 +25,7 @@ function makeSettings(): Settings {
       interfaces: [],
     },
     appearance: { theme: 'system' },
+    desktop: { close_to_tray: true, start_minimized: false },
     about: { name: 'TokenMonitor', version: '1.0.3', data_dir: 'C:\\Users\\test\\AppData\\Roaming\\TokenMonitor' },
   }
 }
@@ -163,6 +164,15 @@ describe('脏检测(SaveBar 未修改不常驻展示的依据)', () => {
 
     // 采集:间隔
     draft.collectionDraft.value.engineIntervalMs = 2000
+    expect(draft.isDirty.value).toBe(true)
+    draft.syncDraftFromSettings(s)
+    expect(draft.isDirty.value).toBe(false)
+
+    // 桌面行为:两个开关
+    draft.desktopDraft.value.closeToTray = false
+    expect(draft.isDirty.value).toBe(true)
+    draft.syncDraftFromSettings(s)
+    draft.desktopDraft.value.startMinimized = true
     expect(draft.isDirty.value).toBe(true)
     draft.syncDraftFromSettings(s)
     expect(draft.isDirty.value).toBe(false)

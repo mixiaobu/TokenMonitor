@@ -1,0 +1,330 @@
+package app
+
+// Desktop 窗口生命周期与托盘接线(v1.0.4 任务书 §三/§五/§六/§八/§九)。
+//
+// 窗口状态机:Visible → Hidden(关闭收托)→ Visible → …;任意状态 → Exiting
+// (托盘 Exit / 系统关机)。wails v2 的 OnBeforeClose 是唯一退出拦截点(只在
+// Quit 路径触发):Hidden 判定 → 落盘几何 + WindowHide + return true 阻止关闭;
+// Exiting → return false 放行完整退出。
+//
+// 隐藏期间只有 wsSession.Shutdown(同步落盘几何)执行;采集/SQLite/NVML/HTTP/
+// SSE/单实例 mutex 等后台全部继续(wails.Run 不返回 → shutdownStack 不执行)。
+// wails.Run 返回后 shutdown() 释放托盘轮询,defer shutdownStack 释放其余资源。
+
+import (
+	"context"
+	"log"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"tokenmonitor/internal/collector"
+	"tokenmonitor/internal/config"
+	"tokenmonitor/internal/tray"
+)
+
+// 窗口状态常量(Desktop.state 原子存储,不过度抽象)。
+const (
+	winVisible int32 = iota
+	winHidden
+	winExiting
+)
+
+// closeAction 是 OnBeforeClose 的决策结果(决策抽成纯函数便于单测)。
+type closeAction int
+
+const (
+	closeQuit closeAction = iota // 完整退出
+	closeHide                    // 隐藏收托,后台继续
+)
+
+// decideCloseAction 是 OnBeforeClose 的纯决策函数:
+//   - Exiting → 放行退出(托盘 Exit 已决定,经 runtime.Quit 走到这里);
+//   - 关闭收托开启且托盘可用 → 隐藏(后台全继续);
+//   - 其余(关闭收托关闭 / 托盘创建失败)→ 完整退出(任务书 §七 回退)。
+func decideCloseAction(state int32, closeToTray, trayAvailable bool) closeAction {
+	if state == winExiting {
+		return closeQuit
+	}
+	if closeToTray && trayAvailable {
+		return closeHide
+	}
+	return closeQuit
+}
+
+// tooltipPollInterval 是托盘 tooltip 轮询周期(与采集周期同量级;托盘包内部
+// 已做节流+变化检测,此处不再节流)。
+const tooltipPollInterval = 2 * time.Second
+
+// Desktop 是窗口生命周期 + 托盘 + tooltip 轮询的协调器。由 Run 创建,经
+// OnStartup/OnBeforeClose 与托盘回调驱动;方法可从任意 goroutine 调用
+// (wails runtime 调用线程安全,状态用原子变量)。
+type Desktop struct {
+	store *config.Store
+	hub   *collector.CollectorHub
+	ws    *windowSession
+
+	state atomic.Int32 // winVisible / winHidden / winExiting
+
+	tray *tray.Tray // nil = 创建失败(关闭收托退化为直接退出,任务书 §七)
+
+	// startHidden 是启动期决策(静默启动,任务书 §五):构造时从设置读取,
+	// Run 用它决定 options.App.StartHidden(窗口创建即隐藏,无首帧闪烁)。
+	startHidden bool
+
+	// pollCtx 控制 tooltip 轮询 goroutine 的退出(随 shutdown 取消)。
+	pollCtx    context.Context
+	pollCancel context.CancelFunc
+
+	// wailsCtx 是 OnStartup 交接的窗口运行时上下文:调试端点(HTTP goroutine)
+	// 没有 wails ctx,经此取用。OnStartup 写、之后只读,互斥保护首次交接。
+	ctxMu    sync.Mutex
+	wailsCtx context.Context
+}
+
+// newDesktop 创建协调器。startHidden 取自 Store.StartMinimizedToTray()。
+func newDesktop(store *config.Store, hub *collector.CollectorHub, ws *windowSession) *Desktop {
+	pollCtx, pollCancel := context.WithCancel(context.Background())
+	return &Desktop{
+		store:       store,
+		hub:         hub,
+		ws:          ws,
+		startHidden: store.StartMinimizedToTray(),
+		pollCtx:     pollCtx,
+		pollCancel:  pollCancel,
+	}
+}
+
+// StartHidden 报告是否需要静默启动(Run 据此设置 options.App.StartHidden)。
+func (d *Desktop) StartHidden() bool { return d.startHidden }
+
+// Start 在 OnStartup 钩子里执行(窗口已创建、runtime 就绪):保存窗口运行时
+// 上下文;创建托盘;静默启动 → 窗口隐藏;启动 tooltip 轮询。托盘创建失败 →
+// 回退显示主窗口(任务书 §七:静默启动失去托盘入口时不能让用户看不见应用)。
+func (d *Desktop) Start(ctx context.Context) {
+	d.ctxMu.Lock()
+	d.wailsCtx = ctx
+	d.ctxMu.Unlock()
+
+	t, err := tray.New(tray.Callbacks{
+		// 回调在托盘消息线程执行,必须快:重活全部 go 出去。
+		Open:    func() { d.RestoreWindow(ctx) },
+		Browser: func() { d.openBrowser() },
+		Exit:    func() { d.quitApp(ctx) },
+	})
+	if err != nil {
+		log.Printf("托盘创建失败,回退普通窗口模式: %v", err)
+	} else {
+		d.tray = t
+	}
+
+	if d.startHidden {
+		if d.tray == nil {
+			// 静默启动依赖托盘作为入口:回退显示窗口。
+			runtime.WindowShow(ctx)
+			d.emitWindowState(ctx, "visible")
+			return
+		}
+		d.state.Store(winHidden)
+		d.emitWindowState(ctx, "hidden")
+		// WebView2 页面加载完成前发出的事件可能被丢弃:延迟补发一次当前状态
+		// (仅当仍处隐藏,避免与恢复显示竞争)。
+		go func() {
+			time.Sleep(2 * time.Second)
+			if d.state.Load() == winHidden {
+				d.emitWindowState(ctx, "hidden")
+			}
+		}()
+	}
+
+	go d.pollTooltip(d.pollCtx)
+}
+
+// OnBeforeClose 是 wails 唯一的退出拦截点(只在 Quit 路径触发)。
+// 返回 true 阻止关闭(隐藏收托);false 放行(wails.Run 返回,完整退出)。
+func (d *Desktop) OnBeforeClose(ctx context.Context) bool {
+	state := d.state.Load()
+	trayOK := d.tray != nil
+	if decideCloseAction(state, d.store.CloseToTray(), trayOK) == closeHide {
+		// 隐藏收托:除 hideWindow 内的 wsSession.Shutdown(落盘几何)外不做
+		// 任何 shutdownStack 动作——采集/SQLite/NVML/HTTP/SSE/单实例全部继续。
+		d.hideWindow(ctx)
+		return true
+	}
+	// 完整退出:落盘几何,放行(windows 消息循环退出 → wails.Run 返回)。
+	d.ws.Shutdown()
+	d.state.Store(winExiting)
+	return false
+}
+
+// hideWindow 隐藏窗口收托(OnBeforeClose 收托分支与调试端点 hide 共用):
+// 同步落盘几何 + WindowHide + 状态置 Hidden + 通知前端。
+func (d *Desktop) hideWindow(ctx context.Context) {
+	d.ws.Shutdown()
+	runtime.WindowHide(ctx)
+	d.state.Store(winHidden)
+	d.emitWindowState(ctx, "hidden")
+}
+
+// RestoreWindow 是统一的窗口恢复入口(任务书 §八):托盘 Open、单实例激活、
+// 调试端点 show 都收敛到这里——不重复初始化后台、不建第二个托盘/SQLite 写入者。
+//
+// 隐藏 → 显示(并恢复几何轮询);最小化 → 恢复;已显示 → 激活前台。所有路径
+// 都做一次 250ms 置顶闪烁抓注意力(闪烁逻辑收敛在此,别处不再做)。
+func (d *Desktop) RestoreWindow(ctx context.Context) {
+	if d.state.Load() == winExiting {
+		return // 已在退出:不再做窗口操作
+	}
+	// CAS 保证隐藏→显示的转换与事件只发生一次(并发激活不重复发事件)。
+	if d.state.CompareAndSwap(winHidden, winVisible) {
+		runtime.WindowShow(ctx)
+		d.ws.Resume() // 恢复几何轮询(隐藏时 Shutdown 停掉了)
+		d.emitWindowState(ctx, "visible")
+	}
+	if runtime.WindowIsMinimised(ctx) {
+		runtime.WindowUnminimise(ctx)
+	}
+	// 250ms 置顶闪烁:窗口被其他应用遮挡时也能grab注意力。
+	runtime.WindowSetAlwaysOnTop(ctx, true)
+	time.Sleep(250 * time.Millisecond)
+	runtime.WindowSetAlwaysOnTop(ctx, false)
+}
+
+// quitApp 托盘 Exit / 系统关机回调:置 Exiting 后经 runtime.Quit 走 OnBeforeClose
+// 放行(唯一退出拦截点)。幂等:重复调用(连点 Exit / WM_QUERYENDSESSION 与
+// Exit 并发)无副作用。
+func (d *Desktop) quitApp(ctx context.Context) {
+	if !d.state.CompareAndSwap(winVisible, winExiting) &&
+		!d.state.CompareAndSwap(winHidden, winExiting) {
+		return // 已是 Exiting:幂等返回
+	}
+	runtime.Quit(ctx)
+}
+
+// controlWindow 是调试端点 POST /api/v1/debug/window 的动作入口(Agent E):
+// show/hide/toggle。返回 true=已应用,false=状态机拒绝(Exiting 或窗口运行时
+// 未就绪)。show 收敛到 RestoreWindow(含置顶闪烁),与托盘/单实例同一路径。
+func (d *Desktop) controlWindow(action string) bool {
+	d.ctxMu.Lock()
+	ctx := d.wailsCtx
+	d.ctxMu.Unlock()
+	if ctx == nil {
+		return false // OnStartup 之前:窗口运行时未就绪
+	}
+	state := d.state.Load()
+	if state == winExiting {
+		return false
+	}
+	switch action {
+	case "show":
+		d.RestoreWindow(ctx)
+		return true
+	case "hide":
+		if state == winHidden {
+			return true // 已隐藏:幂等
+		}
+		d.hideWindow(ctx)
+		return true
+	case "toggle":
+		if state == winHidden {
+			d.RestoreWindow(ctx)
+		} else {
+			d.hideWindow(ctx)
+		}
+		return true
+	}
+	return false // 端点已做白名单校验,这里兜底
+}
+
+// shutdown 在 wails.Run 返回后执行:停 tooltip 轮询 + 释放托盘句柄。
+// 幂等(与 shutdownStack 同一约定);其余资源由 shutdownStack 释放。
+func (d *Desktop) shutdown() {
+	d.pollCancel()
+	if d.tray != nil {
+		d.tray.Remove() // 托盘包保证幂等
+		d.tray = nil
+	}
+}
+
+// openBrowser 用默认浏览器打开当前监听地址(任务书 §三)。地址从 Store.Get()
+// 动态读取(端口热修改/网卡监听/仅局域网监听都正确),禁止硬编码端口。
+// 用户点击触发,频率低,Get() 的网络字段重算开销可接受。
+func (d *Desktop) openBrowser() {
+	s := d.store.Get()
+	url := browserURL(s.Network.BindAddress, s.Network.Port)
+	if err := openBrowser(url); err != nil {
+		log.Printf("打开浏览器失败 (%s): %v", url, err)
+	}
+}
+
+// pollTooltip 每 tooltipPollInterval 刷新托盘 tooltip,随 pollCtx 退出。
+func (d *Desktop) pollTooltip(ctx context.Context) {
+	for {
+		d.updateTooltip()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(tooltipPollInterval):
+		}
+	}
+}
+
+// updateTooltip 从 hub 内存缓存组装 TooltipData 并推送(零 DB 查询;托盘不
+// 独立请求 Basalt/NVML)。今日用量取 hub.Today()(DB 权威值,与 SSE 快照同
+// 口径);引擎离线/字段缺失由托盘包按离线文案处理。
+func (d *Desktop) updateTooltip() {
+	if d.tray == nil {
+		return
+	}
+	snap := d.hub.Snapshot()
+	data := tray.TooltipData{
+		EngineOnline: snap.Engine.Online,
+		TodayUsage:   d.hub.Today().TotalTokens,
+		DecodeTps:    snap.Live.DecodeTokS,
+		PrefillTps:   snap.Live.PrefillTokS,
+		SlotsTotal:   snap.Engine.BatchSlots,
+	}
+	if snap.Engine.Model != nil {
+		data.ModelName = *snap.Engine.Model
+	}
+	if snap.Engine.Concurrency != nil {
+		running := snap.Engine.Concurrency.Running
+		data.Running = &running
+	}
+	d.tray.SetTooltip(tray.FormatTooltip(data))
+}
+
+// emitWindowState 通知前端窗口可见状态(任务书 §九,useDesktopWindow.ts 消费):
+// payload "visible" | "hidden"。
+func (d *Desktop) emitWindowState(ctx context.Context, state string) {
+	runtime.EventsEmit(ctx, "app:window-state", state)
+}
+
+// ---------------------------------------------------------------------------
+// stack 侧接线:调试端点(GET/POST /api/v1/debug/window,Agent E)
+
+// debugWindowState 是调试端点 GET /api/v1/debug/window 的数据源。desktop
+// 未就绪(HTTP 先于 Run 交接 desktop 启动)时按占位形状报告 unknown。
+// Exiting 是瞬态(退出流程中),对调用方报告为 hidden。
+func (st *stack) debugWindowState() (state string, minimized bool) {
+	d := st.desktop.Load()
+	if d == nil {
+		return "unknown", false
+	}
+	s := "visible"
+	if d.state.Load() != winVisible {
+		s = "hidden"
+	}
+	return s, d.ws.IsMinimized()
+}
+
+// debugWindowControl 是调试端点 POST /api/v1/debug/window 的动作入口。
+func (st *stack) debugWindowControl(action string) bool {
+	d := st.desktop.Load()
+	if d == nil {
+		return false
+	}
+	return d.controlWindow(action)
+}

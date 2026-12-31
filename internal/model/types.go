@@ -557,6 +557,7 @@ type Settings struct {
 	Collection CollectionConfig `json:"collection"`
 	Network    NetworkConfig    `json:"network"`
 	Appearance AppearanceConfig `json:"appearance"`
+	Desktop    DesktopConfig    `json:"desktop"`
 	About      AboutInfo        `json:"about"`
 }
 
@@ -617,6 +618,15 @@ type AppearanceConfig struct {
 	Theme string `json:"theme"` // light | dark | system
 }
 
+// DesktopConfig mirrors contract §0 Settings.desktop (桌面行为,仅本机桌面端
+// 生效;远程网页客户端只读)。
+type DesktopConfig struct {
+	// CloseToTray:关闭窗口时收起到托盘而非退出(默认 true)。
+	CloseToTray bool `json:"close_to_tray"`
+	// StartMinimized:启动时最小化到托盘(默认 false)。
+	StartMinimized bool `json:"start_minimized"`
+}
+
 // AboutInfo mirrors contract §0 Settings.about.
 type AboutInfo struct {
 	Name    string `json:"name"`
@@ -629,11 +639,12 @@ type SettingsPatch struct {
 	// DemoMode switches the data source (phase 2): true = demo data,
 	// false = real Basalt engine. nil = leave unchanged. Switching rebuilds
 	// the collector; only loopback clients may change it (server-enforced).
-	DemoMode   *bool            `json:"demo_mode,omitempty"`
-	Engine     *PatchEngine     `json:"engine,omitempty"`
-	Collection *PatchCollection `json:"collection,omitempty"`
-	Network    *PatchNetwork    `json:"network,omitempty"`
-	Appearance *PatchAppearance `json:"appearance,omitempty"`
+	DemoMode   *bool               `json:"demo_mode,omitempty"`
+	Engine     *PatchEngine        `json:"engine,omitempty"`
+	Collection *PatchCollection    `json:"collection,omitempty"`
+	Network    *PatchNetwork       `json:"network,omitempty"`
+	Appearance *PatchAppearance    `json:"appearance,omitempty"`
+	Desktop    *DesktopPatchConfig `json:"desktop,omitempty"`
 }
 
 // PatchEngine mirrors contract §0 SettingsPatch.engine.
@@ -661,6 +672,13 @@ type PatchNetwork struct {
 // PatchAppearance mirrors contract §0 SettingsPatch.appearance.
 type PatchAppearance struct {
 	Theme *string `json:"theme,omitempty"`
+}
+
+// DesktopPatchConfig mirrors contract §0 SettingsPatch.desktop(nil = 不变;
+// 仅本机桌面端可写,远程补丁含 desktop → 403 forbidden_remote)。
+type DesktopPatchConfig struct {
+	CloseToTray    *bool `json:"close_to_tray,omitempty"`
+	StartMinimized *bool `json:"start_minimized,omitempty"`
 }
 
 // TestResult mirrors contract §0 TestResult.

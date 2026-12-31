@@ -28,7 +28,7 @@ const AppName = "TokenMonitor"
 // 统一版本来源:构建资源(build/windows/info.json / wails.json info)与前端
 // package.json 的版本值与此保持一致;applyDefaults 每次加载都会用本常量覆盖
 // About.Version,确保旧配置文件不会把旧版本号带进「关于」页。
-const Version = "1.0.3"
+const Version = "1.0.4"
 
 // Default values (contract §0 Settings).
 const (
@@ -93,6 +93,10 @@ func Default() model.Settings {
 			BindAddress: DefaultBindAddress,
 		},
 		Appearance: model.AppearanceConfig{Theme: "system"},
+		Desktop: model.DesktopConfig{
+			CloseToTray:    true,  // 关闭窗口时收起到托盘(默认开)
+			StartMinimized: false, // 启动时不最小化(默认关)
+		},
 		About: model.AboutInfo{
 			Name:    AppName,
 			Version: Version,
@@ -137,6 +141,11 @@ func (s *Store) Load() (model.Settings, error) {
 
 	data, err := os.ReadFile(s.path)
 	if err == nil {
+		// 容忍 UTF-8 BOM(PowerShell 5.1 的 Set-Content -Encoding UTF8 等工具
+		// 存盘会带上;应用自己写的文件无 BOM)。不去除则 Unmarshal 报
+		// "invalid character",假「配置文件损坏」→ main 回退 Reset(默认设置)
+		// → 端口回默认值,与已运行实例冲突弹消息框阻塞进程。
+		data = trimUTF8BOM(data)
 		var p persisted
 		if jerr := json.Unmarshal(data, &p); jerr != nil {
 			return model.Settings{}, fmt.Errorf("配置文件损坏 (%s): %w", s.path, jerr)
@@ -145,12 +154,24 @@ func (s *Store) Load() (model.Settings, error) {
 		s.apiKey = p.APIKey
 		s.set.About.DataDir = s.dir
 		s.applyDefaults()
-		// 正式版始终真实采集:demo_mode 字段仅为旧配置与 Settings API 兼容保留。
-		// 旧配置遗留的 demo_mode=true 在加载时归一化为 false 并立即写回,
-		// 保证磁盘与内存一致;归一化幂等(demo_mode 已为 false 时不再写盘)。
+		// 升级归一化(幂等,合并一次写回):
+		// 1. 正式版始终真实采集——旧配置遗留的 demo_mode=true 归一化为 false
+		//    (字段仅为旧配置与 Settings API 兼容保留);
+		// 2. desktop 块(v1.0.4)在旧配置磁盘 JSON 中可能整块缺失或块内缺键,
+		//    缺失字段按默认值补齐(close_to_tray 默认 true 不能靠 json.Unmarshal
+		//    的 bool 零值,须按原始 JSON 键存在性检测,见 desktopFillMissing)。
+		// 磁盘已是目标状态时不写盘。
+		needWrite := false
 		if s.set.DemoMode {
 			s.set.DemoMode = false
 			log.Printf("config: 旧配置 demo_mode=true 已归一化为真实采集模式(%s)", s.path)
+			needWrite = true
+		}
+		if desktopFillMissing(&s.set, data) {
+			log.Printf("config: 旧配置 desktop 缺失字段已补齐默认值(%s)", s.path)
+			needWrite = true
+		}
+		if needWrite {
 			if err := s.writeLocked(); err != nil {
 				return model.Settings{}, err
 			}
@@ -272,6 +293,63 @@ func (s *Store) DemoMode() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.set.DemoMode
+}
+
+// CloseToTray reports whether closing the window should minimize to the tray —
+// a cheap read (no network refresh) for the window-close hook.
+func (s *Store) CloseToTray() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.set.Desktop.CloseToTray
+}
+
+// StartMinimizedToTray reports whether the app should start minimized to the
+// tray — a cheap read (no network refresh) for the startup hook.
+func (s *Store) StartMinimizedToTray() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.set.Desktop.StartMinimized
+}
+
+// trimUTF8BOM 去掉 UTF-8 BOM(PowerShell 5.1 的 Set-Content -Encoding UTF8
+// 等工具存盘会带上;Go 自己写的文件没有)。与 windowstate.go 的同名实现
+// 一致(跨包不可复用:app 导入 config,方向相反)。
+func trimUTF8BOM(b []byte) []byte {
+	if len(b) >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF {
+		return b[3:]
+	}
+	return b
+}
+
+// desktopFillMissing 按磁盘原始 JSON 的键存在性补齐 desktop 块的缺失字段,
+// 返回是否发生了补齐(需要写回)。close_to_tray 默认 true,而 json.Unmarshal
+// 的 bool 零值是 false,不能靠零值补默认;desktop 整块缺失 → 两字段都取默认,
+// 块在但个别键缺失 → 只补缺失键。raw 无法解析或 desktop 非对象时返回 false
+// (结构体级 Unmarshal 已先行报错,此处不可达)。
+func desktopFillMissing(set *model.Settings, data []byte) bool {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return false
+	}
+	blockRaw, hasBlock := raw["desktop"]
+	if !hasBlock {
+		set.Desktop = model.DesktopConfig{CloseToTray: true, StartMinimized: false}
+		return true
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(blockRaw, &fields); err != nil {
+		return false
+	}
+	filled := false
+	if _, ok := fields["close_to_tray"]; !ok {
+		set.Desktop.CloseToTray = true
+		filled = true
+	}
+	if _, ok := fields["start_minimized"]; !ok {
+		set.Desktop.StartMinimized = false
+		filled = true
+	}
+	return filled
 }
 
 // Dir returns the data directory.
@@ -491,6 +569,15 @@ func (s *Store) applyPatchExLocked(p model.SettingsPatch) (model.Settings, Patch
 				return model.Settings{}, PatchEffect{}, &ValidationError{Field: "appearance.theme", Message: err.Error()}
 			}
 			next.Appearance.Theme = *p.Appearance.Theme
+		}
+	}
+	if p.Desktop != nil {
+		// 桌面行为两个开关均为布尔,无取值范围校验;nil 字段保持不变。
+		if p.Desktop.CloseToTray != nil {
+			next.Desktop.CloseToTray = *p.Desktop.CloseToTray
+		}
+		if p.Desktop.StartMinimized != nil {
+			next.Desktop.StartMinimized = *p.Desktop.StartMinimized
 		}
 	}
 

@@ -66,17 +66,30 @@ type Options struct {
 	Listener net.Listener
 	// StaticFS is the embedded frontend (frontend/dist).
 	StaticFS fs.FS
+	// OnDesktopReady, when set, is called from the Wails OnStartup hook after
+	// the desktop controller (window state machine + tray + tooltip polling)
+	// is wired. main.go uses it to hand the controller to the single-instance
+	// activation watcher, which converges on Desktop.RestoreWindow (v1.0.4
+	// §八 四路径收敛). Ignored by buildStack (no window there).
+	OnDesktopReady func(d *Desktop)
 	// OnWailsStartup, when set, is called from the Wails OnStartup hook with
 	// the live app context. main.go uses it to start the single-instance
 	// activation watcher only once the window runtime is ready (phase 5
 	// task 3). Ignored by buildStack (no window there).
 	OnWailsStartup func(ctx context.Context)
+	// DemoDB opts the stack into the demo (mock) database: buildStack then
+	// opens mock.db next to the config and a demo_mode patch can swap the
+	// collector to the mock generator. Tests and the responsive server set
+	// it; the regular desktop path does not — mock.db is never created there.
+	DemoDB bool
 }
 
 // stack is the fully wired application WITHOUT the desktop window: every
 // long-lived resource Run owns, plus the teardown that releases it.
 type stack struct {
-	store     *config.Store
+	store *config.Store
+	// mockDB 仅 Options.DemoDB 置位时打开(测试/响应式服务器);正式路径为
+	// nil——shutdownStack/prune/newCollector 均已按 nil 安全处理。
 	mockDB    *storage.DB
 	monitorDB *storage.DB
 	hub       *collector.CollectorHub
@@ -94,6 +107,10 @@ type stack struct {
 	// before closing the databases so an in-flight Prune can never race
 	// sql.DB.Close ("sql: database is closed").
 	pruneDone chan struct{}
+	// desktop 是 v1.0.4 窗口状态机+托盘协调器。buildStack 先于 Run 启动
+	// HTTP(调试端点立即可达),而 desktop 在 Run 里才创建——用原子指针交接,
+	// 未就绪时调试端点按占位形状响应(unknown/false),无竞态。
+	desktop atomic.Pointer[Desktop]
 
 	hwMu sync.Mutex // guards hw (reloadCollector vs shutdown vs reinit races)
 	hw   *hardware.HardwareCollector
@@ -124,35 +141,53 @@ func Run(opts Options) error {
 
 	// §11 窗口尺寸/位置记忆:状态文件与数据库同目录(Store.Dir),隔离测试
 	// 指向临时目录时窗口状态同样隔离。Restore/Start 在 OnStartup(窗口已
-	// 创建)执行,Shutdown 在 OnBeforeClose 同步落盘。
+	// 创建)执行,Shutdown 在 OnBeforeClose 同步落盘;隐藏收托后恢复显示
+	// 时 Resume 重启轮询(v1.0.4 窗口状态机)。
 	wsSession := newWindowSession(opts.Store.Dir())
 
-	return wails.Run(&options.App{
+	// v1.0.4 窗口状态机 + 托盘 + tooltip 轮询(实现见 desktop_window.go)。
+	// 交接给 stack.desktop:调试端点(GET/POST /api/v1/debug/window)经此读取。
+	desktop := newDesktop(opts.Store, st.hub, wsSession)
+	st.desktop.Store(desktop)
+
+	err = wails.Run(&options.App{
 		Title:     "TokenMonitor",
 		Width:     1280,
 		Height:    860,
 		MinWidth:  960,
 		MinHeight: 640,
+		// 静默启动(任务书 §五):窗口创建即隐藏,无首帧闪烁;托盘创建失败
+		// 时 desktop.Start 回退 WindowShow(§七)。
+		StartHidden: desktop.StartHidden(),
 		OnStartup: func(ctx context.Context) {
 			// 先恢复上次的尺寸/位置(含显示器修正,不恢复最小化),再启动
-			// 防抖落盘的轮询;原有启动钩子保持最后执行。
+			// 防抖落盘的轮询;然后接线托盘/静默启动/tooltip 轮询;原有启动
+			// 钩子最后执行(单实例激活 watcher 需要 desktop 控制器就绪)。
 			wsSession.Restore()
 			wsSession.Start()
+			desktop.Start(ctx)
+			if opts.OnDesktopReady != nil {
+				opts.OnDesktopReady(desktop)
+			}
 			if opts.OnWailsStartup != nil {
 				opts.OnWailsStartup(ctx)
 			}
 		},
-		// 关窗前同步保存当前几何(关窗即退出,见 main.go 单实例门)。
-		OnBeforeClose: func(ctx context.Context) bool {
-			wsSession.Shutdown()
-			return false
-		},
+		// 唯一退出拦截点(任务书 §八):关闭收托判定命中 → 落盘几何 + 隐藏
+		// + return true 阻止关闭(后台全继续);否则落盘 + return false 放行
+		// 完整退出(托盘 Exit / 关闭收托关闭 / 托盘不可用)。
+		OnBeforeClose: desktop.OnBeforeClose,
 		AssetServer: &assetserver.Options{
 			// Assets intentionally nil: every request goes to Handler (the
 			// reverse proxy). Validate() passes because Handler is set.
 			Handler: st.proxyHandler(),
 		},
 	})
+
+	// 完整退出(wails.Run 已返回):先释放托盘/tooltip 轮询,defer 的
+	// shutdownStack 再释放采集/HTTP/数据库(幂等,无重复 Shutdown)。
+	desktop.shutdown()
+	return err
 }
 
 // buildStack wires the complete application graph EXCEPT the Wails window:
@@ -180,14 +215,20 @@ func buildStack(opts Options) (st *stack, err error) {
 	settings := opts.Store.Get()
 	dataDir := opts.Store.Dir()
 
-	// Databases: mock.db (demo data) and monitor.db (real Basalt history).
-	// Strictly separate files (architecture.md §5). They live NEXT TO the
-	// config (Store.Dir), so an isolated Store means isolated databases.
-	mockDB, err := storage.Open(filepath.Join(dataDir, "mock.db"))
-	if err != nil {
-		return nil, fmt.Errorf("打开演示数据库失败 (%s): %w", filepath.Join(dataDir, "mock.db"), err)
+	// Databases: monitor.db (real Basalt history) always; mock.db (demo data)
+	// ONLY when DemoDB is set (tests / responsive server) — the regular desktop
+	// path never creates it, and an existing mock.db from an older version is
+	// left on disk untouched (no migration into monitor.db). The two files are
+	// strictly separate (architecture.md §5) and live NEXT TO the config
+	// (Store.Dir), so an isolated Store means isolated databases.
+	var mockDB *storage.DB
+	if opts.DemoDB {
+		mockDB, err = storage.Open(filepath.Join(dataDir, "mock.db"))
+		if err != nil {
+			return nil, fmt.Errorf("打开演示数据库失败 (%s): %w", filepath.Join(dataDir, "mock.db"), err)
+		}
+		st.mockDB = mockDB
 	}
-	st.mockDB = mockDB
 	monitorDB, err := storage.Open(filepath.Join(dataDir, "monitor.db"))
 	if err != nil {
 		return nil, fmt.Errorf("打开正式数据库失败 (%s): %w", filepath.Join(dataDir, "monitor.db"), err)
@@ -204,7 +245,10 @@ func buildStack(opts Options) (st *stack, err error) {
 	// 请求历史）。数据源或引擎连接变化时重建；每次重建得到全新的
 	// metrics.Engine（引擎身份随连接重置）。
 	newCollector := func(s model.Settings) collector.Collector {
-		if s.DemoMode {
+		// Demo 分支要求演示库存在(Options.DemoDB);正式路径 DemoMode 恒
+		// false 且 mockDB 为 nil → 恒走 Basalt。测试/演示栈翻转 demo_mode
+		// 时依旧在 mock 与 Basalt 之间切换。
+		if s.DemoMode && mockDB != nil {
 			return mock.New(mockDB, mockSeed)
 		}
 		col := basalt.New(monitorDB, metrics.NewEngine(), basalt.Options{
@@ -238,8 +282,9 @@ func buildStack(opts Options) (st *stack, err error) {
 	}
 
 	// Phase 4 hardware collector (freeze §3.3): REAL mode ONLY (§D2/§D3).
-	// Demo mode leaves hw nil — the mock collector supplies hardware. The
-	// collector is independent of the Basalt engine (§D12): its own goroutine
+	// Demo mode leaves hw nil — the mock collector supplies hardware. 正式路径
+	// DemoMode 恒 false,自然恒走真实分支。The collector is independent of
+	// the Basalt engine (§D12): its own goroutine
 	// samples GPU/CPU/memory on the hardware interval and emits "system"
 	// snapshots through hub.PublishEvent; while hw is registered the hub
 	// filters the Basalt collector's "system" events (§D10 single emitter).
@@ -290,7 +335,8 @@ func buildStack(opts Options) (st *stack, err error) {
 	}
 
 	// SSE hub: hello/snapshot on connect, 15s ping, throttled collector
-	// events (contract §2).
+	// events (contract §2)。demoMode 参数保持廉价读语义:正式路径恒 false,
+	// 仅测试/演示栈(DemoDB)翻转 demo_mode 时才为 true。
 	//
 	// `today` is DB-backed (monitor.db / mock.db — the single source of truth
 	// for daily usage) and is always read live here: the hub's snapshot cache
@@ -332,7 +378,9 @@ func buildStack(opts Options) (st *stack, err error) {
 		Listener: opts.Listener,
 		StaticFS: opts.StaticFS,
 		API: api.Deps{
-			Cfg:             opts.Store,
+			Cfg: opts.Store,
+			// DB(mock.db)仅 DemoDB 栈非 nil;正式路径为 nil,DemoMode 恒
+			// false → handlers 的 activeDB 恒走 RealDB(monitor.db)。
 			DB:              mockDB,
 			RealDB:          monitorDB,
 			Hub:             hub,
@@ -342,6 +390,10 @@ func buildStack(opts Options) (st *stack, err error) {
 			UsageNotifier: usageNotifier,
 		},
 		SSE: sseHub,
+		// v1.0.4 运行时调试端点(Agent E):窗口状态/控制注入桌面状态机;
+		// desktop 未就绪时按占位形状响应(见 stack.desktop 注释)。
+		WindowState:   st.debugWindowState,
+		WindowControl: st.debugWindowControl,
 		// Phase 5 task 4 (Agent C's Server.Relisten): after the new listener
 		// is live, repoint the desktop proxy at the new port. newAddr is
 		// "host:port" of the ACTUAL listener; the window always proxies to
@@ -387,16 +439,18 @@ func buildStack(opts Options) (st *stack, err error) {
 		}
 	}()
 
-	// Retention pruning: at startup + hourly, honoring current settings. Both
-	// databases are pruned — mock.db accumulates demo history, monitor.db
-	// accumulates real request_log/daily_usage rows (real mode).
+	// Retention pruning: at startup + hourly, honoring current settings.
+	// monitor.db is always pruned (real request_log/daily_usage rows);
+	// mock.db only when DemoDB opened it (demo history).
 	st.pruneDone = make(chan struct{})
 	go func() {
 		defer close(st.pruneDone)
 		prune := func() {
 			s := opts.Store.Get()
-			if err := mockDB.Prune(s.Collection.RequestRetentionDays, s.Collection.HistoryRetentionDays, time.Now()); err != nil {
-				log.Printf("保留期清理失败 (mock.db): %v", err)
+			if mockDB != nil {
+				if err := mockDB.Prune(s.Collection.RequestRetentionDays, s.Collection.HistoryRetentionDays, time.Now()); err != nil {
+					log.Printf("保留期清理失败 (mock.db): %v", err)
+				}
 			}
 			if err := monitorDB.Prune(s.Collection.RequestRetentionDays, s.Collection.HistoryRetentionDays, time.Now()); err != nil {
 				log.Printf("保留期清理失败 (monitor.db): %v", err)
