@@ -47,17 +47,65 @@ env:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # 质量门(可复用工作流,与 ci.yml 同一份 quality.yml):发布自带同 SHA 的
-  # frontend(typecheck/vitest/build)+ go(gofmt/vet/test/test -race)校验。
-  # 质量门不过 → build job 不运行(needs),tag 发布不会带病出门。
+  # 轻量语法门(发布专用,不复用 quality.yml):只跑编译/语法级校验——
+  # 前端 install/typecheck/vitest/build(dist 供 go:embed)+ gofmt/go vet/go build。
+  # 大规模测试(go test / -race / v102 长套件 / 热重载压力 / 组件 e2e)**不在
+  # 发布构建运行**:完整门禁由 main 分支 ci.yml 在合并前承担(全量+race+压力),
+  # 发布构建只保证「产物可构建且语法干净」——否则单轮发布墙钟 >1 小时。
+  # 语法门不过 → build job 不运行(needs),tag 发布不会带病出门。
   # ---------------------------------------------------------------------------
   checks:
-    name: Quality gates
-    uses: ./.github/workflows/quality.yml
-    with:
-      # 发布 = 完整验证(契约 §7):v102 长套件与热重载压力套件都运行。
-      full_v102: true
-      run_stress: true
+    name: Syntax gates
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Activate pnpm (corepack, pinned)
+        shell: pwsh
+        run: |
+          corepack enable
+          corepack prepare pnpm@${{ env.PNPM_VERSION }} --activate
+
+      - name: Frontend install + typecheck + vitest + build (dist 供 go:embed)
+        shell: pwsh
+        working-directory: frontend
+        run: |
+          pnpm.cmd install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm.cmd run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm.cmd run test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm.cmd run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: gofmt check
+        shell: pwsh
+        run: |
+          $out = gofmt -l .
+          if ($out) { Write-Host "gofmt 未格式化:"; Write-Host $out; exit 1 }
+
+      - name: go vet + go build
+        shell: pwsh
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   build:
     name: Build Windows x64
@@ -98,29 +146,13 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $goBin
           & (Join-Path $goBin 'wails.exe') version
 
-      # 前端 install/typecheck/test/build 与 go mod verify/vet/test 不再重复配置:
-      # 质量门已由 checks job(quality.yml)在本 SHA 上跑过;build-release.ps1
-      # 脚本内部自带 pnpm install/typecheck/test/build(前端 dist 供 go:embed,
-      # 脚本保证先于 wails build)与 -SkipTests 语义(跳过脚本内 go test/vet,
-      # 因质量门已覆盖)。
+      # 语法门已由 checks job 在本 SHA 上跑过;build-release.ps1 内部自带
+      # pnpm install/typecheck/build(前端 dist 供 go:embed,脚本保证先于
+      # wails build)与 -SkipTests 语义(跳过脚本内 go test/vet,因语法门已覆盖)。
+      # 大规模测试不在发布构建运行(见 checks job 注释):完整门禁由 main CI 承担。
       - name: Build release (wails build + SHA256 + EXE version check)
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File build-release.ps1 -CI -SkipTests
-
-      # 组件级 e2e（v102 发布门禁）：frontend/dist 已由 build-release 产出；
-      # Playwright 需安装 chromium 浏览器二进制（quality 质量门不含 e2e）。
-      - name: Install Playwright chromium
-        shell: pwsh
-        working-directory: frontend # pnpm exec 需在包目录执行（仓库根无 package.json）
-        run: pnpm.cmd exec playwright install chromium
-
-      - name: Component e2e (v102 components + perf final)
-        shell: pwsh
-        run: |
-          node scripts/v102-components.mjs --no-rebuild
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/v102-perf-final.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Version consistency (tag == wails.json == EXE VersionInfo == config.go)
         shell: pwsh

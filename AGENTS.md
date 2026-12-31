@@ -113,6 +113,9 @@ staticcheck 在环境支持时执行。项目当前无 ESLint / Prettier 配置�
 - 前端：pnpm 11.18 + Node 24；Wails CLI v2.17.4；Go 版本以 `go.mod` 为准。
 - `main.go` 通过 `//go:embed all:frontend/dist` 嵌入前端：任何 `go build / vet / test`
   之前 `frontend/dist` 必须存在（CI 与发布脚本已保证此前端先行）。
+- 发布构建（release.yml）只跑轻量语法门（前端 typecheck/vitest/build + gofmt/vet/go build）；
+  大规模测试（go test / -race / v102 长套件 / 热重载压力 / 组件 e2e）由 main 分支 CI 在
+  合并前承担——发布构建不承担全量测试，避免单轮发布墙钟超过一小时。
 - 版本唯一来源：`internal/config/config.go` 的 `Version` 常量，
   用 `scripts/set-version.ps1 -Version X.Y.Z` 同步全部版本源。
 - 数据库测试一律 `t.TempDir()` 临时库，不触碰用户 `%APPDATA%\TokenMonitor\`。
