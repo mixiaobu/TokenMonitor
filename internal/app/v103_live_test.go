@@ -54,6 +54,10 @@ type v103Engine struct {
 	decoding                               int // /slots 解码槽位数
 	prefillSlot                            bool
 	totalsReq, totalsPrompt, totalsWritten float64
+	// 实例锚：进程生命周期内稳定。真实引擎 totals.since / started 不随请求
+	// 变化；若夹具按请求重算，采集器 instanceID 每秒变化 → 通道A 每 tick 都
+	// 是首观测（只建基线不计聚合），今日用量永远不前进（间歇性失败根因）。
+	since, started int64
 }
 
 func (e *v103Engine) set(state string, tokS, prefill *float64, phase *string, running, decoding int, prefillSlot bool) {
@@ -114,13 +118,13 @@ func (e *v103Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		doc := map[string]any{
 			"engine": map[string]any{
 				"model": "test-model", "version": "0.0.0-v103", "running": e.running,
-				"started": time.Now().Add(-time.Hour).Unix(), "batch_slots": 3,
+				"started": e.started, "batch_slots": 3,
 			},
 			"live":     live,
 			"requests": []any{},
-			"started":  float64(time.Now().Add(-time.Hour).Unix()),
+			"started":  float64(e.started),
 			"totals": map[string]any{
-				"since":    float64(time.Now().Add(-time.Hour).Unix()),
+				"since":    float64(e.since),
 				"requests": e.totalsReq, "prompt": e.totalsPrompt,
 				"reused": 0, "written": e.totalsWritten,
 				"prompt_ms": 0, "decode_ms": 0,
@@ -189,7 +193,8 @@ func newV103Env(t *testing.T) *v103Env {
 	if err != nil {
 		t.Fatalf("打开数据库失败: %v", err)
 	}
-	eng := &v103Engine{state: "idle"}
+	anchor := time.Now().Add(-time.Hour).Unix()
+	eng := &v103Engine{state: "idle", since: anchor, started: anchor}
 	fe := httptest.NewServer(eng)
 	t.Cleanup(fe.Close)
 
