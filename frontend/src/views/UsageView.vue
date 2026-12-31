@@ -350,7 +350,13 @@ watch(
       forcedRefresh()
       return
     }
-    const kind = classifyUsageEvent(event.affected_dates, engineStore.usageGapPending)
+    // cleanup 标志(用例③裁定):窗口内发生过清理 → 强制类,无论日期是否具体
+    // (第 3 页清理等场景必须无视「第一页」增量守卫);缺省 → 非清理。
+    const kind = classifyUsageEvent(
+      event.affected_dates,
+      engineStore.usageGapPending,
+      event.cleanup === true,
+    )
     if (kind === 'incremental') {
       scheduleIncrementalRefresh(event)
       return

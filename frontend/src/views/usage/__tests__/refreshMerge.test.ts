@@ -384,10 +384,17 @@ describe('createDedupRunner(单资源在途去重,契约 §6)', () => {
 
 describe('七类更新判定(契约 §3)', () => {
   it('事件级分类:缺口 > 清理失效 > 普通增量', () => {
-    expect(classifyUsageEvent(['2026-12-30'], false)).toBe('incremental') // ①
-    expect(classifyUsageEvent([], false)).toBe('cleanup') // ② 清理失效(全量失效)
-    expect(classifyUsageEvent(['2026-12-30'], true)).toBe('gap') // ③ 漏帧(优先级最高)
+    // ① cleanup 缺省/false 且 dates 非空 → 增量
+    expect(classifyUsageEvent(['2026-12-30'], false)).toBe('incremental')
+    expect(classifyUsageEvent(['2026-12-30'], false, false)).toBe('incremental')
+    // ② dates 为空(全量失效)→ 清理;cleanup=true(用例③裁定)→ 强制,无论 dates
+    expect(classifyUsageEvent([], false)).toBe('cleanup')
+    expect(classifyUsageEvent(['2026-12-30'], false, true)).toBe('cleanup')
+    expect(classifyUsageEvent([], false, true)).toBe('cleanup')
+    // 漏帧优先级最高(与 cleanup 标志叠加仍为 gap)
+    expect(classifyUsageEvent(['2026-12-30'], true)).toBe('gap')
     expect(classifyUsageEvent([], true)).toBe('gap')
+    expect(classifyUsageEvent(['2026-12-30'], true, true)).toBe('gap')
   })
 
   it('hello 基线重置分类:回落 → 重启;延续/首连 → 重连', () => {

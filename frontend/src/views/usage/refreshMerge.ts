@@ -19,6 +19,10 @@ export interface UsageUpdatedLike {
    *  缺省(旧后端/未上线)→ 视为有变(保守刷新);显式 false → 聚合未变
    *  (如仅清理请求记录:明细变了,每日/小时聚合不变)。 */
   aggregates_changed?: boolean
+  /** 本帧覆盖范围内是否发生过清理(v1.0.2 §3 用例③裁定,B 生产;
+   *  合并帧 OR 语义:窗口内任一帧为清理即 true)。缺省(旧后端)→ 视为非清理。
+   *  true → 强制类(无论第几页/何种排序重取,与「②清理失效」字面一致)。 */
+  cleanup?: boolean
 }
 
 /** take() 返回的合并结果(已复位缓冲)。 */
@@ -227,10 +231,20 @@ export function isForcedUpdate(kind: UsageUpdateKind): boolean {
   return kind !== 'incremental'
 }
 
-/** 事件级分类(优先级:漏帧 > 清理失效 > 普通增量)。 */
-export function classifyUsageEvent(affectedDates: string[], gapPending: boolean): UsageUpdateKind {
+/**
+ * 事件级分类(优先级:漏帧 > 清理失效 > 普通增量)。
+ * cleanup 标志(用例③裁定):event.cleanup === true → 强制类,无论 affected_dates
+ * 是否带具体日期(带日期的清理同样必须无视分页/排序守卫——如第 3 页清理,
+ * 当前页记录被删,仅「第一页」增量守卫会漏刷);合并帧 OR 语义下窗口内发生过
+ * 清理即 true → 强制(安全方向)。缺省/false 且 dates 非空 → 普通增量。
+ */
+export function classifyUsageEvent(
+  affectedDates: string[],
+  gapPending: boolean,
+  cleanup = false,
+): UsageUpdateKind {
   if (gapPending) return 'gap'
-  if (affectedDates.length === 0) return 'cleanup'
+  if (cleanup || affectedDates.length === 0) return 'cleanup'
   return 'incremental'
 }
 
