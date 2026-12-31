@@ -1,4 +1,4 @@
-# v104-background.ps1 - 30-minute background validation skeleton (Agent E, v1.0.4).
+﻿# v104-background.ps1 - 30-minute background validation skeleton (Agent E, v1.0.4).
 #
 # Launches an isolated TokenMonitor instance (TM_INSTANCE suffix + temp APPDATA
 # + isolated port), then samples every IntervalSec until Minutes elapse:
@@ -32,7 +32,12 @@ if ($AppdataDir -eq '') { $AppdataDir = Join-Path $repo ("tmp\" + $Instance + "-
 if (-not (Test-Path $AppdataDir)) { New-Item -ItemType Directory -Force -Path $AppdataDir | Out-Null }
 
 # Isolated config: copy-free minimal settings on our own port (no BOM).
-$configPath = Join-Path $AppdataDir 'config.json'
+# 层级必须是 <APPDATA>\TokenMonitor\config.json:应用 DataDir 会追加 \TokenMonitor,
+# 写到父级会被忽略 → 回退默认配置(端口 9191)。
+$configPath = Join-Path $AppdataDir 'TokenMonitor\config.json'
+if (-not (Test-Path (Split-Path $configPath -Parent))) {
+    New-Item -ItemType Directory -Force -Path (Split-Path $configPath -Parent) | Out-Null
+}
 if (-not (Test-Path $configPath)) {
     $cfg = @"
 {
@@ -84,7 +89,9 @@ function Get-WebView2Memory([int]$rootPid) {
 $env:TM_INSTANCE = $Instance
 $env:APPDATA = $AppdataDir
 $env:TOKENMONITOR_DEBUG = '1'
-$proc = Start-Process -FilePath $Exe -PassThru
+$proc = Start-Process -FilePath $Exe -PassThru `
+    -RedirectStandardOutput (Join-Path $repo ("tmp\" + $Instance + "-inst.out")) `
+    -RedirectStandardError (Join-Path $repo ("tmp\" + $Instance + "-inst.err"))
 Write-Host ("Launched PID {0} (instance {1}, appdata {2}, port {3})" -f $proc.Id, $Instance, $AppdataDir, $Port)
 
 $healthy = $false
