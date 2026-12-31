@@ -160,7 +160,14 @@ func TestScenario30_FirstConnectHistoricalAndLongOutage(t *testing.T) {
 
 	// Part B — long outage: retained snapshots, no zeroing.
 	reqsBefore := c.RequestList()
-	tpBefore := len(c.ThroughputWindow(ringScanWindow))
+	// 保留红线的断言对象是「故障前的点不丢」而非「故障期间不新增」：状态机
+	// 标记 down 之前可能有一次 fetch  slip 通过并追加一个点（合法行为），
+	// 严格相等会在竞态时序下假失败。
+	tpBeforePts := c.ThroughputWindow(ringScanWindow)
+	tpBefore := make([]int64, 0, len(tpBeforePts))
+	for _, p := range tpBeforePts {
+		tpBefore = append(tpBefore, p.TS)
+	}
 	todayBefore := c.Today()
 	sysBefore := c.SystemStatus()
 
@@ -180,8 +187,18 @@ func TestScenario30_FirstConnectHistoricalAndLongOutage(t *testing.T) {
 	if got := len(c.RequestList()); got != len(reqsBefore) {
 		t.Errorf("RequestList during outage = %d, want %d (last-known display retained)", got, len(reqsBefore))
 	}
-	if got := len(c.ThroughputWindow(ringScanWindow)); got != tpBefore {
-		t.Errorf("throughput ring during outage = %d points, want %d (retained)", got, tpBefore)
+	afterTS := make(map[int64]bool, len(tpBefore))
+	for _, p := range c.ThroughputWindow(ringScanWindow) {
+		afterTS[p.TS] = true
+	}
+	lost := 0
+	for _, ts := range tpBefore {
+		if !afterTS[ts] {
+			lost++
+		}
+	}
+	if lost != 0 {
+		t.Errorf("throughput ring lost %d pre-outage points during outage (retained red line)", lost)
 	}
 	if sysAfter := c.SystemStatus(); sysBefore != nil && sysAfter != nil &&
 		len(sysBefore.GPUs) != len(sysAfter.GPUs) {
