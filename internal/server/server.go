@@ -38,16 +38,16 @@ type Options struct {
 	SSE *SSEHub
 	// OnAddrChange, when set, is called synchronously after a SUCCESSFUL
 	// Relisten with (oldAddr, newAddr) — the app layer uses it to repoint
-	// the Wails assetserver reverse proxy at the new port (phase 5 task 4;
-	// internal/app/app.go captures the target URL at startup, so without
-	// this hook the desktop window would keep proxying to a dead port).
+	// the Wails assetserver reverse proxy at the new port (internal/app/app.go
+	// captures the target URL at startup, so without this hook the desktop
+	// window would keep proxying to a dead port).
 	OnAddrChange func(oldAddr, newAddr string)
-	// OnRelisten is the same hook in the signature Agent E requested
-	// (newAddr only). When both are set, OnAddrChange runs first, then
-	// OnRelisten. app.go only needs one of them.
+	// OnRelisten is the same hook with a newAddr-only signature. When both
+	// are set, OnAddrChange runs first, then OnRelisten. app.go only needs
+	// one of them.
 	OnRelisten func(newAddr string)
-	// WindowState, when set, backs GET /api/v1/debug/window (v1.0.4
-	// verification infra): it reports the desktop window state machine —
+	// WindowState, when set, backs GET /api/v1/debug/window: it reports the
+	// desktop window state machine —
 	// state is "visible" or "hidden", minimized is the Win32 minimized flag.
 	// nil → the endpoint answers the placeholder {"state":"unknown"}.
 	WindowState func() (state string, minimized bool)
@@ -57,6 +57,11 @@ type Options struct {
 	// nil → the endpoint answers HTTP 501. Loopback-only, like the other
 	// state-changing routes.
 	WindowControl func(action string) bool
+	// SlowLog, when set, backs GET /api/v1/debug/slowlog: it returns the
+	// stage-timing ring buffer (summary/overview/collector phases) as a
+	// JSON-serializable value. nil → the endpoint answers HTTP 501.
+	// Read-only and open to every client, like the other debug GETs.
+	SlowLog func() any
 }
 
 // Server wraps http.Server plus its mux.
@@ -68,8 +73,8 @@ type Server struct {
 	handler http.Handler
 	sse     *SSEHub
 	// relistenMu serializes Relisten with itself, ListenAndServe and
-	// Shutdown, and guards the srv/lis/addr fields below (phase 5 task 4:
-	// the listener can be hot-swapped while requests are being served).
+	// Shutdown, and guards the srv/lis/addr fields below (the listener can be
+	// hot-swapped while requests are being served).
 	relistenMu sync.Mutex
 	srv        *http.Server
 	lis        net.Listener
@@ -78,9 +83,11 @@ type Server struct {
 	onAddrChange func(oldAddr, newAddr string)
 	onRelisten   func(newAddr string)
 
-	// v1.0.4 runtime-debug injections (Options.WindowState/WindowControl).
+	// Runtime-debug injections (Options.WindowState/WindowControl).
 	windowState   func() (state string, minimized bool)
 	windowControl func(action string) bool
+	// slowLog backs GET /api/v1/debug/slowlog (Options.SlowLog).
+	slowLog func() any
 }
 
 // relistenDrainGrace is the pause between broadcasting the relisten frame
@@ -91,19 +98,19 @@ const relistenDrainGrace = 150 * time.Millisecond
 
 // relistenShutdownTimeout bounds the graceful drain of the OLD http.Server.
 // SSE streams that never reconnect are force-closed when it elapses; the
-// process never exits because of a re-listen (phase 5 task 4).
+// process never exits because of a re-listen.
 const relistenShutdownTimeout = 1 * time.Second
 
 // New builds the server (API routes + SSE + static + SPA fallback). It does
 // not listen.
 func New(opts Options) (*Server, error) {
 	if opts.SSE == nil {
-		// S4 (phase 5 review): contract §2 mandates hello + snapshot on every
-		// new SSE connection. The old nil snapshot func silently dropped the
-		// snapshot frame, so a bare server (test wiring, minimal embedding)
-		// connected but never delivered state. Fall back to an empty
-		// collector.Snapshot{} — production (internal/app/app.go) injects the
-		// real snapshot provider.
+		// Contract: hello + snapshot on every new SSE connection. A nil
+		// snapshot func would silently drop the snapshot frame, so a bare
+		// server (test wiring, minimal embedding) connected but never
+		// delivered state. Fall back to an empty collector.Snapshot{} —
+		// production (internal/app/app.go) injects the real snapshot
+		// provider.
 		opts.SSE = NewSSEHub(nil, nil, func() any { return collector.Snapshot{} })
 	}
 	mux := http.NewServeMux()
@@ -127,9 +134,10 @@ func New(opts Options) (*Server, error) {
 		onRelisten:    opts.OnRelisten,
 		windowState:   opts.WindowState,
 		windowControl: opts.WindowControl,
+		slowLog:       opts.SlowLog,
 	}
 
-	// Phase 5 task 4: wire the hot re-listen hooks the API layer needs
+	// Wire the hot re-listen hooks the API layer needs
 	// (PUT /settings → deps.Relisten / deps.CurrentAddr). Explicit values
 	// (tests) win; production gets the real listener swap.
 	if opts.API.Relisten == nil {
@@ -139,9 +147,9 @@ func New(opts Options) (*Server, error) {
 		opts.API.CurrentAddr = s.CurrentAddr
 	}
 	if opts.API.SSE == nil {
-		// Phase 5: the hub built above must also be the API layer's settings
-		// notifier, or PUT /settings silently skips the settings_changed
-		// broadcast (nil-guard in putSettings) for any caller that only sets
+		// The hub built above must also be the API layer's settings notifier,
+		// or PUT /settings silently skips the settings_changed broadcast
+		// (nil-guard in putSettings) for any caller that only sets
 		// Options.SSE. Explicit wiring (internal/app/app.go) wins.
 		opts.API.SSE = opts.SSE
 	}
@@ -153,14 +161,19 @@ func New(opts Options) (*Server, error) {
 	// SSE endpoint (contract §2).
 	mux.Handle("GET /api/v1/events", opts.SSE)
 
-	// Gated debug endpoint (phase 5, Agent F): GET /api/v1/debug/stats,
-	// registered only when TOKENMONITOR_DEBUG=1 (debug.go).
+	// Gated debug endpoint: GET /api/v1/debug/stats, registered only when
+	// TOKENMONITOR_DEBUG=1 (debug.go).
 	registerDebug(mux, opts.SSE)
 
-	// Runtime debug endpoints (v1.0.4 verification, Agent E): always
-	// registered — GET /api/v1/debug/runtime + window state/control
-	// (runtime_debug.go).
+	// Runtime debug endpoints: always registered — GET /api/v1/debug/runtime
+	// + window state/control (runtime_debug.go).
 	registerRuntimeDebug(mux, s.windowState, s.windowControl)
+
+	// Diagnostics: SSE connection/drop counters (sse_debug.go) and the
+	// summary stage-timing ring buffer (slowlog_debug.go). Always registered,
+	// read-only.
+	registerSSEDebug(mux, s.sse)
+	registerSlowLogDebug(mux, s.slowLog)
 
 	// Static frontend + SPA fallback.
 	static := opts.StaticFS
@@ -229,8 +242,8 @@ func (s *Server) ListenAndServe() error {
 func (s *Server) Addr() string { return s.CurrentAddr() }
 
 // CurrentAddr returns the address the service is ACTUALLY listening on
-// ("host:port") — it follows hot re-listens (phase 5 task 4). Before the
-// first bind it returns the configured Options.Addr fallback.
+// ("host:port") — it follows hot re-listens. Before the first bind it
+// returns the configured Options.Addr fallback.
 func (s *Server) CurrentAddr() string {
 	s.relistenMu.Lock()
 	defer s.relistenMu.Unlock()
@@ -245,7 +258,7 @@ func (s *Server) addrLocked() string {
 	return s.addr
 }
 
-// Relisten hot-swaps the listening address (phase 5 task 4). Flow:
+// Relisten hot-swaps the listening address. Flow:
 //
 //  1. bind the NEW listener first — on failure (port in use, bad address)
 //     the old listener keeps serving and the old configuration stays valid;

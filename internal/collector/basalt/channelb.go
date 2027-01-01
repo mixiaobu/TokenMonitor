@@ -1,4 +1,4 @@
-// channelb.go — Phase 3.5 通道 B:明细行源切换 /api/monitor → request_log +
+// channelb.go — 通道 B:明细行源切换 /api/monitor → request_log +
 // request_content(契约 §一/§四/§六/§七)。
 //
 // 分工红线(与 lead 裁决对齐):
@@ -35,7 +35,7 @@ import (
 	"tokenmonitor/internal/storage"
 )
 
-// channelBState holds the Phase 3.5 channel B (/api/monitor detail channel)
+// channelBState holds the channel B (/api/monitor detail channel)
 // state. Guarded by c.mu. Storage owns request_log/request_content; this is
 // collector-side polling/dedup/capability state.
 type channelBState struct {
@@ -143,7 +143,7 @@ func (c *BasaltCollector) chBNoticeMetrics(now time.Time) {
 // Tick stage
 // ---------------------------------------------------------------------------
 
-// pollMonitor runs the Phase 3.5 channel B pass: capability probe (when due),
+// pollMonitor runs the channel B pass: capability probe (when due),
 // adaptive-interval list poll, and bounded content fetches. Fetches run outside
 // c.mu (same single-flight pattern as pollMetrics); state mutation re-locks.
 // Channel B failures are isolated — they never touch the connection state

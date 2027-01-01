@@ -1,6 +1,6 @@
 //go:build !windows
 
-// Non-Windows stubs for the CPU glue (freeze §3.2). Phase 4 is
+// Non-Windows stubs for the CPU glue (freeze §3.2). The hardware collector is
 // Windows-native; these keep the package compiling and the collector alive on
 // other platforms — every method reports ErrNotSupported and SysProviderImpl
 // maps that to null fields (freeze §D6/§D7: CPU failure sets status.cpu_ok=

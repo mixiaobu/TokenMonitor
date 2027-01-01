@@ -1,6 +1,5 @@
-// Runtime debug endpoints (v1.0.4 verification infrastructure, Agent E):
-// resource counters and desktop window state/control for the automated
-// 100-cycle hide/show and 30-minute background validation runs.
+// Runtime debug endpoints: resource counters and desktop window state/control
+// for the automated hide/show and background validation runs.
 //
 // Unlike /api/v1/debug/stats (debug.go, gated by TOKENMONITOR_DEBUG=1)
 // these routes are ALWAYS registered: the verification scripts drive a
@@ -23,7 +22,7 @@ import (
 //
 //	windowState / windowControl are the app-layer injections declared on
 //
-// Options (v1.0.4 wiring contract, Agent B owns the implementation):
+// Options:
 //
 //	WindowState  func() (state string, minimized bool)
 //	  state is "visible" | "hidden" (the window state machine of the tray

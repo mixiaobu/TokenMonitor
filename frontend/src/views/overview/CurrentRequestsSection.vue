@@ -4,10 +4,13 @@
 // 空闲/无活跃请求 → EmptyState 空状态(引擎离线→wifi-off;在线无请求→inbox)。
 // 桌面:DataTable 六列,全部列固定宽度 → 布局稳定不跳动;阶段列 8px 状态点+文字。
 // 移动(<768,useMobile):三行式卡片;不可得 →「—」,绝不虚构。
-// 术语(v1.0.5 契约 §4):活动请求/已输出/生成速度/耗时。
-// 紧凑值(契约 §2.3/§3):活动请求 Token → formatTokenUsage + ExactValue(exactUnit=Token);
-// 耗时 → formatLatencyMs;槽位编号/请求 ID 保持原始整数(契约 §2.3 不换算)。
-// 新鲜度(§5):requestsStale(请求采集间隔 + offset 校正,useFreshness 提供)→
+// 标识(契约 §7):主标签 = 槽位编号「槽位 N」(N=slot id);`slot-编号:时间戳` 是内部键
+// (列表 key/身份判断保留,row-key=id),不展示;正式请求 ID(引擎 r_NNNN)仅在用量页
+// 历史请求记录表展示,本表不出现。
+// 术语(契约 §2.4):活动请求/输入 Token/输出 Token/生成速率(单请求)/耗时。
+// 紧凑值:活动请求 Token → formatTokenUsage + ExactValue(exactUnit=Token);
+// 耗时 → formatLatencyMs;槽位编号保持原始整数(不换算)。
+// 新鲜度:requestsStale(请求采集间隔 + offset 校正,useFreshness 提供)→
 // 列表有数据时头部显示「更新停摆」过期标记。
 import { computed } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
@@ -38,20 +41,20 @@ const isEmpty = computed(() => !loading.value && rows.value.length === 0)
 
 // 桌面六列(design-system §5(4));每列固定宽度 → 行内容变化时列宽不抖(布局稳定)。
 const columns = [
-  { key: 'id', title: '请求 ID', width: '24%' },
+  { key: 'slot_id', title: '槽位', width: '12%' },
   { key: 'phase', title: '阶段', width: '14%' },
-  { key: 'input_tokens', title: '输入', align: 'right' as const, numeric: true, width: '14%' },
-  { key: 'output_tokens', title: '已输出', align: 'right' as const, numeric: true, width: '14%' },
-  { key: 'decode_tok_s', title: '生成速度', align: 'right' as const, numeric: true, width: '16%' },
+  { key: 'input_tokens', title: '输入 Token', align: 'right' as const, numeric: true, width: '16%' },
+  { key: 'output_tokens', title: '输出 Token', align: 'right' as const, numeric: true, width: '16%' },
+  { key: 'decode_tok_s', title: '生成速率', align: 'right' as const, numeric: true, width: '16%' },
   { key: 'elapsed_ms', title: '耗时', align: 'right' as const, numeric: true, width: '18%' },
 ]
 
 function speedText(v: unknown): string {
   return formatThroughput(typeof v === 'number' ? v : null)
 }
-/** 槽位编号:#N;slot_id 不可得(null/undefined)→「—」。 */
+/** 主标签:槽位 N(N=slot id);slot_id 不可得(null/undefined)→「—」。 */
 function slotText(v: unknown): string {
-  return typeof v === 'number' ? `#${v}` : '—'
+  return typeof v === 'number' ? `槽位 ${v}` : '—'
 }
 /** 耗时 title:完整毫秒值(紧凑展示经 formatLatencyMs)。 */
 function elapsedTitle(v: unknown): string | undefined {
@@ -78,8 +81,8 @@ function elapsedTitle(v: unknown): string | undefined {
         :loading="loading"
         row-key="id"
       >
-        <template #cell-id="{ row }">
-          <span class="req-id" :title="row.id">{{ row.id }}</span>
+        <template #cell-slot_id="{ row }">
+          <span class="req-slot">{{ slotText(row.slot_id) }}</span>
         </template>
         <template #cell-phase="{ row }">
           <span class="phase">
@@ -139,16 +142,16 @@ function elapsedTitle(v: unknown): string | undefined {
         <li v-for="r in rows" :key="r.id" class="req-card">
           <!-- 行1:ID + 状态 -->
           <div class="req-row1">
-            <span class="req-id" :title="r.id">{{ r.id }}</span>
+            <span class="req-slot">{{ slotText(r.slot_id) }}</span>
             <span class="phase">
               <span class="phase-dot" :style="{ background: phaseDot(r.phase) }"></span>
               {{ phaseLabel(r.phase) }}
             </span>
           </div>
-          <!-- 行2:输入 + 缓存 + 已输出(紧凑值 + ExactValue,与桌面一致) -->
+          <!-- 行2:输入 Token + 缓存复用 + 输出 Token(紧凑值 + ExactValue,与桌面一致) -->
           <div class="req-row2">
             <span class="kv-item">
-              <span class="kv-label">输入</span>
+              <span class="kv-label">输入 Token</span>
               <span class="kv-value tnum">
                 <ExactValue
                   v-if="typeof r.input_tokens === 'number'"
@@ -161,7 +164,7 @@ function elapsedTitle(v: unknown): string | undefined {
               </span>
             </span>
             <span class="kv-item">
-              <span class="kv-label">缓存</span>
+              <span class="kv-label">缓存复用</span>
               <span class="kv-value tnum">
                 <ExactValue
                   v-if="typeof r.cached_tokens === 'number'"
@@ -174,7 +177,7 @@ function elapsedTitle(v: unknown): string | undefined {
               </span>
             </span>
             <span class="kv-item">
-              <span class="kv-label">已输出</span>
+              <span class="kv-label">输出 Token</span>
               <span class="kv-value tnum">
                 <ExactValue
                   v-if="typeof r.output_tokens === 'number'"
@@ -187,14 +190,10 @@ function elapsedTitle(v: unknown): string | undefined {
               </span>
             </span>
           </div>
-          <!-- 行3:槽位 + 生成速度 + 耗时 -->
+          <!-- 行3:生成速率 + 耗时(槽位已上移行1 主标签) -->
           <div class="req-row3">
             <span class="kv-item">
-              <span class="kv-label">槽位</span>
-              <span class="kv-value tnum">{{ slotText(r.slot_id) }}</span>
-            </span>
-            <span class="kv-item">
-              <span class="kv-label">生成速度</span>
+              <span class="kv-label">生成速率</span>
               <span class="kv-value tnum">{{ speedText(r.decode_tok_s) }}</span>
             </span>
             <span class="kv-item">
@@ -217,14 +216,11 @@ function elapsedTitle(v: unknown): string | undefined {
   cursor: help;
   white-space: nowrap;
 }
-.req-id {
+.req-slot {
   font-size: 13px;
+  font-weight: 500;
   color: var(--text-1);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: block;
-  max-width: 100%;
   min-width: 0;
 }
 .phase {
@@ -275,10 +271,13 @@ function elapsedTitle(v: unknown): string | undefined {
   align-items: baseline;
   min-width: 0;
 }
-/* 布局:行2(输入/缓存/已输出)与行3(槽位/生成速度/耗时)为三列 */
-.req-row2,
-.req-row3 {
+/* 布局:行2(输入/缓存复用/输出)三列;行3(生成速率/耗时)两列 */
+.req-row2 {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 4px 12px;
+}
+.req-row3 {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 4px 12px;
 }
 .req-row1 {

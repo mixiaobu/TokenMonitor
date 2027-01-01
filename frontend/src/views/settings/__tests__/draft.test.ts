@@ -1,4 +1,4 @@
-// 设置草稿校验/脏检测测试(v1.0.3 §12):间隔错误文案用秒(与控件一致,不暴露毫秒口径);
+// 设置草稿校验/脏检测测试:间隔错误文案用秒(与控件一致,不暴露毫秒口径);
 // 未修改不脏(SaveBar 据此不常驻展示),修改后脏,重新同步后恢复不脏。
 // node 环境:最小 window 桩(theme.ts 模块级使用 matchMedia),动态导入被测模块。
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -61,7 +61,7 @@ beforeAll(() => {
   }
 })
 
-describe('间隔校验(v1.0.3 §12:文案用秒)', () => {
+describe('间隔校验(文案用秒)', () => {
   it('合法范围 250–60000ms(0.25–60 秒)通过', async () => {
     const { validateIntervalMs } = await import('@/views/settings/draft')
     expect(validateIntervalMs(250, '引擎采集间隔')).toBeUndefined()
@@ -77,7 +77,7 @@ describe('间隔校验(v1.0.3 §12:文案用秒)', () => {
 
   it('非整数毫秒拒绝', async () => {
     const { validateIntervalMs } = await import('@/views/settings/draft')
-    expect(validateIntervalMs(1500.5, '槽位采集间隔')).toBe('槽位采集间隔范围:0.25–60 秒')
+    expect(validateIntervalMs(1500.5, '请求采集间隔')).toBe('请求采集间隔范围:0.25–60 秒')
   })
 })
 

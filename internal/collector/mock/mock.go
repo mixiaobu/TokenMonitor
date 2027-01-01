@@ -31,7 +31,7 @@ import (
 )
 
 // Compile-time proof that Mock satisfies the collector interfaces, including
-// the optional Phase 3 AccountingStatusProvider (freeze doc §6.2).
+// the optional AccountingStatusProvider (freeze doc §6.2).
 var (
 	_ collector.Collector                = (*Mock)(nil)
 	_ collector.AccountingStatusProvider = (*Mock)(nil)
@@ -921,7 +921,7 @@ func (m *Mock) systemStatusLocked() *model.SystemStatus {
 		Index: 0, Name: strPtr("Tesla V100-PCIE-32GB"),
 		Util: f1(m.gpu0Util), MemUsedMB: f1(m.gpu0Mem), MemTotalMB: f1(32768),
 		TempC: temp0, CoreClockMHZ: f1(m.gpu0CClock), MemClockMHZ: f1(m.gpu0MClock),
-		FanPercent: nil, // V100 fan not simulated (Phase 1.5 §7: permanently nil, same as GPU1)
+		FanPercent: nil, // V100 fan not simulated (§7: permanently nil, same as GPU1)
 		PowerW:     f1(m.gpu0Power),
 	}
 	gpu1 := model.GPUStatus{
@@ -1166,7 +1166,7 @@ func (m *Mock) todayLocked() model.TodayStats {
 		OutputTokens: agg.OutputTokens, CachedTokens: agg.CachedTokens,
 		RequestCount: agg.RequestCount,
 	}
-	// 平均生成速度与正式栈同口径：持久聚合（usage_hourly Σoutput/Σdecode_ms）。
+	// 平均生成速率与正式栈同口径：持久聚合（usage_hourly Σoutput/Σdecode_ms）。
 	// demo 栈 usage_hourly 由 refreshHourlyTx 从同源 request_log 派生，两口径
 	// 数值等价（逐桶 int64 截断），统一后消除 demo/正式栈 ≤0.1 的 Round1
 	// 边界差。查询失败 → nil（暂不可用，绝不 0 填充）。

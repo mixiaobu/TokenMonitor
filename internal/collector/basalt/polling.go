@@ -34,7 +34,8 @@
 // (Mode A) and wall-clock loop ticks can interleave, so `now` may jump
 // backward relative to the last-fetch anchor. Backward jumps are treated as
 // DUE (resync), never as "wait 98 days" — real-world clock corrections get
-// the same treatment. Rate math downstream (D's SampleRate guards, mapping.go
+// the same treatment. Rate math downstream (the metrics SampleRate guards,
+// mapping.go
 // negative guards) never produces negative speeds from a skewed anchor.
 //
 // The interval-gate anchors (lastMetrics/lastSlots) live in the CALLER's
@@ -99,9 +100,9 @@ func (c *BasaltCollector) fetchSync(ctx context.Context, path string) *fetchResu
 // then reflects the waiter's stale timestamp, not a real clock rewind. Passing
 // false suppresses that phantom resync (a resync storm: every stale waiter
 // re-fetching immediately — measured /metrics rate ~2× the interval under 4
-// concurrent drivers, Phase 5 scenario-26 investigation). A real backward jump
-// is still resynced on the next Tick that does not wait (its `now` predates a
-// STABLE anchor — callers only suppress when the anchor moved during the wait).
+// concurrent drivers). A real backward jump is still resynced on the next Tick
+// that does not wait (its `now` predates a STABLE anchor — callers only suppress
+// when the anchor moved during the wait).
 func dueLocked(last time.Time, interval time.Duration, now time.Time, allowBackwardResync bool) bool {
 	if last.IsZero() {
 		return true
@@ -159,12 +160,12 @@ func (c *BasaltCollector) pollMetrics(now time.Time) []collector.Event {
 
 	res := c.fetchSync(ctx, "/metrics")
 
-	// Pure body parses OUTSIDE the critical section (Phase 5 audit, Agent A):
-	// mapSystemStatus and mapLiveHints are full-body json.Unmarshal passes
-	// that depend on nothing but the body — running them under c.mu blocked
-	// every reader (EngineStatus/Snapshot/Today) and every other driver for
-	// their duration, on top of D's OnMetrics + mapCompletedRequests (which
-	// need the post-apply engine state and stay in applyMetricsResultLocked).
+	// Pure body parses OUTSIDE the critical section: mapSystemStatus and
+	// mapLiveHints are full-body json.Unmarshal passes that depend on nothing
+	// but the body — running them under c.mu blocked every reader
+	// (EngineStatus/Snapshot/Today) and every other driver for their duration,
+	// on top of OnMetrics + mapCompletedRequests (which need the post-apply
+	// engine state and stay in applyMetricsResultLocked).
 	// preHints is only APPLIED on the accepted-body path (mapLiveHints' doc:
 	// zero hints on parse failure), so pre-parsing preserves the
 	// "failures keep the previous hints" rule exactly.
@@ -190,13 +191,12 @@ func (c *BasaltCollector) pollMetrics(now time.Time) []collector.Event {
 }
 
 // applyMetricsResultLocked processes one /metrics outcome under c.mu:
-// connection state machine, D's OnMetrics (rows + instance change), hardware
+// connection state machine, OnMetrics (rows + instance change), hardware
 // → SystemStatus cache, display mapping, row staging. It returns no events:
-// throughput points ring into D (one per OnMetrics) and the connection-
-// transition engine event is emitted at the Tick tail — Phase 6
-// event-forwarding fix: emission (including the throughput ring scan) is a
-// forward-driver concern, not a fetch concern (single signature check +
-// unemitted-point scan, mock convention).
+// throughput points ring into the engine (one per OnMetrics) and the connection-
+// transition engine event is emitted at the Tick tail: emission (including the
+// throughput ring scan) is a forward-driver concern, not a fetch concern
+// (single signature check + unemitted-point scan, mock convention).
 //
 // preSys/preSysErr/preHints are the body parses pollMetrics performed BEFORE
 // re-acquiring c.mu (pure functions of the body — see the call site).
@@ -211,7 +211,7 @@ func (c *BasaltCollector) applyMetricsResultLocked(res *fetchResult, now time.Ti
 
 	wasOK := c.conn.metrics.ok
 
-	// Hardware section → SystemStatus cache (independent of D's parse: a
+	// Hardware section → SystemStatus cache (independent of the engine parse: a
 	// drifted engine/live section must not blank the system panel).
 	if preSysErr == nil {
 		c.sysStatus = preSys
@@ -220,7 +220,7 @@ func (c *BasaltCollector) applyMetricsResultLocked(res *fetchResult, now time.Ti
 		log.Printf("basalt: %v(保留上次快照)", preSysErr)
 	}
 
-	// D's engine state machine FIRST — the display mapping below reads the
+	// The engine state machine FIRST — the display mapping below reads the
 	// refreshed status (model name, instance anchor).
 	completed, instanceChanged, err := c.eng.OnMetrics(res.body, res.fetchedAt)
 	if err != nil {
@@ -241,7 +241,7 @@ func (c *BasaltCollector) applyMetricsResultLocked(res *fetchResult, now time.Ti
 	c.lastMetrics = now
 	c.lastMetricsAt = now // status reporting: last SUCCESSFUL /metrics apply
 
-	// Phase 3.5 channel B activity wake (contract §四): the /metrics
+	// channel B activity wake (contract §四): the /metrics
 	// totals.requests cumulative feeds the adaptive list-poll ladder for free
 	// (no extra fetch). Only touches chB state — channel A reads the same
 	// counter through its own path.
@@ -255,7 +255,7 @@ func (c *BasaltCollector) applyMetricsResultLocked(res *fetchResult, now time.Ti
 	c.hints = preHints
 
 	// Connect / reconnect edge → refresh model base info (contract §4:
-	// 连接成功/重连时刷新). Also arm the Phase 3.5 channel B capability probe
+	// 连接成功/重连时刷新). Also arm the channel B capability probe
 	// (contract §六: 连接/重连/实例变更探测 GET /api/monitor).
 	if !wasOK && c.conn.metrics.ok {
 		c.refreshDue = true
@@ -276,7 +276,7 @@ func (c *BasaltCollector) applyMetricsResultLocked(res *fetchResult, now time.Ti
 	}
 
 	// Display mapping: instance-prefixed ids + completed ring. Model name
-	// comes from D's parsed state (requests[] carries no model field).
+	// comes from the parsed engine state (requests[] carries no model field).
 	c.instancePrefix = c.instancePrefixLocked()
 	if st := c.eng.Status(); st.Model != nil {
 		c.engineName = *st.Model
@@ -286,7 +286,7 @@ func (c *BasaltCollector) applyMetricsResultLocked(res *fetchResult, now time.Ti
 
 	if len(completed) > 0 {
 		if c.chBWantsList() && !c.chB.listActive && !c.chB.probed {
-			// Phase 3.5 channel B probe pending (contract §四 single-source
+			// channel B probe pending (contract §四 single-source
 			// switch): buffer the requests[] rows instead of queueing. The
 			// probe (same Tick, in pollMonitor) either discards them (list
 			// confirmed → /api/monitor takes over seamlessly, deque ⊇ ring) or
@@ -298,16 +298,16 @@ func (c *BasaltCollector) applyMetricsResultLocked(res *fetchResult, now time.Ti
 		}
 	}
 
-	// Phase 3 accounting (freeze doc §4): gap ledger + instance registry +
+	// accounting (freeze doc §4): gap ledger + instance registry +
 	// monitor-restart reconciliation. Runs on every accepted /metrics body;
 	// DB-less / stubbed builds skip silently (accounting.go).
 	c.reconcileLocked(now)
 
-	// Phase 3.5 channel A (contract §三): sample the engine's six cumulative
+	// channel A (contract §三): sample the engine's six cumulative
 	// totals and hand the delta to storage.ApplyChannelADelta (daily/hourly +
 	// checkpoint baseline in one tx). Runs AFTER reconcileLocked and BEFORE the
 	// Tick-tail flushLocked, so the channel-A baseline advances before the
-	// Phase 3 checkpoint writer persists the request-id cursor. DB-less /
+	// checkpoint writer persists the request-id cursor. DB-less /
 	// disabled / stubbed builds skip silently (channela.go).
 	c.chATick(now)
 }
@@ -317,16 +317,16 @@ func (c *BasaltCollector) applyMetricsResultLocked(res *fetchResult, now time.Ti
 // harness displayPrefix(), normal_test.go display-id and abnormal_test.go
 // restart assertions all encode this form).
 //
-// DB row ids are a DIFFERENT, wider anchor: D's composeInstanceID renders
-// "<since>-<commit>-<started>" (metrics/engine.go:293-307) because a server
+// DB row ids are a DIFFERENT, wider anchor: the metrics package's
+// composeInstanceID renders "<since>-<commit>-<started>" because a server
 // restart keeps totals.since at the earliest archived value — row ids must not
-// collide across restarts (lead ruling). The display/row split is flagged for
-// lead reconciliation at integration (harness displayPrefix comment).
+// collide across restarts. The display/row split is deliberate (harness
+// displayPrefix comment).
 //
-// A missing commit segment renders as "" (same rule as D); until totals.since
-// has been seen D's anchor is "" (engine.go:132-134 composes only once
-// instanceSince != nil), so the prefix stays "" then and display ids remain
-// raw rather than fabricating an anchor.
+// A missing commit segment renders as "" (same rule as the metrics package);
+// until totals.since has been seen the metrics anchor is "" (composeInstanceID
+// composes only once instanceSince != nil), so the prefix stays "" then and
+// display ids remain raw rather than fabricating an anchor.
 func (c *BasaltCollector) instancePrefixLocked() string {
 	st := c.eng.Status()
 	if st.InstanceSince == nil {
@@ -491,18 +491,17 @@ func (c *BasaltCollector) refreshModelInfoLocked(st model.EngineStatus) {
 // sequential loop and the internal loop both stay correct. Never panics on
 // any fixture state (contract red line).
 //
-// Phase 6 event-forwarding fix: Tick is the FORWARD driver entry — it emits
-// events AND advances the emission anchors (lastEngineSig / lastHWEvent /
-// reqChanged / lastThroughputTs). The internal loop drives via tickInternal.
+// Tick is the FORWARD driver entry — it emits events AND advances the emission
+// anchors (lastEngineSig / lastHWEvent / reqChanged / lastThroughputTs). The
+// internal loop drives via tickInternal.
 func (c *BasaltCollector) Tick(now time.Time) []collector.Event { return c.tick(now, true) }
 
 // tickInternal runs one polling round for the internal low-rate loop: full
 // bookkeeping (fetch gates, state machine, DB staging, throughput ring) but
 // event emission is suppressed — the internal loop's events are dropped, so
-// consuming the emission anchors there would silently starve the hub (the
-// KNOWN_BUG root cause: engine events dead after rebuild, the startup event
-// lost, throughput/requests starved whenever the internal loop won the fetch
-// race — production 2000ms cadence ≈ 95% of fetches).
+// consuming the emission anchors there would silently starve the hub — the
+// internal loop wins most fetch races at the production cadence, so the
+// starvation would be systemic, not occasional.
 func (c *BasaltCollector) tickInternal(now time.Time) []collector.Event { return c.tick(now, false) }
 
 func (c *BasaltCollector) tick(now time.Time, forward bool) []collector.Event {
@@ -533,7 +532,7 @@ func (c *BasaltCollector) tick(now time.Time, forward bool) []collector.Event {
 	events = append(events, c.pollMetrics(now)...)
 	events = append(events, c.pollSlots(now)...)
 	c.pollRefresh(now)
-	// Phase 3.5 channel B (contract §四): /api/monitor detail source. Runs
+	// channel B (contract §四): /api/monitor detail source. Runs
 	// AFTER pollMetrics (the connect/instance edges it needs are already set)
 	// and BEFORE the flushLocked below, so the first Tick's probe resolves and
 	// the buffered/switched rows commit in the same round. Channel-B failures
@@ -545,12 +544,11 @@ func (c *BasaltCollector) tick(now time.Time, forward bool) []collector.Event {
 	if c.conn.metrics.ok {
 		c.refreshModelInfoLocked(c.eng.Status())
 	}
-	// Event emission is gated on the FORWARD driver (Phase 6 event-forwarding
-	// fix): the internal loop shares all bookkeeping but drops its events, so
-	// it must not consume the emission anchors either — doing so silently
-	// killed the hub's events (KNOWN_BUG). The forward driver emits on its
-	// own cadence and picks up everything the internal loop accumulated in
-	// between (persistent reqChanged / throughput ring scan).
+	// Event emission is gated on the FORWARD driver: the internal loop shares
+	// all bookkeeping but drops its events, so it must not consume the emission
+	// anchors either — doing so silently starves the hub's events. The forward
+	// driver emits on its own cadence and picks up everything the internal loop
+	// accumulated in between (persistent reqChanged / throughput ring scan).
 	if forward {
 		// System event: throttled by hardware interval; hardware data rides
 		// /metrics (contract §1 /system: hardware runs regardless of engine
@@ -587,17 +585,21 @@ func (c *BasaltCollector) tick(now time.Time, forward bool) []collector.Event {
 		// Throughput event: emit every ring point a forward Tick has not
 		// emitted yet (one event per point — wire shape v1.0.3 契约 §2: Data
 		// is a single model.ThroughputEvent, ring point + sampled_at + live
-		// 快照). The ring is ts-ascending (D's buffer); points fetched by the
+		// 快照). The ring is ts-ascending (the metrics buffer); points fetched by the
 		// INTERNAL loop are picked up here instead of being lost. Strict `>`:
 		// same-millisecond points (frozen-clock Mode A driving) emit once —
 		// ring/REST still carry every point.
 		//
 		// sampled_at = 环点 TS = 本 tick 采样完成时刻（OnMetrics 的
 		// fetchedAt，真实 time.Now()）——§6：心跳/补发不参与，值不变仍逐
-		// tick 前进。live 快照取发射时刻的修正 liveStateLocked（契约 §2：
-		// B 按帧写 store.live，latest-wins，最新帧即最新采样口径）。
+		// tick 前进。processed_at = 后端 tick 处理完成时刻（v1.0.5R2 §2.5
+		// 延迟链）：本帧发射时取真实墙钟，同 tick 多帧共享；processed_at −
+		// sampled_at = 后端处理耗时。live 快照取发射时刻的修正
+		// liveStateLocked（契约 §2：B 按帧写 store.live，latest-wins，最新帧
+		// 即最新采样口径）。
 		if pts := c.eng.Throughput(); len(pts) > 0 {
 			var liveSnap *model.LiveSnapshot
+			processedAt := time.Now().UnixMilli()
 			for _, pt := range pts {
 				if pt.TS > c.lastThroughputTs {
 					c.lastThroughputTs = pt.TS
@@ -611,6 +613,7 @@ func (c *BasaltCollector) tick(now time.Time, forward bool) []collector.Event {
 							DecodeTokS:  pt.DecodeTokS,
 							PrefillTokS: pt.PrefillTokS,
 							SampledAt:   pt.TS,
+							ProcessedAt: processedAt,
 							Live:        *liveSnap,
 						}})
 				}
@@ -689,12 +692,12 @@ func (c *BasaltCollector) queueRowsLocked(rows []storage.RequestLogRow) {
 	}
 }
 
-// checkRolloverLocked tracks the calendar-day boundary. Phase 3.5 (contract
-// §三 增量归属): channel A attributes each totals delta to the SAMPLE-TIME
-// local day/hour, so daily_usage/usage_hourly need no request_log recompute on
-// rollover — the old RefreshDailyUsage recompute (Phase 3) would overwrite the
-// additive channel-A rows and then double-count against the next delta, so it
-// is deliberately gone. Only the day anchor is kept here.
+// checkRolloverLocked tracks the calendar-day boundary. channel A attributes
+// each totals delta to the SAMPLE-TIME local day/hour (contract §三 增量归属),
+// so daily_usage/usage_hourly need no request_log recompute on rollover — a
+// recompute would overwrite the additive channel-A rows and then double-count
+// against the next delta, so it is deliberately gone. Only the day anchor is
+// kept here.
 func (c *BasaltCollector) checkRolloverLocked(now time.Time) {
 	todayKey := now.Format("2006-01-02")
 	if c.todayDate == todayKey {
@@ -705,7 +708,7 @@ func (c *BasaltCollector) checkRolloverLocked(now time.Time) {
 
 // flushLocked commits queued request_log rows and refreshes every affected
 // daily_usage row in one transaction (contract §3.1), then persists the
-// Phase 3 reconciliation checkpoint (accounting.go).
+// reconciliation checkpoint (accounting.go).
 func (c *BasaltCollector) flushLocked(now time.Time) {
 	if c.db == nil {
 		return

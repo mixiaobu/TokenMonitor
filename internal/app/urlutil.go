@@ -1,6 +1,6 @@
 package app
 
-// 浏览器打开地址计算(任务书 §三)。纯函数,平台无关,可单测;
+// 浏览器打开地址计算。纯函数,平台无关,可单测;
 // ShellExecuteW 调用在 urlutil_windows.go / urlutil_other.go。
 
 import (
@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// browserURL 根据监听配置计算默认浏览器应打开的地址(任务书 §三):
+// browserURL 根据监听配置计算默认浏览器应打开的地址:
 //   - 通配/空绑定(0.0.0.0、::、"")→ 回环地址(本机访问,不暴露网卡 IP);
 //   - 具体 IPv4 → 原样;
 //   - IPv6 字面量 → 加方括号 http://[addr]:port;

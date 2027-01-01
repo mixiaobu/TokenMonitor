@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// ToastHost — v1.0.4 §十/§十一/§十二:顶部居中固定(App.vue 经 Teleport 挂到 body,
+// ToastHost — §十/§十一/§十二:顶部居中固定(App.vue 经 Teleport 挂到 body,
 // 脱离父容器 overflow/transform/filter/stacking context);宽度随内容 fit-content
 // (最大 480px),高度由内容撑开(pre-wrap 多行,文本区 40vh 上限内部滚动);
 // 四类左 3px 色条;悬停暂停、手动关闭、相同内容合并、同屏上限 3(状态与计时在 useToast)。

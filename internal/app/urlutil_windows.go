@@ -2,7 +2,7 @@
 
 package app
 
-// 默认浏览器打开(urlutil.go 的平台实现,任务书 §三)。
+// 默认浏览器打开(urlutil.go 的平台实现)。
 //
 // GUI 应用无控制台,不能依赖 exec.Command 的控制台窗口;ShellExecuteW 直接
 // 走 shell 关联(http/https → 默认浏览器)。hwnd=NULL 让系统自行决定归属。

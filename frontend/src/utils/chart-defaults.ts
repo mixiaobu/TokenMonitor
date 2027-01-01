@@ -1,4 +1,4 @@
-// 图表默认 option 工具 — 图表规范见 v1.0.1 契约 §5。
+// 图表默认 option 工具 — 图表规范见 契约 §5。
 // 颜色在调用时从 CSS 变量实时读取(换肤后重算 option 即自动取新色),禁止硬编码色值。
 import { fmtHourMin, formatMemAxis, formatTokenUsageAxis } from './format'
 
@@ -142,7 +142,7 @@ export function minuteLabelStep(windowMs: number): number {
 }
 
 /**
- * 用量趋势未来桶判定(v1.0.5 契约 §10):桶起始时刻 ts 晚于当前时刻 → 未来桶(未发生)。
+ * 用量趋势未来桶判定(契约 §10):桶起始时刻 ts 晚于当前时刻 → 未来桶(未发生)。
  * 消费规则:未来桶不画柱(series data → null)且 Tooltip 显示「未发生」而非伪造 0;
  * 当前进行中桶(ts ≤ now < 桶末)属已发生,照常显示实际值(含真实 0);
  * 已发生但缺失的桶由数据层给 null(断线/不画柱)。时间轴保留未来刻度。
@@ -201,7 +201,7 @@ export function lineSeriesDefaults(color: string, extra?: Record<string, any>): 
 }
 
 /**
- * 线系列缺口不连线(契约 v1.0.3 §2):调用方未显式设置 connectNulls 的 line series
+ * 线系列缺口不连线(契约 §2):调用方未显式设置 connectNulls 的 line series
  * 强制 false(数据缺口不桥接直线;nil 点即断线)。显式设置(含 true)尊重调用方。
  * 纯函数:TrendChart 应用 option 前调用;可单测。
  */

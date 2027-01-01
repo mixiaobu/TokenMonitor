@@ -3,14 +3,14 @@
 // hardware data source in REAL mode; demo mode keeps using the mock collector's
 // fake hardware. See docs/PHASE4-FREEZE.md for the full contract.
 //
-// This file holds the FROZEN shared contract (interfaces + value types + errors)
-// owned by the lead. Implementations live in per-agent files:
-//   - provider_nvml.go / provider_mock.go + nvml/ (Agent A): real + mock GPUProvider
-//   - sysprovider.go + cpu*/memory* (Agent B): gopsutil SysProvider
-//   - collector.go / history.go / static.go (Agent C): HardwareCollector + ring
+// This file holds the FROZEN shared contract (interfaces + value types +
+// errors). Implementations live in separate files:
+//   - provider_nvml.go / provider_mock.go + nvml/: real + mock GPUProvider
+//   - sysprovider.go + cpu*/memory*: gopsutil SysProvider
+//   - collector.go / history.go / static.go: HardwareCollector + ring
 //
-// Do NOT edit the declarations here without lead sign-off — every agent codes
-// against these exact signatures.
+// Do NOT edit the declarations here without sign-off — every implementation
+// codes against these exact signatures.
 package hardware
 
 import (
@@ -38,7 +38,7 @@ var (
 )
 
 // ---------------------------------------------------------------------------
-// GPU provider contract (Agent A implements; freeze §3.1).
+// GPU provider contract (freeze §3.1).
 // ---------------------------------------------------------------------------
 
 // DeviceInfo is a GPU's static identity, cached at enumeration and refreshed
@@ -69,7 +69,7 @@ type GPUSample struct {
 }
 
 // GPUProvider is the GPU metrics source. The real implementation loads nvml.dll
-// at runtime (no CGO); MockProvider (Agent A) injects failures for tests.
+// at runtime (no CGO); MockProvider injects failures for tests.
 // Per-GPU fault isolation (freeze §D7): Sample(idx) error isolates to that GPU;
 // Init error yields an empty GPU list + status.nvml_available=false.
 type GPUProvider interface {
@@ -81,7 +81,7 @@ type GPUProvider interface {
 }
 
 // ---------------------------------------------------------------------------
-// System (CPU/memory) provider contract (Agent B implements; freeze §3.2).
+// System (CPU/memory) provider contract (freeze §3.2).
 // ---------------------------------------------------------------------------
 
 // CPUStatic is the CPU's static identity. This box is dual-socket
@@ -105,7 +105,7 @@ type SysProvider interface {
 }
 
 // ---------------------------------------------------------------------------
-// Hub integration contract (Agent C implements; freeze §D2/§D10).
+// Hub integration contract (freeze §D2/§D10).
 // ---------------------------------------------------------------------------
 
 // HardwareSource is the hardware collector's face to the CollectorHub. In real

@@ -2,7 +2,7 @@
 //
 //   - 两来源一致性七场景（明细缺失/环形溢出/仅清理请求/明细过期/长期历史/
 //     跨天请求/引擎重启 + 正常基线）：统一来源（通道A日行 Token +
-//     usage_hourly 持久聚合平均生成速度）在各场景下给出正确值，request_log
+//     usage_hourly 持久聚合平均生成速率）在各场景下给出正确值，request_log
 //     聚合只影响单请求展示与兜底。
 //   - 错误语义注入（DROP TABLE）：查询失败 ≠ 真实 0——aggregates_ok=false
 //     与 零用量/无记录（键省略 + completeness）可区分；部分失败降级路径。
@@ -118,7 +118,7 @@ func v105ApplyA(t *testing.T, db *storage.DB, inst string, at int64, totals stor
 	return res
 }
 
-// v105AssertSummary 断言 summary 的整数统计字段与平均生成速度（容差 0.051：
+// v105AssertSummary 断言 summary 的整数统计字段与平均生成速率（容差 0.051：
 // 两侧均已 Round1，正常应精确相等，容差只防浮点表示误差）。
 func v105AssertSummary(t *testing.T, s model.UsageSummary, total, in, out, cached, reqs int64, avg *float64) {
 	t.Helper()
@@ -423,10 +423,10 @@ func v105DropTable(t *testing.T, db *storage.DB, table string) {
 	t.Fatalf("DROP TABLE %s: %v", table, err2)
 }
 
-// TestV105SummaryErrorInjection 钉住 §7.3 错误语义的注入路径：
-// 无记录（健康空库，键省略）→ 单表失败（aggregates_ok=false，数字降级）
-// → 全表失败（零值 + false + completeness empty）。查询失败绝不表现为
-// 「可信的真实 0 / 无记录」。
+// TestV105SummaryErrorInjection 钉住 §7.3 错误语义 + R2 §6 粒度的注入路径：
+// 无记录（健康空库，键省略）→ 单表失败（ok 仍省略：Token 来源未全灭，
+// 降级由 nil 字段/completeness 承载）→ 双权威来源失败（零值 + false +
+// completeness empty）。查询失败绝不表现为「可信的真实 0 / 无记录」。
 func TestV105SummaryErrorInjection(t *testing.T) {
 	e := v105NewEnv(t)
 
@@ -442,40 +442,111 @@ func TestV105SummaryErrorInjection(t *testing.T) {
 		t.Errorf("FirstRecordedAt = %d, want 0", resp.Summary.FirstRecordedAt)
 	}
 
-	// ② usage_hourly 失败：平均速度暂不可用（nil），Token 仍可降级给出，
-	//    aggregates_ok=false（与真实 0 区分）。
+	// ② usage_hourly 失败：平均速度暂不可用（nil 承载降级），Token 数字
+	//    来源（A 无日行 + B 聚合成功）仍健康 → aggregates_ok 省略
+	//    （v1.0.5R2 §6：单一来源失败不整体降级）。
 	v105DropTable(t, e.db, "usage_hourly")
 	resp = e.getSummary(t, v105D1, v105D2)
-	if resp.AggregatesOK == nil || *resp.AggregatesOK {
-		t.Errorf("usage_hourly 失败 aggregates_ok = %v, want false（查询失败 ≠ 真实 0）", resp.AggregatesOK)
+	if resp.AggregatesOK != nil {
+		t.Errorf("usage_hourly 失败 aggregates_ok = %v, want 省略（Token 来源未全灭）", *resp.AggregatesOK)
 	}
 	if resp.Summary.AvgDecodeTokS != nil {
 		t.Errorf("usage_hourly 失败 AvgDecodeTokS = %v, want nil（暂不可用）", *resp.Summary.AvgDecodeTokS)
 	}
 
 	// ③ 再 DROP daily_usage：通道A失败、通道B可用 → B 兜底零值 + unknown
-	//    （通道A无法背书覆盖率）+ false。
+	//    （通道A无法背书覆盖率，completeness 承载）；B 数字可信 → ok 省略。
 	v105DropTable(t, e.db, "daily_usage")
 	resp = e.getSummary(t, v105D1, v105D2)
-	if resp.AggregatesOK == nil || *resp.AggregatesOK {
-		t.Errorf("daily_usage 失败 aggregates_ok = %v, want false", resp.AggregatesOK)
+	if resp.AggregatesOK != nil {
+		t.Errorf("daily_usage 失败（B 可用）aggregates_ok = %v, want 省略（B 数字可信）", *resp.AggregatesOK)
 	}
 	if resp.Summary.Completeness != "unknown" {
 		t.Errorf("daily_usage 失败 completeness = %q, want unknown（A 无法背书）", resp.Summary.Completeness)
 	}
 
-	// ④ 再 DROP request_log：三路全失败 → 零值 + false + empty。
+	// ④ 再 DROP request_log：两个 Token 权威来源全灭 → 零值 + false + empty。
 	//    （UI 以 aggregates_ok 为准显示「暂不可用」，completeness 次之。）
 	v105DropTable(t, e.db, "request_log")
 	resp = e.getSummary(t, v105D1, v105D2)
 	if resp.AggregatesOK == nil || *resp.AggregatesOK {
-		t.Errorf("全失败 aggregates_ok = %v, want false", resp.AggregatesOK)
+		t.Errorf("双权威来源失败 aggregates_ok = %v, want false", resp.AggregatesOK)
 	}
 	if resp.Summary.TotalTokens != 0 || resp.Summary.RequestCount != 0 {
 		t.Errorf("全失败 summary = %+v, want 零值", resp.Summary)
 	}
 	if resp.Summary.Completeness != "empty" {
 		t.Errorf("全失败 completeness = %q, want empty", resp.Summary.Completeness)
+	}
+}
+
+// TestV105AggregatesOKGranularity 钉住 v1.0.5R2 §6 粒度裁定的三个方向：
+// ① 未使用来源失败不降级（A 驱动 + request_log 失败 → ok 省略、数字来自 A）；
+// ② 局部缺口不扩散（缺一个日行 → completeness=partial、ok 省略——逐日承载）；
+// ③ 真实缺口不隐藏（双 Token 来源失败 → false，见 TestV105SummaryErrorInjection ④）。
+func TestV105AggregatesOKGranularity(t *testing.T) {
+	// ① A 驱动 + 通道B失败：数字来自 A（可信），B 结果未被使用 → ok 省略。
+	e := v105NewEnv(t)
+	first := time.Date(2026, 12, 20, 12, 30, 0, 0, time.Local)
+	v105RegisterInstance(t, e.db, "inst-1", first)
+	v105ApplyA(t, e.db, "inst-1", first.UnixMilli(), storage.ChannelATotals{
+		Requests: 10, Prompt: 1000, Cached: 400, Written: 200})
+	v105ApplyA(t, e.db, "inst-1", v105At(0, 13, 10), storage.ChannelATotals{
+		Requests: 15, Prompt: 1800, Cached: 700, Written: 400})
+	v105DropTable(t, e.db, "request_log")
+	resp := e.getSummary(t, v105D1, v105D1)
+	if resp.AggregatesOK != nil {
+		t.Errorf("A 驱动 + B 失败 aggregates_ok = %v, want 省略（B 结果未被使用）", *resp.AggregatesOK)
+	}
+	if resp.Summary.TotalTokens == 0 || resp.Summary.RequestCount == 0 {
+		t.Errorf("A 驱动 + B 失败 summary = %+v, want A 数字（非零）", resp.Summary)
+	}
+
+	// ② 局部缺口：两日范围缺一日日行（查询健康）→ completeness=partial、
+	//    ok 省略（缺口由 completeness 承载，不扩散为查询失败）。
+	e2 := v105NewEnv(t)
+	v105RegisterInstance(t, e2.db, "inst-2", first)
+	v105ApplyA(t, e2.db, "inst-2", first.UnixMilli(), storage.ChannelATotals{
+		Requests: 10, Prompt: 1000, Cached: 400, Written: 200})
+	v105ApplyA(t, e2.db, "inst-2", v105At(1, 9, 0), storage.ChannelATotals{
+		Requests: 20, Prompt: 2000, Cached: 800, Written: 400})
+	raw, err := sql.Open("sqlite", e2.db.Path())
+	if err != nil {
+		t.Fatalf("open raw: %v", err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`PRAGMA busy_timeout=5000`); err != nil {
+		t.Fatalf("pragma: %v", err)
+	}
+	if _, err := raw.Exec(`DELETE FROM daily_usage WHERE date = ?`, v105D1); err != nil {
+		t.Fatalf("delete daily row: %v", err)
+	}
+	resp = e2.getSummary(t, v105D1, v105D2)
+	if resp.AggregatesOK != nil {
+		t.Errorf("局部缺口 aggregates_ok = %v, want 省略（查询健康，缺口逐日承载）", *resp.AggregatesOK)
+	}
+	if resp.Summary.Completeness != "partial" {
+		t.Errorf("局部缺口 completeness = %q, want partial（rows < wantRows）", resp.Summary.Completeness)
+	}
+
+	// ③ usage_hourly 失败 + A 有数据：Token 来自 A（可信）→ ok 省略，
+	//    平均生成速率由 nil 承载（暂不可用）。
+	e3 := v105NewEnv(t)
+	v105RegisterInstance(t, e3.db, "inst-3", first)
+	v105ApplyA(t, e3.db, "inst-3", first.UnixMilli(), storage.ChannelATotals{
+		Requests: 10, Prompt: 1000, Cached: 400, Written: 200})
+	v105ApplyA(t, e3.db, "inst-3", v105At(0, 13, 10), storage.ChannelATotals{
+		Requests: 15, Prompt: 1800, Cached: 700, Written: 400})
+	v105DropTable(t, e3.db, "usage_hourly")
+	resp = e3.getSummary(t, v105D1, v105D1)
+	if resp.AggregatesOK != nil {
+		t.Errorf("usage_hourly 失败 + A 有数据 aggregates_ok = %v, want 省略", *resp.AggregatesOK)
+	}
+	if resp.Summary.AvgDecodeTokS != nil {
+		t.Errorf("usage_hourly 失败 AvgDecodeTokS = %v, want nil（暂不可用承载降级）", *resp.Summary.AvgDecodeTokS)
+	}
+	if resp.Summary.TotalTokens == 0 {
+		t.Errorf("usage_hourly 失败 summary = %+v, want A Token 数字", resp.Summary)
 	}
 }
 
@@ -689,17 +760,25 @@ func TestV105TrendCleanupRequestsSane(t *testing.T) {
 }
 
 // TestV105OverviewAggregatesOK 钉住 overview 端点同款标记：健康省略、
-// 查询失败 false（与 usage/summary 同语义）。
+// 双 Token 权威来源失败 false（与 usage/summary 同语义，R2 §6 粒度）。
 func TestV105OverviewAggregatesOK(t *testing.T) {
 	e := v105NewEnv(t)
 	m := e.v105GetRaw(t, "/api/v1/overview")
 	if _, ok := m["aggregates_ok"]; ok {
 		t.Errorf("健康 overview 含 aggregates_ok = %v, want 省略", m["aggregates_ok"])
 	}
+	// usage_hourly 单独失败不降级（Token 来源未全灭，R2 §6）。
 	v105DropTable(t, e.db, "usage_hourly")
+	m = e.v105GetRaw(t, "/api/v1/overview")
+	if _, ok := m["aggregates_ok"]; ok {
+		t.Errorf("usage_hourly 失败 overview 含 aggregates_ok = %v, want 省略", m["aggregates_ok"])
+	}
+	// 双 Token 权威来源（daily_usage + request_log）失败 → false。
+	v105DropTable(t, e.db, "daily_usage")
+	v105DropTable(t, e.db, "request_log")
 	m = e.v105GetRaw(t, "/api/v1/overview")
 	v, ok := m["aggregates_ok"].(bool)
 	if !ok || v {
-		t.Errorf("usage_hourly 失败 overview aggregates_ok = %v (present %v), want false", m["aggregates_ok"], ok)
+		t.Errorf("双来源失败 overview aggregates_ok = %v (present %v), want false", m["aggregates_ok"], ok)
 	}
 }

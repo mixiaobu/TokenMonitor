@@ -105,7 +105,7 @@ const saveDisabled = computed(
 .save-btn {
   flex: none;
 }
-/* 移动:避开底部导航(fixed,高 calc(--mobnav-h + safe-area)),spec §8 */
+/* 移动:避开底部导航(fixed,高 calc(--mobnav-h + safe-area)) */
 @media (max-width: 767px) {
   .save-bar {
     bottom: calc(var(--mobnav-h) + env(safe-area-inset-bottom) + var(--sp-2));

@@ -45,7 +45,7 @@ type HardwareCollector struct {
 
 	mu          sync.Mutex
 	status      *model.SystemStatus // latest snapshot; nil before the first sample
-	nvmlInit    bool                // Init succeeded; a FAILED init is retried every tick (§D2/§D7, phase 5 task 4)
+	nvmlInit    bool                // Init succeeded; a FAILED init is retried every tick (§D2/§D7)
 	lastErr     string              // most recent subsystem error ("" = none)
 	samples     int64               // successful samples since Start
 	lastSample  int64               // unix ms of the most recent successful sample
@@ -57,8 +57,8 @@ type HardwareCollector struct {
 	stopping    bool
 }
 
-// NewHardwareCollector builds a collector from the two providers (Agent A's
-// GPUProvider, Agent B's SysProvider). intervals is read every tick (§D8);
+// NewHardwareCollector builds a collector from the two providers (GPUProvider
+// + SysProvider). intervals is read every tick (§D8);
 // emit receives one collector.Event{Type:"system"} per sample. Neither may be
 // nil. Construction performs no I/O — call Start to begin sampling.
 func NewHardwareCollector(gpu GPUProvider, sys SysProvider, intervals func() (engineMS, hwMS int), emit func(collector.Event)) *HardwareCollector {
@@ -92,7 +92,7 @@ func (h *HardwareCollector) Start(ctx context.Context) {
 
 	go func() {
 		defer close(h.done)
-		// Phase 5 task 4: NVML init is NO LONGER a one-shot sticky attempt.
+		// NVML init is not a one-shot sticky attempt.
 		// The first Tick (below) runs retryNVMLInitLocked, and so does every
 		// subsequent tick while Init keeps failing — a driver that is merely
 		// "not ready YET" (service restarting, TCC mode settling after boot,
@@ -155,7 +155,7 @@ func (h *HardwareCollector) Stop() {
 
 	_ = h.gpu.Shutdown()
 
-	// Phase 5 task 4 lifecycle: Shutdown releases NVML → the init latch must
+	// Lifecycle: Shutdown releases NVML → the init latch must
 	// drop, or a later Start would sample against a shut-down provider
 	// (nvmlInit==true would skip retryNVMLInitLocked and every GPU call would
 	// fail with ErrUninitialized until a manual Reinit). With the latch down,
@@ -182,7 +182,7 @@ func (h *HardwareCollector) tickLocked(now time.Time) {
 
 	var lastErr string
 
-	// Phase 5 task 4: retry a FAILED NVML init every tick (§D2/§D7). Once
+	// retry a FAILED NVML init every tick (§D2/§D7). Once
 	// init succeeds the flag latches and this is a single atomic bool read —
 	// the hot path stays allocation- and syscall-free.
 	// The failure text also becomes this tick's LastError (first-wins,
@@ -303,7 +303,7 @@ func (h *HardwareCollector) SystemHistory(metric string, window time.Duration, g
 }
 
 // retryNVMLInitLocked attempts GPU-provider Init when the previous attempt
-// failed (phase 5 task 4). Callers must hold tickMu. Returns the raw Init
+// failed. Callers must hold tickMu. Returns the raw Init
 // error (nil = provider ready, whether just latched or already latched).
 // Success latches nvmlInit=true and clears a lastErr that still describes the
 // init failure; failure refreshes the stored message so h.lastErr always

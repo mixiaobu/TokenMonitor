@@ -1,8 +1,8 @@
-// phase3.go — usage-accounting persistence (Phase 3, freeze doc
+// phase3.go — usage-accounting persistence (freeze doc
 // docs/PHASE3-ACCOUNTING-FREEZE.md §5): schema migration, gap ledger,
 // hourly rollups, engine-instance registry, collector checkpoints.
 //
-// Phase 3.5 (contract docs/PHASE3.5-CONTRACT.md §2) raises the schema to
+// (contract docs/PHASE3.5-CONTRACT.md §2) raises the schema to
 // version 3: channel-A checkpoint baseline columns, prefill_tokens on the
 // aggregate tables, the request_content side table, and a pre-migration
 // consistency backup.
@@ -41,7 +41,7 @@ const prePhase35BackupSuffix = "-pre-phase3.5.db"
 // exactly the pre-phase-3 semantics: completeness 'complete', gap_count 0,
 // ttft_ms NULL).
 //
-// Phase 3.5 adds the v2→v3 step (contract §2): before any v3 change runs,
+// The v2→v3 step (contract §2): before any v3 change runs,
 // the database file is snapshotted to backups/<name>-pre-phase3.5.db (never
 // overwriting an existing snapshot), then the v3 columns/tables are added
 // idempotently. v1→v2→v3 keeps every existing row: the new columns take
@@ -482,11 +482,11 @@ func (d *DB) CountRequestsByInstance(instanceID string) (int64, error) {
 }
 
 // ---------------------------------------------------------------------------
-// usage_hourly 范围聚合（平均生成速度的权威来源，v1.0.5 契约 §7.3）
+// usage_hourly 范围聚合（平均生成速率的权威来源，v1.0.5 契约 §7.3）
 // ---------------------------------------------------------------------------
 
 // HourlyRangeAgg 是一段本地日期范围内 usage_hourly 持久聚合的加权和。
-// 平均生成速度的唯一权威来源（v1.0.5 契约 §7.3）：持久聚合（usage_hourly/
+// 平均生成速率的唯一权威来源（v1.0.5 契约 §7.3）：持久聚合（usage_hourly/
 // decode_ms 口径）对明细缺失/环形溢出/仅清理请求/明细过期/长期历史都稳健
 // ——request_log 聚合只用于单请求展示与无日行时的 Token 兜底。
 type HourlyRangeAgg struct {
@@ -500,7 +500,7 @@ type HourlyRangeAgg struct {
 	Rows int64
 }
 
-// WeightedAvgDecodeTokS 是持久口径的加权平均生成速度
+// WeightedAvgDecodeTokS 是持久口径的加权平均生成速率
 // （Σoutput / (Σdecode_ms/1000)，freeze doc §3.3 加权规则）；
 // Σdecode_ms ≤ 0 或 Σoutput ≤ 0（无有效解码样本）→ nil——调用方渲染
 // 「—」，绝不 0 填充。
@@ -570,7 +570,7 @@ func (d *DB) GetEngineInstance(instanceID string) (model.EngineInstanceInfo, err
 // totals observed at that moment, so a restart can tell "already recorded"
 // from "missed while down".
 //
-// Phase 3.5 (contract §2.1) extends the anchor with the full channel-A
+// (contract §2.1) extends the anchor with the full channel-A
 // baseline: the cached/written/prompt_ms/decode_ms totals observed at the
 // checkpoint plus the counter generation. Zero values on the new fields mean
 // "engine never reported the field / not tracked before 3.5" — deltas against
@@ -580,7 +580,7 @@ type Checkpoint struct {
 	LastRequestIDSeq           int64
 	TotalsRequestsAtCheckpoint int64
 	TotalsPromptAtCheckpoint   int64
-	// Phase 3.5 channel-A baseline columns (contract §2.1).
+	// channel-A baseline columns (contract §2.1).
 	TotalsCachedAtCheckpoint   int64
 	TotalsWrittenAtCheckpoint  int64
 	TotalsPromptMSAtCheckpoint int64
@@ -599,14 +599,14 @@ type Checkpoint struct {
 
 // GetCheckpoint returns the checkpoint for one instance; sql.ErrNoRows when
 // the collector has not checkpointed yet. The v3 baseline columns are
-// nullable (pre-3.5 rows) — they scan as 0.
+// nullable (legacy rows) — they scan as 0.
 func (d *DB) GetCheckpoint(instanceID string) (Checkpoint, error) {
 	return getCheckpointOn(d.db, instanceID)
 }
 
 // getCheckpointOn reads one checkpoint through any execer (so the channel-A
 // delta transaction reads INSIDE its own tx). The v3 baseline columns are
-// nullable (pre-3.5 rows) — COALESCE scans them as 0.
+// nullable (legacy rows) — COALESCE scans them as 0.
 func getCheckpointOn(q execer, instanceID string) (Checkpoint, error) {
 	var cp Checkpoint
 	err := q.QueryRow(`SELECT instance_id, last_request_id_seq, totals_requests_at_checkpoint,

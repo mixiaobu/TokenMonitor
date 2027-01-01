@@ -1,7 +1,7 @@
 //go:build !windows
 
-// Non-Windows stubs for the memory glue (freeze §3.2). Phase 4 is
-// Windows-native; these keep the package compiling elsewhere — every method
+// Non-Windows stubs for the memory glue (freeze §3.2). The hardware collector
+// is Windows-native; these keep the package compiling elsewhere — every method
 // reports ErrNotSupported and SysProviderImpl maps that to null fields
 // (freeze §D6/§D7: memory failure sets status.mem_ok=false, CPU keeps
 // working).

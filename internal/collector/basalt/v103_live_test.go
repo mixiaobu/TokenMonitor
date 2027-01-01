@@ -48,9 +48,10 @@ func collectThroughputEvents(t *testing.T, c collector.Collector, clk *clock, n 
 }
 
 // TestV103_ThroughputEventShape 契约 §2：data 顶层保持
-// {ts, decode_tok_s, prefill_tok_s}，新增 sampled_at 与 live 快照；
-// sampled_at = ts（本 tick 采样完成真实时刻）；live = 修正后的
-// liveStateLocked 快照（state/decode/prefill/queued/running）。
+// {ts, decode_tok_s, prefill_tok_s}，新增 sampled_at、processed_at 与 live
+// 快照；sampled_at = ts（本 tick 采样完成真实时刻）；processed_at = 后端
+// tick 处理完成时刻（v1.0.5R2 §2.5 延迟链，恒 ≥ sampled_at）；live = 修正
+// 后的 liveStateLocked 快照（state/decode/prefill/queued/running）。
 func TestV103_ThroughputEventShape(t *testing.T) {
 	fe := newFakeEngine(t)
 	start := recentEpoch(-1)
@@ -79,6 +80,10 @@ func TestV103_ThroughputEventShape(t *testing.T) {
 	// 顶层环点字段不变 + sampled_at 与 ts 同源（§6：真实采样时刻）。
 	if ev.TS <= 0 || ev.SampledAt != ev.TS {
 		t.Errorf("ts=%d sampled_at=%d, want sampled_at == ts (real sample time, §6)", ev.TS, ev.SampledAt)
+	}
+	// processed_at（v1.0.5R2 §2.5）：后端 tick 处理完成时刻，恒 ≥ sampled_at。
+	if ev.ProcessedAt < ev.SampledAt {
+		t.Errorf("processed_at=%d < sampled_at=%d, want processed_at >= sampled_at", ev.ProcessedAt, ev.SampledAt)
 	}
 	// 第二帧：值不变 sampled_at 仍随采样前进（值不变 ≠ 过期，§3/§6）。
 	if evs[1].SampledAt < ev.SampledAt {
@@ -118,7 +123,7 @@ func TestV103_ThroughputEventShape(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc2); err != nil {
 		t.Fatalf("unmarshal event: %v", err)
 	}
-	for _, k := range []string{"ts", "decode_tok_s", "prefill_tok_s", "sampled_at", "live"} {
+	for _, k := range []string{"ts", "decode_tok_s", "prefill_tok_s", "sampled_at", "processed_at", "live"} {
 		if _, ok := doc2[k]; !ok {
 			t.Errorf("event JSON missing top-level key %q: %s", k, raw)
 		}

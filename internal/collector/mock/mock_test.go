@@ -278,7 +278,7 @@ func TestLiveSimulationKeepsConsistency(t *testing.T) {
 		}
 	}
 
-	// §3.4: Today() 的 Token 字段走 request_log 聚合；平均生成速度走持久聚合
+	// §3.4: Today() 的 Token 字段走 request_log 聚合；平均生成速率走持久聚合
 	// （usage_hourly 口径，v1.0.5 契约 §7.3——与每日表 avg_decode_tok_s 同源：
 	// 分子为全部输出，分母为 Σdecode_ms；与 request_log 加权的分子
 	// 「仅有效解码样本行」存在本质口径差，不再直接对比）。

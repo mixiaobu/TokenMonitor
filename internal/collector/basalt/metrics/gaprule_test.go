@@ -1,11 +1,14 @@
 // gaprule_test.go — v1.0.3 契约 §2 环点 gap 规则 + §4 多并发解码槽位判定
-// （metrics 包级：环点 decode 的写入权威 = /slots 解码槽位计数）。
+// （metrics 包级：环点 decode 的写入权威 = /slots 解码槽位计数 + 新鲜度
+// 回退，v1.0.5R2 §2.3）。
 //
 // 规则回顾（契约 §2，用户实机反馈：空闲时线断掉，不画 0）：
 //   - 有活动解码槽位 → 环点 decode = 最新真实采样（live.tok_s 全局聚合）;
 //   - 无解码槽位（空闲或仅预填充）→ 环点 decode = nil（gap，图表断线）;
 //   - prefill 有值填 prefill;
-//   - 旧 case4「在线空闲→0」只作用于 live 状态（KPI），不再写入环。
+//   - 旧 case4「在线空闲→0」只作用于 live 状态（KPI），不再写入环；
+//     v1.0.5R2 §2.2 起零填充仅「在线确认空闲」触发，generating/queued
+//     缺速度一律 nil（→ 前端 —）。
 package metrics
 
 import (
@@ -55,8 +58,9 @@ func TestRingGapRulePrefillOnly(t *testing.T) {
 		}
 	}
 	lv := e.Live()
-	if lv.DecodeTokS == nil || *lv.DecodeTokS != 0 {
-		t.Fatalf("live decode = %v, want 0 (在线确认态)", lv.DecodeTokS)
+	if lv.DecodeTokS != nil {
+		t.Fatalf("live decode = %v, want nil (engine 层 state=generating 缺速度 → nil;"+
+			"「预填充 → 0」的标签/state 改写在采集器 liveStateLocked)", lv.DecodeTokS)
 	}
 	// 引擎层 state 仍按 live.state 映射（generating → decoding）；
 	// 「标签 预填充」的 state 改写在采集器 liveStateLocked（§5）。
@@ -204,8 +208,144 @@ func TestRingGapRuleSlotsUnknownFallback(t *testing.T) {
 	if pts[0].PrefillTokS == nil || *pts[0].PrefillTokS != 3000 {
 		t.Fatalf("ring prefill = %v, want 3000", pts[0].PrefillTokS)
 	}
-	// live 口径不变：在线确认态 → 0。
-	if lv := e.Live(); lv.DecodeTokS == nil || *lv.DecodeTokS != 0 {
-		t.Fatalf("live decode = %v, want 0", lv.DecodeTokS)
+	// v1.0.5R2 §2.2：engine 层 state=generating（phase=prefill 佐证）缺速度
+	// → nil；「预填充 → 0」由采集器 liveStateLocked 的 hint 抑制渲染。
+	if lv := e.Live(); lv.DecodeTokS != nil {
+		t.Fatalf("live decode = %v, want nil (generating 缺速度;预填充 0 属采集器层)", *lv.DecodeTokS)
+	}
+}
+
+// TestDecodeSlotsFreshness v1.0.5R2 §2.3：槽位计数仅在 slotSampledAt 新鲜
+// 窗口（≤ max(3×slots 间隔, 4s)，默认 4s）内权威；过期 → 回退 live 自报。
+// 可观测差异形状：tok_s=0 + state=generating——新鲜槽位 0 解码 → 环点
+// nil（gap）；过期回退 live（generating 且 phase≠prefill）→ 环点 0。
+func TestDecodeSlotsFreshness(t *testing.T) {
+	newEngine := func() *Engine {
+		e := NewEngine()
+		// 0 解码槽位（仅 1 个预填充槽位）：计数权威 = 0。
+		slots := []byte(`[{"id":0,"is_processing":true,"state":"prefill","prompt_tokens":100}]`)
+		if _, err := e.OnSlots(slots, testNow); err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	genBody := []byte(`{
+       "engine":{"model":"test-model","commit":"abc123"},
+       "live":{"state":"generating","tok_s":0},
+       "requests":[],
+       "totals":{"since":1000,"requests":0},
+       "started":1767268000
+     }`)
+	// 新鲜（+1s ≤ 4s）：槽位计数权威 → 0 解码 → 环点 nil。
+	e1 := newEngine()
+	if _, _, err := e1.OnMetrics(genBody, testNow.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if pts := e1.Throughput(); pts[0].DecodeTokS != nil {
+		t.Fatalf("fresh slots: ring decode = %v, want nil (0 解码槽位权威)", *pts[0].DecodeTokS)
+	}
+	// 过期（+10s > 4s）：回退 live 自报（generating、phase 缺省）→ 环点 0。
+	e2 := newEngine()
+	if _, _, err := e2.OnMetrics(genBody, testNow.Add(10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if pts := e2.Throughput(); pts[0].DecodeTokS == nil || *pts[0].DecodeTokS != 0 {
+		t.Fatalf("stale slots: ring decode = %v, want 0 (live 自报回退)", pts[0].DecodeTokS)
+	}
+}
+
+// TestDecodeSlotsSafetyClause v1.0.5R2 §2.3 安全条款：有效 decode 采样
+// （>0）存在时活动判定为真——/slots 误报 0 解码不得长期压制曲线。
+func TestDecodeSlotsSafetyClause(t *testing.T) {
+	e := NewEngine()
+	// /slots 误报：0 解码槽位（全部 idle 形状）。
+	slots := []byte(`[{"id":0,"is_processing":false,"state":"idle"}]`)
+	if _, err := e.OnSlots(slots, testNow); err != nil {
+		t.Fatal(err)
+	}
+	// 引擎真实采样 tok_s=77 > 0 → 活动判定为真。
+	body := []byte(`{
+       "engine":{"model":"test-model","commit":"abc123"},
+       "live":{"state":"generating","tok_s":77},
+       "requests":[],
+       "totals":{"since":1000,"requests":0},
+       "started":1767268000
+     }`)
+	if _, _, err := e.OnMetrics(body, testNow.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	pts := e.Throughput()
+	if pts[0].DecodeTokS == nil || *pts[0].DecodeTokS != 77 {
+		t.Fatalf("ring decode = %v, want 77 (decode>0 安全条款压过槽位误报 0)", pts[0].DecodeTokS)
+	}
+	if lv := e.Live(); lv.DecodeTokS == nil || *lv.DecodeTokS != 77 {
+		t.Fatalf("live decode = %v, want 77", lv.DecodeTokS)
+	}
+}
+
+// TestSlotsFailureKeepsSampledAt v1.0.5R2 §2.3：/slots 失败不更新
+// slotSampledAt——失败后新鲜度按上一次成功采样计算。
+func TestSlotsFailureKeepsSampledAt(t *testing.T) {
+	e := NewEngine()
+	// 成功采样 @T：0 解码槽位。
+	slots := []byte(`[{"id":0,"is_processing":true,"state":"prefill","prompt_tokens":100}]`)
+	if _, err := e.OnSlots(slots, testNow); err != nil {
+		t.Fatal(err)
+	}
+	// 失败采样 @T+3.5s（结构异常）：时刻不得推进。
+	if _, err := e.OnSlots([]byte(`[{`), testNow.Add(3500*time.Millisecond)); err == nil {
+		t.Fatal("malformed slots must error")
+	}
+	// metrics @T+4.5s：距上次成功 4.5s > 4s → 过期回退 live（环点 0）。
+	// 若失败错误地推进了时刻（距 1s → 新鲜），环点应为 nil——可区分。
+	genBody := []byte(`{
+       "engine":{"model":"test-model","commit":"abc123"},
+       "live":{"state":"generating","tok_s":0},
+       "requests":[],
+       "totals":{"since":1000,"requests":0},
+       "started":1767268000
+     }`)
+	if _, _, err := e.OnMetrics(genBody, testNow.Add(4500*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	pts := e.Throughput()
+	if pts[0].DecodeTokS == nil || *pts[0].DecodeTokS != 0 {
+		t.Fatalf("ring decode = %v, want 0 (失败采样未推进时刻 → 过期回退 live)", pts[0].DecodeTokS)
+	}
+}
+
+// TestSetSlotsIntervalWindow v1.0.5R2 §2.3：新鲜窗口 = max(3×间隔, 4s)。
+// 注入 3s 间隔 → 窗口 9s：+8s 的槽位采样仍新鲜（环点 nil，槽位权威）。
+func TestSetSlotsIntervalWindow(t *testing.T) {
+	e := NewEngine()
+	e.SetSlotsInterval(3 * time.Second)
+	slots := []byte(`[{"id":0,"is_processing":true,"state":"prefill","prompt_tokens":100}]`)
+	if _, err := e.OnSlots(slots, testNow); err != nil {
+		t.Fatal(err)
+	}
+	genBody := []byte(`{
+       "engine":{"model":"test-model","commit":"abc123"},
+       "live":{"state":"generating","tok_s":0},
+       "requests":[],
+       "totals":{"since":1000,"requests":0},
+       "started":1767268000
+     }`)
+	if _, _, err := e.OnMetrics(genBody, testNow.Add(8*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if pts := e.Throughput(); pts[0].DecodeTokS != nil {
+		t.Fatalf("ring decode = %v, want nil (3×3s=9s 窗口内,槽位权威)", *pts[0].DecodeTokS)
+	}
+	// d<=0 恢复默认窗口（4s）：同一形状 +8s → 过期回退 live → 环点 0。
+	e2 := NewEngine()
+	e2.SetSlotsInterval(0)
+	if _, err := e2.OnSlots(slots, testNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e2.OnMetrics(genBody, testNow.Add(8*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if pts := e2.Throughput(); pts[0].DecodeTokS == nil || *pts[0].DecodeTokS != 0 {
+		t.Fatalf("default window: ring decode = %v, want 0 (4s 窗口外,回退 live)", pts[0].DecodeTokS)
 	}
 }

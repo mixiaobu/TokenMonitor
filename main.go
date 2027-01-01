@@ -20,12 +20,11 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"runtime"
 	"strconv"
 	"syscall"
 	"time"
 	"unsafe"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"tokenmonitor/internal/app"
 	"tokenmonitor/internal/config"
@@ -38,11 +37,60 @@ import (
 //go:embed all:frontend/dist
 var embeddedFrontend embed.FS
 
+// 退出记录:环境变量 TM_EXIT_FILE 指定文件路径,设置后进程退出前把
+// 「退出码 + 原因」写入该文件(覆盖写),供外部包装器取证偶发退出。
+// 未设置时不写。
+//
+// 覆盖面说明(五类退出判定见 docs 报告):本文件只记录走 main() 的退出
+// (0 正常 / 1 启动错误 / 2 panic)。两类第三方退出路径绕过这里,只能靠
+// 包装器记录的进程退出码识别:
+//   - wails 检测到 WebView2 浏览器进程崩溃 → os.Exit(-1)(4294967295);
+//   - go-webview2 的 COM 调用失败(errorCallback)→ 打印 "[WebView2 Error]"
+//     到 STDOUT(不是 stderr!)后 os.Exit(1)。
+//
+// exitReason 是正常退出(code 0)的原因描述,写入 TM_EXIT_FILE 供取证;
+// run() 在第二实例短路路径改写它,其余情况保持默认(wails.Run 返回)。
+var exitReason = "normal exit (wails.Run returned)"
+
 func main() {
-	if err := run(); err != nil {
+	code, reason := guardedRun()
+	writeExitRecord(code, reason)
+	os.Exit(code)
+}
+
+// guardedRun 是 main() 顶层的单点诊断:recover 捕获逃逸出 run() 的 panic
+// (含 wails 主循环栈上 go-webview2 COM 对象已释放一类的崩溃),把完整
+// stack 与退出原因写到 stderr 后以退出码 2 结束——仅记录,不吞异常:不
+// 继续运行、不降级重试。正常路径返回 run() 的结果(0 或 1)。
+func guardedRun() (code int, reason string) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintln(os.Stderr, "TokenMonitor: 未捕获 panic(退出码 2)")
+			fmt.Fprintf(os.Stderr, "TokenMonitor: %v\n", r)
+			stack := make([]byte, 16384)
+			n := runtime.Stack(stack, false)
+			fmt.Fprintln(os.Stderr, string(stack[:n]))
+			code, reason = 2, fmt.Sprintf("panic: %v", r)
+		}
+	}()
+	err := run()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "TokenMonitor: "+err.Error())
-		os.Exit(1)
+		return 1, "startup error: " + err.Error()
 	}
+	// wails.Run 正常返回(窗口关闭放行/托盘退出/系统关机)或第二实例
+	// 短路退出:原因见 exitReason(run() 会改写)。
+	return 0, exitReason
+}
+
+// writeExitRecord 把退出码与原因写入 TM_EXIT_FILE 指定的文件。写入失败
+// 静默(取证设施,不允许它影响退出流程本身)。
+func writeExitRecord(code int, reason string) {
+	path := os.Getenv("TM_EXIT_FILE")
+	if path == "" {
+		return
+	}
+	_ = os.WriteFile(path, []byte(fmt.Sprintf("%d %s\n", code, reason)), 0o644)
 }
 
 func run() error {
@@ -64,6 +112,7 @@ func run() error {
 		if !si.requestActivation(3 * time.Second) {
 			fmt.Fprintln(os.Stderr, "TokenMonitor: 已有实例正在启动,本次退出")
 		}
+		exitReason = "second instance activated predecessor window"
 		return nil
 	}
 	if si != nil {
@@ -100,7 +149,7 @@ func run() error {
 	ensureWebView2()
 
 	// desktop 控制器由 app.Run 在 OnStartup 里交接(OnDesktopReady 钩子);
-	// 激活 watcher 收敛到它的 RestoreWindow(v1.0.4 §八 四路径收敛)。
+	// 激活 watcher 收敛到 Desktop.HandleActivation(恢复窗口 + 广播激活事件)。
 	var desktop *app.Desktop
 
 	return app.Run(app.Options{
@@ -115,7 +164,7 @@ func run() error {
 		// is wired (OnDesktopReady runs first).
 		OnWailsStartup: func(ctx context.Context) {
 			if si != nil && si.first && desktop != nil {
-				watchActivations(si, ctx, desktop.RestoreWindow)
+				watchActivations(si, ctx, desktop.HandleActivation)
 			}
 		},
 	})
@@ -315,21 +364,19 @@ func (si *singleInstance) closeHandles() {
 }
 
 // watchActivations runs the activation loop: every time a second launch
-// signals, acknowledge, then converge on the shared window-restore path
-// (restore = Desktop.RestoreWindow: unminimise + show + brief always-on-top
-// flash — v1.0.4 §八 四路径收敛,闪烁逻辑只此一处) and emit "app:activate"
-// so the frontend can react (focus a tab, toast…).
+// signals, acknowledge, then hand off to activate (Desktop.HandleActivation:
+// unminimise + show + brief always-on-top flash — 闪烁逻辑只此一处 — plus
+// the "app:activate" broadcast; both guarded by the window lifecycle mutex,
+// so a post-destroy signal never touches the runtime).
 // Started from the Wails OnStartup hook — runtime.Window* calls require a
 // live window runtime.
-func watchActivations(si *singleInstance, ctx context.Context, restore func(context.Context)) {
+func watchActivations(si *singleInstance, ctx context.Context, activate func(context.Context)) {
 	go func() {
 		for si.waitActivation() {
 			// Acknowledge BEFORE the restore: the waiting second instance can
 			// exit immediately instead of riding out the flash animation.
 			si.ackActivation()
-			// Wails v2.17.4 window calls carry no error return.
-			restore(ctx)
-			runtime.EventsEmit(ctx, "app:activate")
+			activate(ctx)
 		}
 	}()
 }

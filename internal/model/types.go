@@ -248,8 +248,13 @@ type ThroughputEvent struct {
 	// SampledAt is the unix ms instant this tick's sampling COMPLETED — the
 	// real sample time (never a heartbeat, never interpolated); identical to
 	// TS by construction (the ring point timestamp IS the sample time).
-	SampledAt int64        `json:"sampled_at"`
-	Live      LiveSnapshot `json:"live"`
+	SampledAt int64 `json:"sampled_at"`
+	// ProcessedAt 是后端 tick 处理完成时刻（unix ms，v1.0.5R2 §2.5 延迟链）：
+	// 环点入环 + live 快照构建完成后、事件发射时取真实墙钟。ProcessedAt −
+	// SampledAt = 后端处理耗时；SSE 发送时刻由 server 域承载（hub 发送侧）。
+	// 恒 ≥ SampledAt。
+	ProcessedAt int64        `json:"processed_at"`
+	Live        LiveSnapshot `json:"live"`
 }
 
 // LiveSnapshot is the collector's liveStateLocked-corrected snapshot carried
@@ -285,7 +290,7 @@ type UsageSummary struct {
 	CachedTokens   int64   `json:"cached_tokens"`
 	RequestCount   int64   `json:"request_count"`
 	DailyAvgTokens float64 `json:"daily_avg_tokens"`
-	// AvgDecodeTokS: 加权平均生成速度（freeze doc §3.3）。v1.0.5 契约 §7.3
+	// AvgDecodeTokS: 加权平均生成速率（freeze doc §3.3）。v1.0.5 契约 §7.3
 	// 起权威来源 = 持久聚合（usage_hourly Σoutput/Σdecode_ms），与每日表
 	// avg_decode_tok_s 同口径；nil = 窗口内无有效解码样本（暂不可用，非 0）。
 	AvgDecodeTokS *float64 `json:"avg_decode_tok_s"`

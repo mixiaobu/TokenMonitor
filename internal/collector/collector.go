@@ -1,8 +1,9 @@
 // Package collector defines the collection abstraction and the CollectorHub
 // that drives it (docs/architecture.md §4).
 //
-// Phase 1 uses the mock source (internal/collector/mock); phase 2 will add an
-// internal/collector/basalt source behind the same Collector interface.
+// Data sources sit behind the same Collector interface: the mock source
+// (internal/collector/mock, demo mode) and the Basalt adapter
+// (internal/collector/basalt, real engine).
 package collector
 
 import (
@@ -32,9 +33,9 @@ type Listener interface {
 // restart (contract §1 PUT /settings: collection.* hot-update).
 type Intervals func() (engineMS, hardwareMS int)
 
-// Collector is a data source (mock in phase 1, Basalt adapter in phase 2).
+// Collector is a data source (mock or Basalt adapter).
 type Collector interface {
-	// Name identifies the source ("mock" in phase 1).
+	// Name identifies the source (e.g. "mock" / "basalt").
 	Name() string
 	// Start begins collection. It must be non-blocking.
 	Start(ctx context.Context)
@@ -69,7 +70,7 @@ type RequestsPayload struct {
 	SampledAt int64 `json:"sampled_at,omitempty"`
 }
 
-// AccountingStatusProvider is the OPTIONAL Phase 3 extension for
+// AccountingStatusProvider is the OPTIONAL extension for
 // GET /api/v1/usage/status (freeze doc §6.2). Collectors that track engine
 // connection liveness and poll timestamps implement it; the hub forwards to
 // it when available. A collector that does not implement it simply has no
@@ -80,7 +81,7 @@ type AccountingStatusProvider interface {
 	AccountingStatus() model.CollectorStatusInfo
 }
 
-// EngineCumulativeProvider is the OPTIONAL Phase 3 extension for the
+// EngineCumulativeProvider is the OPTIONAL extension for the
 // engine-cumulative block of GET /api/v1/usage/status (freeze doc §4.3/§6.2).
 // The Basalt collector implements it (engine totals + instance anchor); the
 // mock collector does not (no engine → engine: null).
@@ -90,7 +91,7 @@ type EngineCumulativeProvider interface {
 	EngineCumulative() *model.EngineCumulativeInfo
 }
 
-// ChannelAStatusProvider is the OPTIONAL Phase 3.5 extension for the
+// ChannelAStatusProvider is the OPTIONAL extension for the
 // channel_a block of GET /api/v1/usage/status (PHASE3.5-CONTRACT §七). The
 // Basalt collector implements it (live channel-A commit state); the handler
 // falls back to storage-derived values (collector_checkpoints) when a
@@ -100,7 +101,7 @@ type ChannelAStatusProvider interface {
 	ChannelAStatus() model.ChannelAStatusInfo
 }
 
-// ChannelBStatusProvider is the OPTIONAL Phase 3.5 extension for the
+// ChannelBStatusProvider is the OPTIONAL extension for the
 // channel_b block of GET /api/v1/usage/status (PHASE3.5-CONTRACT §七). The
 // Basalt collector implements it (live channel-B poll/record state); the
 // handler falls back to storage / collector-status derived values when a
@@ -120,7 +121,7 @@ type CleanupBaselineProvider interface {
 	CleanupBaseline() (instanceID string, totals storage.ChannelATotals, seqWatermark int64, ok bool)
 }
 
-// HardwareSource is the Phase 4 hardware-collector extension (freeze §D2/§D10,
+// HardwareSource is the hardware-collector extension (freeze §D2/§D10,
 // §3.3). In REAL mode app.go registers the *hardware.HardwareCollector here;
 // the hub then delegates SystemStatus/SystemHistory to it and the Start loop
 // filters the collector's "system" events (single emitter). Demo mode leaves
@@ -137,7 +138,7 @@ type HardwareSource interface {
 	SystemHistory(metric string, window time.Duration, gpuIdx int) []model.HistPoint
 }
 
-// HardwareReinitializer is the OPTIONAL Phase 4 extension for
+// HardwareReinitializer is the OPTIONAL extension for
 // POST /api/v1/system/reinit (freeze §D11): re-enumerate GPU identity while
 // KEEPING the history ring. *hardware.HardwareCollector implements it.
 type HardwareReinitializer interface {
@@ -170,7 +171,7 @@ const hubIntervalWatchdogPeriod = 500 * time.Millisecond
 type CollectorHub struct {
 	mu        sync.RWMutex
 	collector Collector
-	// hardware is the Phase 4 hardware source (freeze §D2/§D10); nil in demo
+	// hardware is the hardware source (freeze §D2/§D10); nil in demo
 	// mode. When non-nil it is the sole "system" emitter: SystemStatus/
 	// SystemHistory delegate to it and the Start loop drops the collector's
 	// "system" events.
@@ -184,6 +185,9 @@ type CollectorHub struct {
 	// restart the loop with the same wiring (data-source hot swap).
 	startCtx  context.Context
 	intervals Intervals
+	// phaseHook 是采集器侧阶段计时接线（v1.0.5R2 §4 slowlog）：转发给当前
+	// 采集器，SetCollector 重建后自动重新接线。guarded by mu。
+	phaseHook func(phase string, d time.Duration)
 }
 
 // NewCollectorHub creates a hub wrapping the given collector.
@@ -216,8 +220,8 @@ func (h *CollectorHub) RemoveListener(l Listener) {
 //
 // While blocked on the current ticker, a watchdog timer re-reads intervals()
 // every hubIntervalWatchdogPeriod, so a config change applies within ≤ that
-// period instead of waiting for the OLD interval's next tick (Agent E's
-// finding: 60s→250ms previously took up to ~60s to take effect). The watchdog
+// period instead of waiting for the OLD interval's next tick (a 60s→250ms
+// change previously took up to ~60s to take effect). The watchdog
 // never calls Tick and never rebuilds the ticker unless the value actually
 // changed, so tick cadence/precision is untouched (PHASE4-PERF's "next-tick
 // 生效" conclusion holds with the tighter bound).
@@ -321,9 +325,9 @@ func (h *CollectorHub) Stop() {
 	col.Stop()
 }
 
-// Running reports whether the collection loop is active. Phase 5 task 2:
-// the hot-reload stress tests assert that 50 interval changes + 20 collector
-// rebuilds leave EXACTLY ONE loop running (no duplicate tasks).
+// Running reports whether the collection loop is active (the hot-reload stress
+// tests assert that 50 interval changes + 20 collector rebuilds leave EXACTLY
+// ONE loop running — no duplicate tasks).
 func (h *CollectorHub) Running() bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -354,11 +358,18 @@ func (h *CollectorHub) SetCollector(c Collector) {
 	h.mu.Lock()
 	old := h.collector
 	h.collector = c
+	hook := h.phaseHook
 	// Seed from the new collector's current state — its Snapshot() reads the
 	// DB-backed today live, so the cache is correct immediately. Safe under
 	// h.mu: collectors never call hub methods while holding their own mutex.
 	h.snapshot = c.Snapshot()
 	h.mu.Unlock()
+	if hook != nil {
+		// 重建后的采集器重新接线阶段计时（数据源热切换不丢 slowlog 接线）。
+		if p, ok := c.(phaseHookSetter); ok {
+			p.SetPhaseHook(hook)
+		}
+	}
 	if old != nil {
 		old.Stop()
 	}
@@ -390,6 +401,25 @@ func (h *CollectorHub) SetSnapshot(s Snapshot) {
 	h.mu.Lock()
 	h.snapshot = s
 	h.mu.Unlock()
+}
+
+// phaseHookSetter 是采集器侧阶段计时接线的可选接口（BasaltCollector 实现；
+// mock/测试桩无需实现——hub 经类型断言转发，未实现即无采集器侧阶段记录）。
+type phaseHookSetter interface {
+	SetPhaseHook(f func(phase string, d time.Duration))
+}
+
+// SetPhaseHook 接线采集器侧阶段计时（v1.0.5R2 §4 slowlog）：hook 转发给
+// 当前采集器，并在 SetCollector 重建后自动重新接线。nil 解除接线。
+// 接线方式与 SetIntervals/SetUsageNotifier 一致（启动阶段调用一次）。
+func (h *CollectorHub) SetPhaseHook(f func(phase string, d time.Duration)) {
+	h.mu.Lock()
+	h.phaseHook = f
+	col := h.collector
+	h.mu.Unlock()
+	if p, ok := col.(phaseHookSetter); ok {
+		p.SetPhaseHook(f)
+	}
 }
 
 // col returns the current collector under the read lock (SetCollector-safe).
@@ -438,7 +468,7 @@ func (h *CollectorHub) SystemStatus() *model.SystemStatus {
 	return h.col().SystemStatus()
 }
 
-// SetHardwareProvider registers (or clears, hw=nil) the Phase 4 hardware
+// SetHardwareProvider registers (or clears, hw=nil) the hardware
 // source (freeze §D2/§D10). When non-nil, SystemStatus/SystemHistory delegate
 // to it and the Start loop filters the collector's "system" events. Real mode
 // wires the HardwareCollector at startup; the demo↔real toggle registers or
@@ -449,8 +479,9 @@ func (h *CollectorHub) SetHardwareProvider(hw HardwareSource) {
 	h.mu.Unlock()
 }
 
-// PublishEvent forwards an externally produced event to all listeners. Phase 4
-// use (freeze §D10): the hardware collector's own goroutine emits "system"
+// PublishEvent forwards an externally produced event to all listeners.
+// Hardware-collector use (freeze §D10): the hardware collector's own goroutine
+// emits "system"
 // snapshots OUTSIDE the hub's tick loop, so app.go wires its emit callback
 // here. A "system" event also refreshes the cached snapshot's System block so
 // SSE snapshot frames and REST reads see fresh hardware state without waiting
@@ -509,7 +540,7 @@ func (h *CollectorHub) Today() model.TodayStats {
 
 // AccountingStatus forwards to the collector when it implements
 // AccountingStatusProvider; ok=false when it does not (mock in tests, or a
-// collector without the Phase 3 extension). The usage/status handler uses ok
+// collector without the extension). The usage/status handler uses ok
 // to decide whether to overlay collector-side connection state.
 func (h *CollectorHub) AccountingStatus() (st model.CollectorStatusInfo, ok bool) {
 	p, is := h.col().(AccountingStatusProvider)

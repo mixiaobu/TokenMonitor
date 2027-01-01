@@ -74,7 +74,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 // 端点(与契约 §4 逐一对应)
 // ---------------------------------------------------------------------------
 
-/** GET /api/v1/health 响应(契约 v1.0.2 §4:server_today 为新增字段,旧后端缺省 → undefined)。 */
+/** GET /api/v1/health 响应(契约 §4:server_today 为新增字段,旧后端缺省 → undefined)。 */
 export interface HealthResponse {
   status: string
   version: string
@@ -100,7 +100,9 @@ export const getThroughput = (window: '5m' | '15m' | '1h') =>
   )
 
 export const getUsageSummary = (q: UsageQuery) =>
-  api<{ demo_mode: boolean; summary: UsageSummary }>('/api/v1/usage/summary?' + qs(q))
+  api<{ demo_mode: boolean; summary: UsageSummary; aggregates_ok?: boolean }>(
+    '/api/v1/usage/summary?' + qs(q),
+  )
 
 export const getUsageTrend = (q: UsageQuery & { granularity?: 'hour' | 'day' }) =>
   api<{ demo_mode: boolean; granularity: string; points: TrendPoint[] }>(
@@ -125,7 +127,7 @@ export const getUsageRequests = (q: UsageRequestsQuery) =>
 
 /** GET /api/v1/usage/status(冻结文档 §6.2;后端可能尚未上线→调用方须容错 404)。
  *  响应顶层即 UsageStatusResponse 字段(demo_mode 在内)。
- *  v1.0.3 用量页唯一消费方:每日统计的缺口明细(recent_gaps)。 */
+ *  用量页唯一消费方:每日统计的缺口明细(recent_gaps)。 */
 export const getUsageStatus = () => api<UsageStatusResponse>('/api/v1/usage/status')
 
 export const getSystem = () => api<{ demo_mode: boolean; system: SystemStatus }>('/api/v1/system')

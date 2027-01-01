@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 桌面行为分区(v1.0.4):关闭窗口/启动时的托盘行为,两个开关,
+// 桌面行为分区:关闭窗口/启动时的托盘行为,两个开关,
 // 随底部操作条统一保存(与引擎/采集/网络同走 draft)。
 // 仅本机桌面端显示:远程访问受限时由 SettingsView 整组隐藏(非只读禁用)。
 import Panel from '@/components/ui/Panel.vue'

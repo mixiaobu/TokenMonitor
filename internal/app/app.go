@@ -11,9 +11,9 @@
 // wails.localhost origin is only ever a redirect target for navigation and
 // a plain HTTP proxy endpoint for the page's fetch/EventSource traffic.
 //
-// Phase 5 (task 2/3): the wiring is split into buildStack/shutdownStack so
-// the hot-reload stress tests can drive the REAL production stack on an
-// isolated temp config+DB directory without opening a Wails window.
+// The wiring is split into buildStack/shutdownStack so the hot-reload stress
+// tests can drive the REAL production stack on an isolated temp config+DB
+// directory without opening a Wails window.
 package app
 
 import (
@@ -57,9 +57,9 @@ const mockSeed int64 = 20260101
 // Options configures Run / buildStack.
 type Options struct {
 	// Store is the loaded settings store (Load/Reset already done in main).
-	// Its directory is ALSO the database directory (phase 5: tests point a
-	// temp Store at a temp dir and the whole stack stays isolated from the
-	// user's %APPDATA%\TokenMonitor).
+	// Its directory is ALSO the database directory (tests point a temp Store
+	// at a temp dir and the whole stack stays isolated from the user's
+	// %APPDATA%\TokenMonitor).
 	Store *config.Store
 	// Listener is the pre-bound TCP listener for the built-in HTTP service
 	// (the port probe happened in main.go; architecture.md §7).
@@ -69,13 +69,13 @@ type Options struct {
 	// OnDesktopReady, when set, is called from the Wails OnStartup hook after
 	// the desktop controller (window state machine + tray + tooltip polling)
 	// is wired. main.go uses it to hand the controller to the single-instance
-	// activation watcher, which converges on Desktop.RestoreWindow (v1.0.4
-	// §八 四路径收敛). Ignored by buildStack (no window there).
+	// activation watcher, which converges on Desktop.HandleActivation.
+	// Ignored by buildStack (no window there).
 	OnDesktopReady func(d *Desktop)
 	// OnWailsStartup, when set, is called from the Wails OnStartup hook with
 	// the live app context. main.go uses it to start the single-instance
-	// activation watcher only once the window runtime is ready (phase 5
-	// task 3). Ignored by buildStack (no window there).
+	// activation watcher only once the window runtime is ready. Ignored by
+	// buildStack (no window there).
 	OnWailsStartup func(ctx context.Context)
 	// DemoDB opts the stack into the demo (mock) database: buildStack then
 	// opens mock.db next to the config and a demo_mode patch can swap the
@@ -111,7 +111,7 @@ type stack struct {
 	// before closing the databases so an in-flight Prune can never race
 	// sql.DB.Close ("sql: database is closed").
 	pruneDone chan struct{}
-	// desktop 是 v1.0.4 窗口状态机+托盘协调器。buildStack 先于 Run 启动
+	// desktop 是窗口状态机+托盘协调器。buildStack 先于 Run 启动
 	// HTTP(调试端点立即可达),而 desktop 在 Run 里才创建——用原子指针交接,
 	// 未就绪时调试端点按占位形状响应(unknown/false),无竞态。
 	desktop atomic.Pointer[Desktop]
@@ -124,7 +124,7 @@ type stack struct {
 	stopHardware func()
 }
 
-// hardwareRunning reports whether the Phase 4 hardware collector is
+// hardwareRunning reports whether the hardware collector is
 // registered (real mode only; false in demo — tests assert on it).
 func (st *stack) hardwareRunning() bool {
 	st.hwMu.Lock()
@@ -146,10 +146,10 @@ func Run(opts Options) error {
 	// §11 窗口尺寸/位置记忆:状态文件与数据库同目录(Store.Dir),隔离测试
 	// 指向临时目录时窗口状态同样隔离。Restore/Start 在 OnStartup(窗口已
 	// 创建)执行,Shutdown 在 OnBeforeClose 同步落盘;隐藏收托后恢复显示
-	// 时 Resume 重启轮询(v1.0.4 窗口状态机)。
+	// 时 Resume 重启轮询(窗口状态机)。
 	wsSession := newWindowSession(opts.Store.Dir())
 
-	// v1.0.4 窗口状态机 + 托盘 + tooltip 轮询(实现见 desktop_window.go)。
+	// 窗口状态机 + 托盘 + tooltip 轮询(实现见 desktop_window.go)。
 	// 交接给 stack.desktop:调试端点(GET/POST /api/v1/debug/window)经此读取。
 	// todayCache(契约 §6)交给托盘:tooltip 今日用量零 DB 读取。
 	desktop := newDesktop(opts.Store, st.hub, wsSession, st.todayCache)
@@ -161,8 +161,8 @@ func Run(opts Options) error {
 		Height:    860,
 		MinWidth:  960,
 		MinHeight: 640,
-		// 静默启动(任务书 §五):窗口创建即隐藏,无首帧闪烁;托盘创建失败
-		// 时 desktop.Start 回退 WindowShow(§七)。
+		// 静默启动:窗口创建即隐藏,无首帧闪烁;托盘创建失败时
+		// desktop.Start 回退 WindowShow。
 		StartHidden: desktop.StartHidden(),
 		OnStartup: func(ctx context.Context) {
 			// 先恢复上次的尺寸/位置(含显示器修正,不恢复最小化),再启动
@@ -178,7 +178,7 @@ func Run(opts Options) error {
 				opts.OnWailsStartup(ctx)
 			}
 		},
-		// 唯一退出拦截点(任务书 §八):关闭收托判定命中 → 落盘几何 + 隐藏
+		// 唯一退出拦截点:关闭收托判定命中 → 落盘几何 + 隐藏
 		// + return true 阻止关闭(后台全继续);否则落盘 + return false 放行
 		// 完整退出(托盘 Exit / 关闭收托关闭 / 托盘不可用)。
 		OnBeforeClose: desktop.OnBeforeClose,
@@ -197,9 +197,9 @@ func Run(opts Options) error {
 
 // buildStack wires the complete application graph EXCEPT the Wails window:
 // databases → collectors → hub → SSE → HTTP server → prune loop → desktop
-// proxy. It is the production wiring used by Run, and (phase 5 task 2) the
-// isolated entry point for the hot-reload stress tests: point Options.Store
-// at a temp dir and nothing outside that dir is touched.
+// proxy. It is the production wiring used by Run, and the isolated entry
+// point for the hot-reload stress tests: point Options.Store at a temp dir
+// and nothing outside that dir is touched.
 //
 // On any failure the partially built stack is torn down before returning
 // (shutdownStack is nil-safe and idempotent).
@@ -269,6 +269,14 @@ func buildStack(opts Options) (st *stack, err error) {
 	hub := collector.NewCollectorHub(col)
 	st.hub = hub
 
+	// summary/overview 全链路阶段计时(契约 R2 §4):低开销环形缓冲,
+	// handler/采集器锁等待阶段经 api.Deps.SlowLog 与 hub 阶段钩子记录,
+	// GET /api/v1/debug/slowlog 经 server.Options.SlowLog 注入读取。
+	slowlog := api.NewSlowLogRecorder()
+	hub.SetPhaseHook(func(phase string, d time.Duration) {
+		slowlog.Record("collector", phase, d, 0)
+	})
+
 	// 今日统计快照缓存(契约 §6):权威口径 = hub.Today()(采集器 aggregateToday,
 	// 与 REST/SSE 同一计算源);读取路径(托盘)零 DB。提交侧经 usageevent sink
 	// 直接采纳事件 today(同源同口径,零额外 DB 读)。
@@ -297,13 +305,11 @@ func buildStack(opts Options) (st *stack, err error) {
 		return opts.Store.CollectionIntervals()
 	}
 
-	// Phase 4 hardware collector (freeze §3.3): REAL mode ONLY (§D2/§D3).
-	// Demo mode leaves hw nil — the mock collector supplies hardware. 正式路径
-	// DemoMode 恒 false,自然恒走真实分支。The collector is independent of
-	// the Basalt engine (§D12): its own goroutine
-	// samples GPU/CPU/memory on the hardware interval and emits "system"
-	// snapshots through hub.PublishEvent; while hw is registered the hub
-	// filters the Basalt collector's "system" events (§D10 single emitter).
+	// Hardware collector: REAL mode ONLY. Demo mode leaves hw nil — the mock
+	// collector supplies hardware. 正式路径 DemoMode 恒 false,自然恒走真实
+	// 分支。采集器独立于 Basalt 引擎:自有 goroutine 按硬件间隔采样
+	// GPU/CPU/内存,经 hub.PublishEvent 发出 "system" 快照;hw 注册期间
+	// hub 过滤 Basalt 采集器的 "system" 事件(单一发射源)。
 	ensureHardware := func(s model.Settings) {
 		st.hwMu.Lock()
 		defer st.hwMu.Unlock()
@@ -317,10 +323,10 @@ func buildStack(opts Options) (st *stack, err error) {
 		}
 		if st.hw == nil {
 			st.hw = hardware.NewHardwareCollector(
-				hardware.NewNVMLProvider(), // Agent A: real NVML GPU provider
-				hardware.NewSysProvider(),  // Agent B: gopsutil CPU/memory
-				intervals,                  // §D8: re-read every tick
-				hub.PublishEvent,           // §D10: system events → hub → SSE
+				hardware.NewNVMLProvider(), // real NVML GPU provider
+				hardware.NewSysProvider(),  // gopsutil CPU/memory
+				intervals,                  // re-read every tick (hot interval update)
+				hub.PublishEvent,           // system events → hub → SSE
 			)
 			// Register BEFORE Start: the hub's tick loop must filter Basalt
 			// "system" events from the very first tick (no double-emit window).
@@ -379,7 +385,7 @@ func buildStack(opts Options) (st *stack, err error) {
 	// 作为客户端基线（服务重启 revision 归 1 时，客户端基线随 hello 重置）。
 	usageNotifier.SetListener(sseHub)
 	sseHub.SetUsageRevisionProvider(usageNotifier.CurrentRevision)
-	// hello 帧携带请求采集间隔(契约 v1.0.5 §5):前端 requests 新鲜度按它判定。
+	// hello 帧携带请求采集间隔(契约 §5):前端 requests 新鲜度按它判定。
 	// Get() 为廉价读(网络字段是快照,不重算枚举);hello 每连接一次,可接受。
 	sseHub.SetSlotsIntervalProvider(func() int {
 		return opts.Store.Get().Collection.SlotsIntervalMS
@@ -387,10 +393,10 @@ func buildStack(opts Options) (st *stack, err error) {
 	st.sse = sseHub
 
 	// Desktop-proxy target: the Wails window reverse-proxies to the built-in
-	// service on LOOPBACK whatever the configured bind address is. Phase 5
-	// task 4: the target is an atomic pointer the server's OnRelisten hook
-	// repoints after a hot port/bind change — without it the desktop window
-	// would keep proxying to a dead port until restart.
+	// service on LOOPBACK whatever the configured bind address is. The target
+	// is an atomic pointer the server's OnRelisten hook repoints after a hot
+	// port/bind change — without it the desktop window would keep proxying to
+	// a dead port until restart.
 	target, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", settings.Network.Port))
 	if err != nil {
 		return nil, fmt.Errorf("解析内置服务地址失败: %w", err)
@@ -412,16 +418,19 @@ func buildStack(opts Options) (st *stack, err error) {
 			ReloadCollector: reloadCollector,
 			// 清理发布点：POST /api/v1/usage/cleanup 提交成功后经此发布 usage_updated。
 			UsageNotifier: usageNotifier,
+			// summary/overview 阶段计时记录器(slowlog 端点数据源)。
+			SlowLog: slowlog,
 		},
 		SSE: sseHub,
-		// v1.0.4 运行时调试端点(Agent E):窗口状态/控制注入桌面状态机;
+		// 运行时调试端点:窗口状态/控制注入桌面状态机;
 		// desktop 未就绪时按占位形状响应(见 stack.desktop 注释)。
 		WindowState:   st.debugWindowState,
 		WindowControl: st.debugWindowControl,
-		// Phase 5 task 4 (Agent C's Server.Relisten): after the new listener
-		// is live, repoint the desktop proxy at the new port. newAddr is
-		// "host:port" of the ACTUAL listener; the window always proxies to
-		// loopback, so only the port matters here.
+		// slowlog 端点数据源(环形缓冲快照,JSON 可序列化)。
+		SlowLog: func() any { return slowlog.Entries() },
+		// Server.Relisten 热切换后:新监听器就绪即把桌面代理指向新端口。
+		// newAddr 是实际监听器的 "host:port";窗口恒代理到 loopback,
+		// 因此这里只关心端口。
 		OnRelisten: func(newAddr string) {
 			_, port, err := net.SplitHostPort(newAddr)
 			if err != nil {
@@ -444,9 +453,9 @@ func buildStack(opts Options) (st *stack, err error) {
 
 	// Collection loop first (engine-interval ticks; hardware cadence inside
 	// mock): seeding + RefreshDailyUsage complete before HTTP accepts readers,
-	// so no request can ever observe a stale daily_usage row. The Phase 4
-	// hardware collector (real mode) was already started by ensureHardware at
-	// wiring time — it runs independently of this loop (§D12).
+	// so no request can ever observe a stale daily_usage row. The hardware
+	// collector (real mode) was already started by ensureHardware at wiring
+	// time — it runs independently of this loop.
 	hub.Start(ctx, intervals)
 
 	// Seed the snapshot cache so REST/SSE readers have data before the first
@@ -540,8 +549,8 @@ func shutdownStack(st *stack) {
 		}
 		shCancel()
 	}
-	// Join the pruning goroutine BEFORE closing the databases (phase 5 task 3
-	// / lead review): cancel() only stops FUTURE prunes — one already running
+	// Join the pruning goroutine BEFORE closing the databases: cancel() only
+	// stops FUTURE prunes — one already running
 	// must finish first, or its SQL would hit a closed *sql.DB. Bounded wait:
 	// a wedged Prune must not block shutdown forever.
 	if st.pruneDone != nil {

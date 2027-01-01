@@ -2,7 +2,7 @@
 
 package app
 
-// 非 Windows 平台的窗口状态桩(任务书 §11 只要求 Windows)。
+// 非 Windows 平台的窗口状态桩(窗口状态记忆只要求 Windows)。
 // 行为:Restore/Start/Shutdown 全部 no-op,应用保持 wails options 默认
 // 几何运行。单独成文件 + 构建标签,保证 `go vet ./...` 跨平台编译通过。
 

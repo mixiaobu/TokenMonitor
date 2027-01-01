@@ -125,7 +125,8 @@ const bindOptions = computed(() => {
 
 <template>
   <Panel title="网络访问">
-    <SettingRow label="局域网访问" width="fill">
+    <!-- auto:移动短选项左标签右控件(开关行不独占整行) -->
+    <SettingRow label="局域网访问" width="auto">
       <Switch v-model="networkDraft.lanEnabled" :disabled="disabled" show-text />
     </SettingRow>
 
@@ -242,7 +243,7 @@ const bindOptions = computed(() => {
   font-size: var(--fs-aux);
   cursor: pointer;
   padding: var(--sp-1) 0;
-  min-height: 32px;
+  min-height: var(--ctl-h); /* 控件统一高 */
 }
 .others-toggle:hover {
   text-decoration: underline;
@@ -287,7 +288,7 @@ const bindOptions = computed(() => {
   flex: 1 1 auto;
   min-width: 0;
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--fs-aux);
   color: var(--text-2);
   overflow-wrap: anywhere; /* 长地址完整可见 */
 }

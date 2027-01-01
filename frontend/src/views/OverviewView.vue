@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// 概览页 — design-system §5 + v1.0.5 契约 §9:
+// 概览页 — design-system §5 + 契约 §7:
 // PageHeader(ui;移动隐藏 h1,顶栏承载页名)→ 模型信息区(层级化两行)→ 核心指标六项
-// (今日用量/输入/输出/生成吞吐/并发请求/今日请求;宽屏六列/中屏三列/移动两列三行)
+// (今日用量/输入 Token/输出 Token/生成吞吐率/活跃请求/今日请求数;宽屏六列/中屏三列/移动两列三行)
 // → 实时吞吐(Panel)→ 双列区(活动请求 1.6fr | 硬件概况 1fr,gap 24px;移动单列)。
 // 模块间距 16px;模型区上方留白收敛(PageHeader margin 归零,仅 gap)。
 // 状态:init 幂等(首屏 REST + SSE,store 常驻,unmount 不 close);status=error → EmptyState+重试。
@@ -61,7 +61,7 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   /* 模块间距 16px(spec §5);PageHeader 自带 margin-bottom 与本 gap 叠加,
-     收敛为仅 gap 间距(v1.0.5 契约 §9:模型区上方留白收敛) */
+     收敛为仅 gap 间距(契约 §9:模型区上方留白收敛) */
   gap: var(--sp-4);
   min-width: 0;
 }

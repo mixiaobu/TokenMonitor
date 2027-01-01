@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"tokenmonitor/internal/collector"
@@ -31,21 +32,21 @@ import (
 //     dates/buckets of
 //     the frames it absorbed. The slot also tracks revision coverage
 //     (from_revision): contiguous frames extend coverage, a gap resets the
-//     coverage start — the merged frame never fakes continuity (v1.0.2 §2).
+//     coverage start — the merged frame never fakes continuity.
 type SSEHub struct {
 	mu        sync.Mutex
 	clients   map[chan []byte]struct{}
 	closed    bool
 	intervals func() (int, int)
-	// demoMode reports the current data source for the hello frame (phase 2:
-	// demo_mode is no longer statically true). Nil means "unknown" → false.
+	// demoMode reports the current data source for the hello frame (demo_mode
+	// is no longer statically true). Nil means "unknown" → false.
 	demoMode func() bool
 	snapshot func() any
-	// usageRevision feeds the hello frame's usage_revision (v1.0.1 契约 §2):
-	// clients baseline their revision filter from it after (re)connect.
+	// usageRevision feeds the hello frame's usage_revision: clients baseline
+	// their revision filter from it after (re)connect.
 	// Nil → 0. Set once at wiring, read by connection goroutines.
 	usageRevision func() int64
-	// slotsInterval feeds the hello frame's slots_interval_ms (v1.0.5 契约 §5:
+	// slotsInterval feeds the hello frame's slots_interval_ms (契约 §5:
 	// 前端 requests 新鲜度按请求采集间隔判定)。Nil → hello 省略该字段。
 	slotsInterval func() int
 	// pingInterval is the heartbeat cadence. Defaults to ssePingInterval
@@ -68,6 +69,13 @@ type SSEHub struct {
 	quit      chan struct{}
 	closeOnce sync.Once
 	wg        sync.WaitGroup
+
+	// 连接代数与丢帧计数(稳定性验证钩子,经 GET /api/v1/debug/sse 暴露):
+	// connections_total 单调累计每次成功注册(重连 = 新连接,代数 +1);
+	// dropped_frames 累计慢客户端溢出丢帧。均为累计值,进程生命周期内
+	// 不清零;原子读写,不进 mu 临界区。
+	connTotal     atomic.Uint64
+	droppedFrames atomic.Uint64
 }
 
 const (
@@ -75,6 +83,8 @@ const (
 	sseClientBuffer = 64
 	ssePingInterval = 15 * time.Second
 	sseFlushTick    = 50 * time.Millisecond
+	// throughputEventName 是吞吐事件的 SSE 类型名(延迟链 emitted_at 注入对象)。
+	throughputEventName = "throughput"
 )
 
 // NewSSEHub builds a hub. intervals feeds the hello payload; demoMode reports
@@ -98,9 +108,9 @@ func NewSSEHub(intervals func() (int, int), demoMode func() bool, snapshot func(
 }
 
 // SetUsageRevisionProvider wires the hello frame's usage_revision source
-// (v1.0.1 契约 §2): the current revision of the usageevent counter. Clients
-// use it as the baseline for discarding stale/out-of-order usage_updated
-// events after (re)connect. Nil-safe: without a provider hello reports 0.
+// : the current revision of the usageevent counter. Clients use it as the
+// baseline for discarding stale/out-of-order usage_updated events after
+// (re)connect. Nil-safe: without a provider hello reports 0.
 func (h *SSEHub) SetUsageRevisionProvider(f func() int64) {
 	h.mu.Lock()
 	h.usageRevision = f
@@ -108,7 +118,7 @@ func (h *SSEHub) SetUsageRevisionProvider(f func() int64) {
 }
 
 // SetSlotsIntervalProvider wires the hello frame's slots_interval_ms source
-// (v1.0.5 契约 §5): the request-collection interval (collection.
+// (契约 §5): the request-collection interval (collection.
 // slots_interval_ms), which the frontend uses for the requests-freshness
 // threshold instead of the engine interval. Nil-safe: without a provider the
 // hello frame omits the field and clients keep their fallback.
@@ -148,11 +158,10 @@ func (h *SSEHub) flushPending() {
 		}
 	}
 	clients := h.clientListLocked()
-	// S1 (phase 5 review): broadcast UNDER mu. Sends are non-blocking
-	// (select+default), so holding mu cannot deadlock, and Shutdown closes the
-	// client channels in the SAME critical section as h.closed — a broadcast
-	// either ran before the close or observes closed=true, so "send on closed
-	// channel" is impossible.
+	// Broadcast UNDER mu: sends are non-blocking (select+default), so holding
+	// mu cannot deadlock, and Shutdown closes the client channels in the SAME
+	// critical section as h.closed — a broadcast either ran before the close
+	// or observes closed=true, so "send on closed channel" is impossible.
 	for _, f := range frames {
 		h.broadcastLocked(clients, f)
 	}
@@ -162,9 +171,9 @@ func (h *SSEHub) flushPending() {
 // ServeHTTP implements GET /api/v1/events.
 func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ch := make(chan []byte, sseClientBuffer)
-	// S2 (phase 5 review): refuse registration once the hub is shut down —
-	// the old code orphaned the channel in a map nobody closes again, keeping
-	// the connection goroutine alive until the client hung up.
+	// Refuse registration once the hub is shut down — otherwise the channel
+	// is orphaned in a map nobody closes again, keeping the connection
+	// goroutine alive until the client hung up.
 	if !h.register(ch) {
 		http.Error(w, "SSE hub closed", http.StatusServiceUnavailable)
 		return
@@ -211,7 +220,7 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"hardware_interval_ms": hardwareMS,
 		"usage_revision":       rev,
 	}
-	// slots_interval_ms (v1.0.5 契约 §5): requests 新鲜度按请求采集间隔判定。
+	// slots_interval_ms (契约 §5): requests 新鲜度按请求采集间隔判定。
 	// 未接线 provider 时省略字段,前端保持兜底默认。
 	if slotsInterval != nil {
 		if ms := slotsInterval(); ms > 0 {
@@ -274,6 +283,9 @@ func (h *SSEHub) onGenericEvent(ev collector.Event) {
 	data, err := json.Marshal(ev.Data)
 	if err != nil {
 		return
+	}
+	if ev.Type == throughputEventName {
+		data = stampEmittedAt(data)
 	}
 	frame := []byte(encodeFrame(ev.Type, data))
 	h.mu.Lock()
@@ -349,9 +361,9 @@ func (h *SSEHub) onUsageUpdated(typ string, next model.UsageUpdatedEvent) {
 				ChangedBuckets: append([]model.UsageBucketKey(nil), next.ChangedBuckets...),
 				Today:          next.Today,
 				Completeness:   next.Completeness,
-				// coveredFrom = 首帧 revision（契约 v1.0.2 §2）：槽的覆盖
-				// 起点。生产路径单事件恒 from=rev（Notifier.Emit 统一填），
-				// 此处显式取 Revision 以免依赖上游填值。
+				// coveredFrom = 首帧 revision：槽的覆盖起点。生产路径单事件
+				// 恒 from=rev（Notifier.Emit 统一填），此处显式取 Revision
+				// 以免依赖上游填值。
 				FromRevision:      next.Revision,
 				AggregatesChanged: next.AggregatesChanged,
 				Cleanup:           next.Cleanup,
@@ -386,18 +398,18 @@ func (h *SSEHub) onUsageUpdated(typ string, next model.UsageUpdatedEvent) {
 //     empty (a later date-specific frame must not downgrade it);
 //   - changed_buckets: union, deduplicated by (day, hour);
 //   - request_history_changed: logical OR;
-//   - aggregates_changed: logical OR (v1.0.2 §2) — a window may absorb both
+//   - aggregates_changed: logical OR — a window may absorb both
 //     aggregate-changing (channel-A / history-all) and detail-only (channel-B
 //     / requests-only) commits; "any frame changed aggregates" is exactly
 //     what the client needs to know to refresh aggregates. Latest-wins would
 //     wrongly report false for an A-then-B ordering (aggregates DID change
 //     inside the window), while OR is never wrong in the other direction:
 //     false only when NO frame in the window touched aggregates;
-//   - cleanup: logical OR (v1.0.2 §2 追加裁定) — a window that absorbed any
+//   - cleanup: logical OR — a window that absorbed any
 //     cleanup commit must stay flagged as cleanup, or clients on a non-first
 //     page would keep showing deleted records (same policy as
 //     aggregates_changed);
-//   - from_revision (v1.0.2 §2): next.Revision == pending.Revision+1 extends
+//   - from_revision: next.Revision == pending.Revision+1 extends
 //     coverage (coveredFrom stays); otherwise the coverage start RESETS to
 //     next.Revision — the gap in between is real and must not be faked into
 //     continuity by min/max, so clients can tell "merged contiguous" from
@@ -419,7 +431,7 @@ func mergeUsageUpdated(pending *model.UsageUpdatedEvent, next model.UsageUpdated
 	pending.ChangedBuckets = mergeUsageBuckets(pending.ChangedBuckets, next.ChangedBuckets)
 	pending.RequestHistoryChanged = pending.RequestHistoryChanged || next.RequestHistoryChanged
 	pending.AggregatesChanged = pending.AggregatesChanged || next.AggregatesChanged
-	// cleanup 取 OR（与 aggregates_changed 同策略，v1.0.2 §2 追加裁定）：
+	// cleanup 取 OR（与 aggregates_changed 同策略）：
 	// 窗口内任一帧来自清理事务，合并帧即 cleanup=true——客户端据此强制
 	// 全量重取，漏报会让已删记录留在非首页视图中。
 	pending.Cleanup = pending.Cleanup || next.Cleanup
@@ -498,7 +510,7 @@ func (h *SSEHub) NotifySettingsChanged(s model.Settings) {
 	h.mu.Unlock()
 }
 
-// NotifyRelisten broadcasts relisten (phase 5 task 4): the built-in HTTP
+// NotifyRelisten broadcasts relisten: the built-in HTTP
 // service is moving to a new listen address (PUT /settings changed
 // network.port / network.bind_address and the hot re-listen succeeded).
 // Clients on the OLD address receive this frame while the old server is
@@ -557,10 +569,10 @@ func (h *SSEHub) Shutdown() {
 		h.pend = map[string][]byte{}
 		h.pendAt = map[string]time.Time{}
 		h.pendUsage = nil
-		// S1 (phase 5 review): closing the channels INSIDE the mu critical
-		// section makes `closed` and the channel states one atomic transition.
-		// The old code closed them after unlocking: an event handler could copy
-		// the client list, get descheduled, and then send on an already-closed
+		// Closing the channels INSIDE the mu critical section makes `closed`
+		// and the channel states one atomic transition.
+		// Closing them after unlocking would let an event handler copy the
+		// client list, get descheduled, and then send on an already-closed
 		// channel → panic: send on closed channel (reachable in production —
 		// collector events arrive ~1/s and overlap any shutdown window).
 		for _, ch := range clients {
@@ -588,6 +600,7 @@ func (h *SSEHub) register(ch chan []byte) bool {
 		return false
 	}
 	h.clients[ch] = struct{}{}
+	h.connTotal.Add(1)
 	return true
 }
 
@@ -613,11 +626,59 @@ func (h *SSEHub) broadcastLocked(clients []chan []byte, frame []byte) {
 		select {
 		case ch <- frame:
 		default: // slow client: drop
+			h.droppedFrames.Add(1)
 		}
+	}
+}
+
+// SSEStats 是 SSE hub 的验证诊断快照(GET /api/v1/debug/sse)。
+type SSEStats struct {
+	// Clients 是当前存活的 /api/v1/events 连接数。
+	Clients int
+	// ConnectionsTotal 是累计成功注册数(连接代数):每次新建/重连 +1,
+	// 验证脚本据此断言「每次断线恢复都建立了新连接」。
+	ConnectionsTotal uint64
+	// DroppedFrames 是累计丢帧数:客户端缓冲(64 帧)满时新帧被丢弃,
+	// 验证脚本据此观察高压/慢客户端下的帧丢失。
+	DroppedFrames uint64
+}
+
+// Stats 返回 hub 的诊断快照(与 ClientCount 同锁读取 clients,
+// 两个计数为原子读)。
+func (h *SSEHub) Stats() SSEStats {
+	return SSEStats{
+		Clients:          h.ClientCount(),
+		ConnectionsTotal: h.connTotal.Load(),
+		DroppedFrames:    h.droppedFrames.Load(),
 	}
 }
 
 // encodeFrame builds one SSE frame: "event: <name>\ndata: <json>\n\n".
 func encodeFrame(name string, data []byte) string {
 	return "event: " + name + "\ndata: " + string(data) + "\n\n"
+}
+
+// stampEmittedAt 向吞吐帧的 JSON 对象注入 emitted_at(unix ms):SSE hub
+// 侧发送时刻,延迟链的第三跳(sampled_at → processed_at → emitted_at →
+// 前端接收时刻,契约 R2 §2.5)。各字段以 json.RawMessage 原样保留,数字
+// 不经浮点往返(无精度损失);非对象负载或任何失败原样返回(不注入)。
+//
+// 语义边界:进入 250ms 合并窗口的帧携带首帧到达时刻(flush 延迟不计入);
+// 吞吐按采集周期(秒级)发射,实际几乎恒直通,直通时刻即发送时刻。
+// 旧后端缺省该字段时,前端以 processed_at 为发送+网络耗时上界。
+func stampEmittedAt(data []byte) []byte {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return data
+	}
+	stamp, err := json.Marshal(time.Now().UnixMilli())
+	if err != nil {
+		return data
+	}
+	fields["emitted_at"] = stamp
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return data
+	}
+	return out
 }

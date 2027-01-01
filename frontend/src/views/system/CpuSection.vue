@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // CPU Section:名称(ellipsis+title;sockets/cores/threads 一律从数据读)
-// + 处理器/物理核心/逻辑处理器磁贴 + 使用率 ProgressBar + 180px 趋势图(缺口断线不补 0)。
+// + 处理器/物理核心/逻辑处理器磁贴 + 使用率 ProgressBar + 趋势图(缺口断线不补 0)。
 // 不可得 → 「—」(不伪造 0、不附加解释);CPU 子系统采样失败时在指标位置给出简洁异常态。
 // 时间范围由页面顶部统一控制。字段由父级 store.system 响应式驱动。
 import { computed } from 'vue'
@@ -49,7 +49,7 @@ const tiles = computed(() => [
         <div v-if="cpuFailed" class="tile-note">CPU 数据采样失败</div>
       </div>
 
-      <!-- 趋势图:180px 直折线(缺口断线不补 0);时间范围由页面顶部统一控制 -->
+      <!-- 趋势图:直折线(缺口断线不补 0);时间范围由页面顶部统一控制 -->
       <div class="charts">
         <div class="charts-title">历史趋势</div>
         <MiniTrend :system="system" metric="cpu" :win="win" name="CPU 使用率" color-key="decode" />
@@ -66,7 +66,7 @@ const tiles = computed(() => [
   min-width: 0;
 }
 /* 长 CPU 名称(如「Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz」)单行省略
-   + title 完整值(§4/§7;.clip 全局白名单,必须配 title) */
+   + title 完整值(.clip 全局白名单,必须配 title) */
 .cpu-name {
   font-size: var(--fs-body);
   color: var(--text-1);
@@ -86,7 +86,7 @@ const tiles = computed(() => [
   color: var(--text-2);
   margin-bottom: var(--sp-2);
 }
-/* 异常态小字(12px text-3;CPU 数据采样失败等) */
+/* 异常态小字(text-3;CPU 数据采样失败等) */
 .tile-note {
   font-size: var(--fs-aux);
   line-height: 1.3;

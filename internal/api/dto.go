@@ -98,10 +98,12 @@ type overviewResponse struct {
 	// popover lists them as 缺口时间 without a second request.
 	TodayGaps []model.UsageGap `json:"today_gaps"`
 	// —— v1.0.5 契约 §7.3 错误语义（查询失败 ≠ 真实 0）——
-	// AggregatesOK: 省略或 true = 权威统计查询全部成功，数字可信（零用量
-	// 即真实 0）；false = 至少一个权威查询失败，本响应数字为降级结果——UI
-	// 应显示「暂不可用」或保留最后有效值+过期标记，不得把失败渲染成真实 0，
-	// 也不得覆盖已确认历史。指针 + omitempty：向前兼容（缺失即视为可信）。
+	// AggregatesOK: 省略或 true = 本范围 Token 数字可信（零用量即真实 0）；
+	// false = 两个权威来源（通道A日行 / 通道B聚合）都拿不到数字，本响应
+	// 数字为降级结果——UI 应显示「暂不可用」或保留最后有效值+过期标记，
+	// 不得把失败渲染成真实 0，也不得覆盖已确认历史（v1.0.5R2 §6 粒度：
+	// 单一来源失败/局部日行缺口不降级，由 completeness 与 nil 字段承载）。
+	// 指针 + omitempty：向前兼容（缺失即视为可信）。
 	AggregatesOK *bool `json:"aggregates_ok,omitempty"`
 }
 
@@ -125,9 +127,10 @@ type summaryResponse struct {
 	DemoMode bool               `json:"demo_mode"`
 	Summary  model.UsageSummary `json:"summary"`
 	// AggregatesOK: v1.0.5 契约 §7.3 错误语义——省略或 true = 权威统计查询
-	// 全部成功（零用量即真实 0）；false = 至少一个权威查询失败，summary 数字
-	// 为降级结果，UI 显示「暂不可用」或保留最后有效值+过期标记，不得渲染成
-	// 真实 0 / 覆盖已确认历史。指针 + omitempty：向前兼容。
+	// 全部成功（零用量即真实 0）；false = 两个权威来源（通道A日行 /
+	// 通道B聚合）都拿不到数字，summary 数字为降级结果，UI 显示「暂不可用」
+	// 或保留最后有效值+过期标记，不得渲染成真实 0 / 覆盖已确认历史
+	// （v1.0.5R2 §6 粒度裁定，与 overview 同语义）。指针 + omitempty：向前兼容。
 	AggregatesOK *bool `json:"aggregates_ok,omitempty"`
 }
 

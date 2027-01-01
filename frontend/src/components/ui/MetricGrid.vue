@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// MetricGrid — Phase 1.5 spec §3:KPI 指标网格。
+// MetricGrid — 设计系统 §3:KPI 指标网格。
 // 契约:props { cols?; mdCols?(默认 3); smCols?(默认 2) }。
 // cols 双形态(与概览代理 TodaySummary 对齐):
 // - number:宽屏(≥1280)列数,中/移动取 mdCols/smCols;

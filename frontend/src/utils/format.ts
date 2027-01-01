@@ -1,6 +1,6 @@
-// 数字/时间格式化工具 — 全项目单位换算的唯一权威实现（v1.0.1 契约 §5；v1.0.2 契约 §8 细化吞吐小数位并删除兼容别名；
-// v1.0.5 契约 §2：compactCore 增加基础档单位（formatBytes=B、formatMemFromMB=MiB），时间格式按场景三函数
-// formatIntervalMs/formatLatencyMs/formatUptimeMs 替换 formatDuration）。
+// 数字/时间格式化工具 — 全项目单位换算的唯一权威实现。
+// compactCore 带基础档单位（formatBytes=B、formatMemFromMB=MiB）；时间格式按场景三函数
+// formatIntervalMs/formatLatencyMs/formatUptimeMs。
 //
 // 核心规则:
 // - 紧凑值（K/M/B/T、KiB/GiB…）一律向下截断（floor，禁止 toFixed 四舍五入提前进位：
@@ -18,6 +18,11 @@
 export type NumericInput = number | bigint | string | null | undefined
 
 const EM_DASH = '—'
+
+/** 两位补零（时间格式化内部用）。 */
+function pad2(v: number): string {
+  return String(v).padStart(2, '0')
+}
 
 /** 十进制单位档（下标 i 对应 base^i）。 */
 const DECIMAL_TIERS = ['K', 'M', 'B', 'T'] as const
@@ -124,7 +129,7 @@ function compactBody(p: Parsed, base: bigint, tier: number): string {
 
 /**
  * 紧凑格式化：按 base^i 选档；|value| < base（低于首档）时回退精确十进制（≤2 位截断）。
- * baseUnit：基础档单位（v1.0.5 契约 §2.1）——formatBytes 传 'B'、formatMemFromMB 传 'MiB'，
+ * baseUnit：基础档单位（契约 §2.1）——formatBytes 传 'B'、formatMemFromMB 传 'MiB'，
  * 低于首档也带单位（999→"999 B"、518.7→"518.7 MiB"）；Token/请求/参数家族不传，基础档保持裸数。
  */
 function compactCore(
@@ -204,8 +209,24 @@ export function formatRequestCount(n: NumericInput): string {
 }
 
 /**
+ * 吞吐图表纵轴 formatter（无单位；单位由图表标题/轴名明示 tok/s）：
+ * 阈值与截断规则同 formatThroughput——<10000 千分位全显（≤2 位小数向下截断、去尾零：
+ * 0→"0"；9999→"9,999"；9999.99→"9,999.99"）；≥10000 缩写且无空格（10000→"10K"；
+ * 12567→"12.56K"；1250000→"1.25M"）。
+ */
+export function formatThroughputAxis(n: number | null | undefined): string {
+  const p = parseDecimal(n)
+  if (!p) return EM_DASH
+  if (p.digits === 0n) return '0'
+  const body = absAtLeast(p, 10000n)
+    ? compactCore(p, 1000n, DECIMAL_TIERS, '')
+    : truncatedDecimalString(p, 2)
+  return body
+}
+
+/**
  * 字节数（二进制 1024 进位，单位 B/KiB/MiB/GiB/TiB）。输入 bytes；0→"0 B"；
- * 基础档带单位（v1.0.5 契约 §2.1 修复丢单位）：999→"999 B"、1023→"1,023 B"、1024→"1 KiB"。
+ * 基础档带单位（契约 §2.1 修复丢单位）：999→"999 B"、1023→"1,023 B"、1024→"1 KiB"。
  */
 export function formatBytes(n: NumericInput): string {
   const p = parseDecimal(n)
@@ -216,7 +237,7 @@ export function formatBytes(n: NumericInput): string {
 
 /**
  * 显存/内存（输入现有 API 的 *_mb 字段，按 MiB 处理；二进制 1024 进位，单位 MiB/GiB/TiB）。
- * 基础档带单位（v1.0.5 契约 §2.1 修复丢单位）：518.7→"518.7 MiB"；999→"999 MiB"；
+ * 基础档带单位（契约 §2.1 修复丢单位）：518.7→"518.7 MiB"；999→"999 MiB"；
  * 1023→"1,023 MiB"；1024→"1 GiB"；1536→"1.5 GiB"；32768→"32 GiB"；262144→"256 GiB"。
  * 禁止把 MiB 标成 MB。
  */
@@ -327,7 +348,7 @@ function tenthsToDecimalString(ms: number): string {
 }
 
 /**
- * 采集配置间隔（v1.0.5 契约 §2.2；设置页引擎/硬件/槽位采集间隔，合法范围 250–60000ms）：
+ * 采集配置间隔（契约 §2.2；设置页引擎/硬件/槽位采集间隔，合法范围 250–60000ms）：
  * <1s → 1 位截断去尾零 + 「秒」（500→"0.5 秒"）；≥1s → 秒同规则（2000→"2 秒"、
  * 2500→"2.5 秒"、60000→"60 秒"）。负值/null/NaN/Infinity → 「—」。
  */
@@ -337,7 +358,7 @@ export function formatIntervalMs(ms: number | null | undefined): string {
 }
 
 /**
- * 请求延迟/耗时（v1.0.5 契约 §2.2）：<1s → 「156 ms」（整数向下截断）；<60s →
+ * 请求延迟/耗时（契约 §2.2）：<1s → 「156 ms」（整数向下截断）；<60s →
  * 「1.2 s」（1 位截断去尾零，1000→"1 s"）；<60m → 「3m 25s」（秒为 0 省略）；
  * 其余 → 「Nh Nm」（分为 0 省略）。负值/null/NaN/Infinity → 「—」。
  */
@@ -356,7 +377,7 @@ export function formatLatencyMs(ms: number | null | undefined): string {
 }
 
 /**
- * 引擎运行时长（v1.0.5 契约 §2.2）：<60m → 「N 分钟」（向下取整，0→"0 分钟"）；
+ * 引擎运行时长（契约 §2.2）：<60m → 「N 分钟」（向下取整，0→"0 分钟"）；
  * <24h → 「N 小时 M 分钟」（M 为 0 省略，如 7200000→"2 小时"）；
  * ≥24h → 「N 天 N 小时」（小时为 0 省略，如 129600000→"1 天 12 小时"）。
  * 负值/null/NaN/Infinity → 「—」。
@@ -404,24 +425,21 @@ export function formatMemAxis(mb: number | null | undefined): string {
 export function fmtTime(ts: number | null | undefined): string {
   if (ts === null || ts === undefined || !Number.isFinite(ts)) return EM_DASH
   const d = new Date(ts)
-  const p = (v: number) => String(v).padStart(2, '0')
-  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
 }
 
 /** Unix ms → 本地 MM-DD。非法时间戳 → 空串（轴标签场景）。 */
 export function fmtMonthDay(ts: number): string {
   if (!Number.isFinite(ts)) return ''
   const d = new Date(ts)
-  const p = (v: number) => String(v).padStart(2, '0')
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())}`
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
 }
 
 /** Unix ms → 本地 HH:mm。非法时间戳 → 空串（轴标签场景）。 */
 export function fmtHourMin(ts: number): string {
   if (!Number.isFinite(ts)) return ''
   const d = new Date(ts)
-  const p = (v: number) => String(v).padStart(2, '0')
-  return `${p(d.getHours())}:${p(d.getMinutes())}`
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
 }
 
 /** 温度 °C（整数）。温度不属于单位换算家族，无新等价函数。 */

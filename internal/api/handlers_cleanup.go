@@ -179,6 +179,6 @@ func (h *Handler) todayStatsAfterCleanup() (model.TodayStats, error) {
 	}
 	// ok 忽略：清理事务已成功，读取失败按零值诚实降级（本函数注释）；
 	// 查询失败的 aggregates_ok 标记由 overview/summary 端点承载。
-	summary, _ := h.buildSummary(ur, fms, tme)
+	summary, _ := h.buildSummary(slowScopeCleanup, ur, fms, tme)
 	return todayStatsFromSummary(summary), nil
 }

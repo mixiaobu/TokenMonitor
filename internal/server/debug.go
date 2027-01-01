@@ -1,6 +1,6 @@
-// Gated debug endpoint (phase 5, Agent F stability runs): GET
-// /api/v1/debug/stats exposes runtime memory / goroutine / SSE-client
-// counters that are otherwise only inferable from log strings.
+// Gated debug endpoint: GET /api/v1/debug/stats exposes runtime memory /
+// goroutine / SSE-client counters that are otherwise only inferable from log
+// strings.
 package server
 
 import (
@@ -16,7 +16,7 @@ import (
 // environment variable equals "1" (checked once, at server.New). Production
 // binaries ship without it set, so the path does not exist at all — an
 // unknown /api/ path answers the contract 404 shape, which is the intended
-// "not exposed" behavior (task ⑮: no debug surface in release builds).
+// "not exposed" behavior (no debug surface in release builds).
 const debugStatsEnv = "TOKENMONITOR_DEBUG"
 
 // registerDebug mounts the gated debug routes on mux. Called from New;

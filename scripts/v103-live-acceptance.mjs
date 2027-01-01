@@ -206,14 +206,19 @@ function readOverviewDom(page) {
       return tds;
     });
     const emptyTitle = document.querySelector('.empty-state .empty-title');
-    const bar = document.querySelector('.model-bar');
-    const statusText = document.querySelector('.model-bar .status-text');
+    // v1.0.5 R2：EngineStatusBar 根类名 .model-bar → .model-info（状态栏迁移）；
+    // 干净在线时 .status-text 不渲染（点即状态），仅离线/降级/获取中才有文字。
+    const bar = document.querySelector('.model-info');
+    const statusText = document.querySelector('.model-info .status-text');
     return {
       todayUsage: cellText(1),
       input: cellText(2),
       output: cellText(3),
       throughputKpi: cellText(4),
-      requestCount: cellText(5),
+      // v1.0.5 R2 六格（并发请求自模型信息区移入第 5 格，今日请求后移到第 6 格）：
+      // 今日用量/输入/输出/生成吞吐/并发请求/今日请求。
+      concurrency: cellText(5),
+      requestCount: cellText(6),
       activeRows: rows,
       emptyState: emptyTitle ? emptyTitle.textContent.trim() : '',
       barText: bar ? bar.textContent.replace(/\s+/g, ' ').trim() : '',
@@ -270,21 +275,25 @@ async function waitForThroughput(page, pred, timeoutMs = 12000) {
 
 const SEED_TOTAL = 7500;
 const SEQ_STEPS = [
-  { step: 't0', desc: '空闲 0', ring: null, ringPrefill: null, liveState: 'completed', liveDecode: 0, kpi: '0 tok/s', sub: '空闲', rows: 0, online: true, chartNotice: '空闲' },
+  // v1.0.5 R2：chart-notice 仅在 SSE 断开时显示「引擎连接断开」；空闲提示由生成吞吐
+  // 副标唯一承载（去重）→ 空闲步期望无图表提示（chartNotice: ''）。
+  { step: 't0', desc: '空闲 0', ring: null, ringPrefill: null, liveState: 'completed', liveDecode: 0, kpi: '0 tok/s', sub: '空闲', rows: 0, online: true, chartNotice: '' },
   { step: 't1', desc: '预填充', ring: null, ringPrefill: 1234.5, liveState: 'prefill', liveDecode: 0, kpi: '0 tok/s', sub: '预填充 · 1,234.5 tok/s', rows: 1, rowPhase: '预填充', online: true, chartNotice: '' },
   { step: 't2', desc: '生成 80', ring: 80, ringPrefill: null, liveState: 'decoding', liveDecode: 80, kpi: '80 tok/s', sub: '', rows: 1, rowPhase: '生成中', rowSpeed: '80 tok/s', online: true },
   { step: 't3', desc: '生成 120', ring: 120, liveState: 'decoding', liveDecode: 120, kpi: '120 tok/s', sub: '', rows: 1, rowPhase: '生成中', rowSpeed: '120 tok/s', online: true },
   { step: 't4', desc: '生成 165', ring: 165, liveState: 'decoding', liveDecode: 165, kpi: '165 tok/s', sub: '', rows: 1, rowPhase: '生成中', rowSpeed: '165 tok/s', online: true, shot: 'overview-decoding-165' },
   { step: 't5', desc: '生成 130', ring: 130, liveState: 'decoding', liveDecode: 130, kpi: '130 tok/s', sub: '', rows: 1, rowPhase: '生成中', rowSpeed: '130 tok/s', online: true },
-  { step: 't6', desc: '双并发总 240', ring: 240, liveState: 'decoding', liveDecode: 240, kpi: '240 tok/s', sub: '', rows: 2, online: true, concurrency: '并发请求 2/3' },
+  // 活跃请求格（TodaySummary 第 5 格，v1.0.5 R2 §8 术语）：原始整数「running / slots」
+  // + title 披露；模型信息区不再重复展示（去重断言 concurrencyDedup）。
+  { step: 't6', desc: '双并发总 240', ring: 240, liveState: 'decoding', liveDecode: 240, kpi: '240 tok/s', sub: '', rows: 2, online: true, concurrencyValue: '2 / 3', concurrencyTitle: '活跃请求 2 / 槽位 3', concurrencyDedup: true },
   { step: 't7', desc: '一请求结束剩 110', ring: 110, liveState: 'decoding', liveDecode: 110, kpi: '110 tok/s', sub: '', rows: 1, rowPhase: '生成中', rowSpeed: '110 tok/s', online: true },
-  { step: 't8', desc: '全完成 0', ring: null, liveState: 'completed', liveDecode: 0, kpi: '0 tok/s', sub: '空闲', rows: 0, online: true, todayTotal: SEED_TOTAL + 2560 + 2560, reqCount: '7', chartNotice: '空闲' },
+  { step: 't8', desc: '全完成 0', ring: null, liveState: 'completed', liveDecode: 0, kpi: '0 tok/s', sub: '空闲', rows: 0, online: true, todayTotal: SEED_TOTAL + 2560 + 2560, reqCount: '7', chartNotice: '' },
   // t9 说明：store.live 离线时保留最后值（无 throughput 帧可写），KPI 由 engineOnline
   // 门控覆盖为「— 引擎离线」（契约 §2 设计）；状态栏对「曾连接+连接重置」诚实显示
   // 「重连中」（StateReconnecting，reconnect.go）+ 离线时长。故 liveState=null 跳过
   // Pinia 严格断言，statusText 允许 离线/重连中 两种诚实态。
-  { step: 't9', desc: '引擎离线 —', offline: true, liveState: null, liveDecode: null, kpi: '—', sub: '引擎离线', online: false, statusText: ['离线', '重连中'], barHas: '离线', emptyState: '引擎离线', todayTotal: SEED_TOTAL + 2560 + 2560, reqCount: '7' },
-  { step: 't10', desc: '恢复空闲', liveState: 'completed', liveDecode: 0, kpi: '0 tok/s', sub: '空闲', rows: 0, online: true, todayTotal: SEED_TOTAL + 2560 + 2560, reqCount: '7', chartNotice: '空闲' },
+  { step: 't9', desc: '引擎离线 —', offline: true, liveState: null, liveDecode: null, kpi: '—', sub: '引擎离线', online: false, statusText: ['离线', '重连中'], barHas: '离线', emptyState: '引擎离线', todayTotal: SEED_TOTAL + 2560 + 2560, reqCount: '7', chartNotice: '' },
+  { step: 't10', desc: '恢复空闲', liveState: 'completed', liveDecode: 0, kpi: '0 tok/s', sub: '空闲', rows: 0, online: true, todayTotal: SEED_TOTAL + 2560 + 2560, reqCount: '7', chartNotice: '' },
   { step: 't11', desc: '再生成 150', ring: 150, liveState: 'decoding', liveDecode: 150, kpi: '150 tok/s', sub: '', rows: 1, rowPhase: '生成中', rowSpeed: '150 tok/s', online: true },
 ];
 
@@ -392,17 +401,24 @@ async function runSequence(ctx) {
       push(`${exp.step} Pinia streamConnected（SSE 不断）`, st.streamConnected === true, 'true', String(st.streamConnected));
     }
 
-    // ⑦ 概览 DOM 文本
+    // ⑦ 概览 DOM 文本（v1.0.5 R2 §8 术语：生成吞吐率）
     const kpi = dom.throughputKpi;
-    push(`${exp.step} DOM KPI 标签=生成吞吐`, kpi && kpi.label === '生成吞吐', '生成吞吐', kpi ? kpi.label : '无');
+    push(`${exp.step} DOM KPI 标签=生成吞吐率`, kpi && kpi.label === '生成吞吐率', '生成吞吐率', kpi ? kpi.label : '无');
     push(`${exp.step} DOM KPI 值=${exp.kpi}`, kpi && kpi.value === exp.kpi, exp.kpi, kpi ? kpi.value : '无');
     if (exp.sub) {
       push(`${exp.step} DOM KPI 副标=${exp.sub}`, kpi && kpi.sub === exp.sub, exp.sub, kpi ? kpi.sub : '无');
     } else {
       push(`${exp.step} DOM KPI 无副标`, kpi && !kpi.sub, '无', kpi ? kpi.sub || '(空)' : '无');
     }
-    if (exp.concurrency) {
-      push(`${exp.step} DOM 并发文本含「${exp.concurrency}」`, dom.barText.includes(exp.concurrency), exp.concurrency, dom.barText.slice(0, 120));
+    // 活跃请求格（v1.0.5 R2 移入 TodaySummary 第 5 格）：值 + title + 模型信息区去重。
+    if (exp.concurrencyValue !== undefined) {
+      push(`${exp.step} DOM 并发格值=「${exp.concurrencyValue}」`, dom.concurrency && dom.concurrency.value === exp.concurrencyValue, exp.concurrencyValue, dom.concurrency ? dom.concurrency.value : '(无格)');
+    }
+    if (exp.concurrencyTitle !== undefined) {
+      push(`${exp.step} DOM 并发格 title 含「${exp.concurrencyTitle}」`, dom.concurrency && (dom.concurrency.title || '').includes(exp.concurrencyTitle), exp.concurrencyTitle, dom.concurrency ? dom.concurrency.title || '(无)' : '(无格)');
+    }
+    if (exp.concurrencyDedup) {
+      push(`${exp.step} DOM 模型信息区不再展示活跃请求（去重）`, !dom.barText.includes('活跃请求'), '不含「活跃请求」', dom.barText.slice(0, 120));
     }
     if (exp.statusText) {
       const allowed = Array.isArray(exp.statusText) ? exp.statusText : [exp.statusText];
@@ -411,10 +427,10 @@ async function runSequence(ctx) {
     if (exp.barHas) {
       push(`${exp.step} DOM 状态栏含「${exp.barHas}」`, dom.barText.includes(exp.barHas), exp.barHas, dom.barText.slice(0, 120));
     }
+    // v1.0.5 R2：chart-notice 仅在 SSE 断开时出现；空期望 = 断言无提示（空闲提示
+    // 由生成吞吐副标唯一承载）。t1（预填充）维持跳过（副标已含数值断言）。
     if (exp.chartNotice !== undefined && exp.liveState !== 'prefill') {
-      if (exp.chartNotice) {
-        push(`${exp.step} DOM 图表提示=「${exp.chartNotice}」`, dom.chartNotice === exp.chartNotice, exp.chartNotice, dom.chartNotice || '(无)');
-      }
+      push(`${exp.step} DOM 图表提示=「${exp.chartNotice || '无'}」`, dom.chartNotice === exp.chartNotice, exp.chartNotice || '(无)', dom.chartNotice || '(无)');
     }
     // 今日用量（t8 起含两条完成请求；t9 离线不得抹掉）
     if (exp.todayTotal !== undefined) {
@@ -633,10 +649,20 @@ async function runRegression(ctx) {
   const mutAfter = await page.evaluate(() => window.__v103.mutations);
   push('高频事件期间 DOM 不饥饿（8s mutations 增长）', mutAfter > mutBefore, `>${mutBefore}`, `${mutBefore}→${mutAfter}`);
 
-  // ③b 单位换算规范抽查（仍在概览页）：KPI 单位 tok/s；今日用量 title 千分位。
+  // ③b 单位换算规范抽查（仍在概览页）：KPI 单位 tok/s；今日用量精确值。
+  //     v1.0.5 R2：精确值由 ExactValue 浮层承载（title 属性已移除）——悬停/聚焦
+  //     弹出 body 级 fixed 浮层：千分位整数 + 单位（如 "12,620 Token"）。
   const domOv = await readOverviewDom(page);
   push('KPI 单位 tok/s', domOv.throughputKpi && (/tok\/s$/.test(domOv.throughputKpi.value) || domOv.throughputKpi.value === '—'), 'tok/s 或 —', domOv.throughputKpi ? domOv.throughputKpi.value : '无');
-  push('今日用量 title 为千分位完整值', /^\d{1,3}(,\d{3})*$/.test(domOv.todayUsage ? domOv.todayUsage.title : ''), '千分位', domOv.todayUsage ? domOv.todayUsage.title : '无');
+  let exactPop = '';
+  try {
+    await page.locator('.today-summary .ts-cell').first().locator('.exact-value').first().hover();
+    await page.waitForSelector('.exact-pop', { timeout: 3000 });
+    exactPop = (await page.locator('.exact-pop').first().textContent()).trim();
+  } catch { /* 浮层未出现 → 下方断言报 "(无浮层)" */ }
+  push('今日用量精确值浮层=千分位整数+Token', /^\d{1,3}(,\d{3})* Token$/.test(exactPop), 'N,NNN Token', exactPop || '(无浮层)');
+  await page.keyboard.press('Escape').catch(() => {});
+  await sleep(200);
 
   // ④ 用量页：范围/粒度/图例/分页排序。
   await page.locator('a.nav-item', { hasText: '用量' }).first().click();

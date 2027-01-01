@@ -1,7 +1,7 @@
 // MockProvider: an injectable, deterministic GPUProvider for tests (freeze
-// §3.1, ownership: Agent A). It never touches NVML — every response comes
+// §3.1). It never touches NVML — every response comes
 // from a MockBehavior value the test constructs, so all 35 abnormal scenarios
-// (Agent F) are reproducible: Init denial, per-index Sample errors, missing
+// are reproducible: Init denial, per-index Sample errors, missing
 // sensors (nil fields), device disappear/reappear, TCC/WDDM driver modes.
 //
 // All methods are goroutine-safe; behavior can be swapped mid-test via

@@ -1,4 +1,4 @@
-// channela.go — Phase 3.5 channel A storage (contract
+// channela.go — channel A storage (contract
 // docs/PHASE3.5-CONTRACT.md §三): the engine-totals delta channel that drives
 // daily_usage / usage_hourly / collector_checkpoints / usage_gaps.
 //
@@ -329,13 +329,13 @@ func (d *DB) ApplyChannelADelta(s ChannelASample) (ChannelADeltaResult, error) {
 		return res, err
 	}
 
-	// ---- pre-3.5 checkpoint: the row exists but its Phase 3.5 baseline
+	// ---- legacy checkpoint: the row exists but its channel-A baseline
 	// columns are still NULL (the v2→v3 migration added them nullable; a row
 	// written before 3.5 has never been diffed by channel A). getCheckpointOn
 	// COALESCEs them to 0 — reading "never observed" as "observed zero" would
 	// apply the engine's ENTIRE cached/written/timing mass (its whole instance
 	// lifetime) as one delta on the first post-upgrade tick: the
-	// cache_hit_rate > 1 upgrade shape (Phase 3.5's 2026-12-28 row reached
+	// cache_hit_rate > 1 upgrade shape (the 2026-12-28 row reached
 	// A-cached 236M vs A-input ~143M → rate 1.656: the one-time full-mass dump
 	// on top of the v2 request_log-derived row, plus the zeroing bug's
 	// re-applications).
@@ -654,7 +654,7 @@ func resetGapNote(cp Checkpoint, cur ChannelATotals) string {
 }
 
 // channelABaselineUnsetOn reports whether the checkpoint row exists but its
-// Phase 3.5 baseline columns are still NULL — a pre-3.5 row that channel A
+// baseline columns are still NULL — a legacy row that channel A
 // has never advanced. getCheckpointOn COALESCEs those columns to 0, which
 // hides the distinction; this raw read is the only way to tell "observed
 // zero" (a legitimate baseline) from "never observed" (must re-baseline).

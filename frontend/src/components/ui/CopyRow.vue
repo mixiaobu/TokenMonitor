@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// CopyRow — Phase 1.5 spec §3:标签 + 等宽值(可换行)+ 复制按钮。
+// CopyRow — 设计系统 §3:标签 + 等宽值(可换行)+ 复制按钮。
 // 契约:props { label?, value };点击复制,成功/失败经 toast 提示。
 // 复制优先 navigator.clipboard;非安全上下文(局域网 http)回退 textarea+execCommand。
 // 注意:views/settings/CopyRow.vue 是设置页专用实现(仅 :value),与本组件并存,不冲突。

@@ -1,4 +1,4 @@
-// status.go — Phase 3 usage/status reporting for the Basalt collector
+// status.go — usage/status reporting for the Basalt collector
 // (freeze doc §6.2). Implements the two OPTIONAL collector interfaces declared
 // in internal/collector:
 //

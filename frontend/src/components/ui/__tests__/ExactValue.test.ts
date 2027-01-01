@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// ExactValue 交互测试（v1.0.5 契约 §3）：悬停开/移开关/点击切换/Esc/外部 mousedown/
+// ExactValue 交互测试（契约 §3）：悬停开/移开关/点击切换/Esc/外部 mousedown/
 // 滚动关闭/视口边界翻转/水平收敛/焦点可达/触摸守卫/format 与 slot 优先级/as=button。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, type App } from 'vue'

@@ -1,4 +1,4 @@
-// 新鲜度判定(契约 v1.0.3 §3)+ engine store 实时链路/跨天/缺口/基线集成测试。
+// 新鲜度判定(契约 §3)+ engine store 实时链路/跨天/缺口/基线集成测试。
 // node 环境:最小 DOM 桩(window/document/EventSource/fetch),假时钟,不请求真实后端。
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
@@ -153,7 +153,7 @@ describe('isSampleStale(新鲜度纯判定,契约 §7)', () => {
 // computed 翻转/恢复(useFreshness + useNowTick 1s 判定 tick)
 // ---------------------------------------------------------------------------
 describe('useFreshness computed', () => {
-  it('实时吞吐过期翻转与采样恢复(契约 v1.0.3 §3:lastLiveSampleAt 判定)', async () => {
+  it('实时吞吐过期翻转与采样恢复(契约 §3:lastLiveSampleAt 判定)', async () => {
     const { useFreshness } = await import('@/composables/useFreshness')
     const { useEngineStore } = await import('@/stores/engine')
     setActivePinia(createPinia())
@@ -169,7 +169,7 @@ describe('useFreshness computed', () => {
     expect(liveStale.value).toBe(false)
   })
 
-  it('引擎状态没变但采样正常 → 不误判过期(契约 v1.0.3 §3 根因)', async () => {
+  it('引擎状态没变但采样正常 → 不误判过期(契约 §3 根因)', async () => {
     const { useFreshness } = await import('@/composables/useFreshness')
     const { useEngineStore } = await import('@/stores/engine')
     setActivePinia(createPinia())
@@ -256,9 +256,9 @@ describe('useFreshness computed', () => {
 })
 
 // ---------------------------------------------------------------------------
-// v1.0.5 §5:engineStale / requests 间隔口径 / 时钟偏差校正 / 间隔热同步
+// §5:engineStale / requests 间隔口径 / 时钟偏差校正 / 间隔热同步
 // ---------------------------------------------------------------------------
-describe('useFreshness(v1.0.5 §5)', () => {
+describe('useFreshness(§5)', () => {
   async function freshStore() {
     setActivePinia(createPinia())
     const { useEngineStore } = await import('@/stores/engine')
@@ -395,7 +395,7 @@ describe('useFreshness(v1.0.5 §5)', () => {
 })
 
 // ---------------------------------------------------------------------------
-// throughput 事件实时链路(契约 v1.0.3 §2 P0 根因修复)+ 独立时间戳(§3)
+// throughput 事件实时链路(契约 §2)+ 独立时间戳(§3)
 // ---------------------------------------------------------------------------
 describe('engine store(实时链路 §2 / 时间戳 §3)', () => {
   async function freshStore() {
@@ -605,7 +605,7 @@ describe('engine store(跨天 §4 / 缺口 §2 / 基线 §3)', () => {
     store.teardown()
   })
 
-  it('from_revision 缺口判定:合并帧连续覆盖不校准;覆盖起点在缺口后才校准(契约 v1.0.2 §2)', async () => {
+  it('from_revision 缺口判定:合并帧连续覆盖不校准;覆盖起点在缺口后才校准(契约 §2)', async () => {
     const store = await freshStore()
     lastEs().emit('hello', { demo_mode: false, engine_interval_ms: 1000, hardware_interval_ms: 2000, usage_revision: 100, server_today: '2026-12-30' })
     // 基线 applied=100。合并帧 rev=104 但 from_revision=101:覆盖 [101..104]

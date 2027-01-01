@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // 请求记录(契约 GET /api/v1/usage/requests + 冻结文档 §6.2/§6.4 + design-system §6):
-// 桌面列序:时间/模型/输入/输出/缓存/[总 Token]/速度/耗时/[首 Token 延迟]/状态——
-// 规格 8 列按规格相对顺序,扩展列(总 Token、首 Token 延迟)就近保留;分页 page_size 20+服务端排序。
-// v1.0.5 契约 §9/§2.3/§4:Token 列紧凑值(formatTokenUsage)+ ExactValue(exactUnit=Token);
-// 耗时/首 Token 延迟 → formatLatencyMs;TTFT 列名改「首 Token 延迟」(术语统一);
+// 桌面列序:时间/请求 ID/模型/输入 Token/输出 Token/缓存复用/[总用量]/生成速率/耗时/[首 Token 延迟]/状态
+// ——规格列按规格相对顺序,扩展列(总用量、首 Token 延迟)就近保留;分页 page_size 20+服务端排序。
+// 正式请求 ID(引擎 r_NNNN,带实例前缀)仅本历史表展示(契约 §7);活动请求表用槽位标签。
+// Token 列紧凑值(formatTokenUsage)+ ExactValue(exactUnit=Token);
+// 耗时/首 Token 延迟 → formatLatencyMs;术语(§2.4):生成速率(单请求)/首 Token 延迟;
 // 正常状态(completed)不加醒目徽标(纯文本),中断/失败才加;移动卡片与桌面数据一致。
 // 筛选:model、status(completed|interrupted|failed)下拉→查询参数(后端未上线该参数时
 // Go 侧忽略未知参数,行为不变,筛选暂不生效——不报错)。
@@ -12,7 +13,7 @@
 // 移动(<768,design-system §6):卡片折叠态=时间+状态;次要 KV(模型+指标)默认收起,
 // <details> 行内展开(原生 details,无额外 JS)。
 // 长模型名 ellipsis+title;数字 tabular-nums;不可得值「—」;TTFT=null→「—」(title 给完整 ms)。
-// 刷新双信号(契约 v1.0.2 §3):incrementalToken 仅「第一页 + started_at 降序」时
+// 刷新双信号:incrementalToken 仅「第一页 + started_at 降序」时
 // 自动刷新(阅读旧记录视口稳定);forcedToken 无论页码/排序/筛选重取当前查询条件,
 // 响应后钳页(超出最大页 → 最后一个有效页;total==0 → 回第 1 页+空态;已删记录不再显示)。
 // 卸载安全(契约 §4):disposed + seq 双守卫,dispose 后在途响应不写 ref。
@@ -88,12 +89,13 @@ let disposed = false
 // 列序(design-system §6):规格 8 列按规格相对顺序(状态在最后),扩展列就近插入。
 const columns = [
   { key: 'started_at', title: '时间', align: 'left' as const, width: '170px' },
+  { key: 'id', title: '请求 ID', width: '130px' },
   { key: 'model', title: '模型', align: 'left' as const, width: '200px' },
-  { key: 'input_tokens', title: '输入', align: 'right' as const, numeric: true },
-  { key: 'output_tokens', title: '输出', align: 'right' as const, numeric: true },
+  { key: 'input_tokens', title: '输入 Token', align: 'right' as const, numeric: true },
+  { key: 'output_tokens', title: '输出 Token', align: 'right' as const, numeric: true },
   { key: 'cached_tokens', title: '缓存复用', align: 'right' as const, numeric: true },
   { key: 'total_tokens', title: '总用量', align: 'right' as const, numeric: true },
-  { key: 'decode_tok_s', title: '生成速度', align: 'right' as const, numeric: true },
+  { key: 'decode_tok_s', title: '生成速率', align: 'right' as const, numeric: true },
   { key: 'duration_ms', title: '时长', align: 'right' as const, numeric: true },
   { key: 'ttft_ms', title: '首 Token 延迟', align: 'right' as const, numeric: true },
   { key: 'status', title: '状态', align: 'left' as const, width: '80px' },
@@ -165,7 +167,7 @@ async function load(): Promise<void> {
   }
 }
 
-// 在途去重(契约 v1.0.2 §6):本资源同时只允许一个在途请求;在途中再触发
+// 在途去重(契约 §6):本资源同时只允许一个在途请求;在途中再触发
 // → 置脏,完成后用最新 page/sort/筛选 补发一次(不重叠、不饿死;seq 守卫防过期覆盖)。
 const runner = createDedupRunner(load)
 function triggerLoad(): void {
@@ -281,6 +283,9 @@ triggerLoad()
           @sort="onSort"
         >
           <template #cell-started_at="{ row }">{{ fmtDateTime(row.started_at) }}</template>
+          <template #cell-id="{ row }">
+            <span class="ellipsis-cell" :title="row.id">{{ row.id }}</span>
+          </template>
           <template #cell-model="{ row }">
             <span class="ellipsis-cell" :title="row.model">{{ row.model }}</span>
           </template>
@@ -343,11 +348,17 @@ triggerLoad()
           <details class="req-more">
             <summary class="more-summary">更多指标</summary>
             <div class="row">
+              <span class="kv">
+                <i>请求 ID</i>
+                <b class="id-cell" :title="r.id">{{ r.id }}</b>
+              </span>
+            </div>
+            <div class="row">
               <span class="model-name" :title="r.model">{{ r.model }}</span>
             </div>
             <div class="row">
               <span class="kv">
-                <i>输入</i>
+                <i>输入 Token</i>
                 <b>
                   <ExactValue :value="r.input_tokens" exact-unit="Token">
                     {{ formatTokenUsage(r.input_tokens) }}
@@ -355,7 +366,7 @@ triggerLoad()
                 </b>
               </span>
               <span class="kv">
-                <i>输出</i>
+                <i>输出 Token</i>
                 <b>
                   <ExactValue :value="r.output_tokens" exact-unit="Token">
                     {{ formatTokenUsage(r.output_tokens) }}
@@ -381,7 +392,7 @@ triggerLoad()
             </div>
             <div class="row">
               <span class="kv">
-                <i>生成速度</i>
+                <i>生成速率</i>
                 <b :title="r.decode_tok_s === null || r.decode_tok_s === undefined ? '—' : formatThroughput(r.decode_tok_s)">
                   {{ formatThroughput(r.decode_tok_s) }}
                 </b>
@@ -520,6 +531,14 @@ triggerLoad()
 .ellipsis-cell {
   display: block;
   max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 移动卡片请求 ID:单行省略(title 给完整值) */
+.id-cell {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

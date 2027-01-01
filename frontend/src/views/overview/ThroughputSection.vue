@@ -2,11 +2,14 @@
 // 实时吞吐 — spec §5:Panel 包裹;头部桌面=标题左、时间范围+指标切换右;
 // 移动两行:行1 标题+时间范围,行2 指标切换(独立成行,子项均分)。
 // 切换控件一律 SegmentedControl(ui 契约,可换行、触控达标),禁止裸 nowrap 按钮行。
-// 指标切换(契约 v1.0.3 §6):生成 / 预填充 / 全部;图例/series/Tooltip 用 生成吞吐/预填充吞吐。
+// 指标切换:生成 / 预填充 / 全部;图例/series/Tooltip 用 生成吞吐率/预填充吞吐率(术语 §2.4)。
 // TrendChart(ui):高度桌面 280px(design-system §4 概览主图)/ 移动 220px(200–240);
 // 增量 setOption 不整图重建;缺口不连线(connectNulls:false 在 option 与组件双保险)。
 // 数据流:窗口切换 GET /engine/throughput 拉历史点;SSE throughput 每秒推点入 store 环形缓冲,按 ts 去重合并。
-import { computed, onMounted, ref, watch } from 'vue'
+// 八态语义(契约 §2.2):环点仅「在线确认空闲」为 0(实线),其余缺失/无活动一律 nil(断线不画 0);
+// KPI 值/标签见 throughputKpi。延迟链探针(§2.5):首个吞吐点到达时实测 store 写入→DOM 更新耗时,
+// 与 store 接收延迟(server 域)一并输出 debug,供 E 汇总全链路延迟表。
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import TrendChart from '@/components/ui/TrendChart.vue'
@@ -14,6 +17,7 @@ import { useMobile } from '@/composables/useMobile'
 import { getThroughput } from '@/api/client'
 import type { ThroughputPoint } from '@/api/types'
 import { useChartTheme } from '@/composables/useChartTheme'
+import { useEngineStore } from '@/stores/engine'
 import { buildThroughputOption, type ThroughputMode } from './throughputOption'
 import { useNowTick } from '@/composables/useNowTick'
 import { useOverviewData } from './useOverviewData'
@@ -36,6 +40,7 @@ const { throughput, streamConnected } = useOverviewData()
 const palette = useChartTheme()
 const now = useNowTick()
 const isMobile = useMobile()
+const engineStore = useEngineStore()
 
 const windowKey = ref<WindowKey>('5m')
 const mode = ref<ThroughputMode>('decode')
@@ -82,9 +87,40 @@ const option = computed(() =>
 const chartHeight = computed(() => (isMobile.value ? '220px' : '280px'))
 
 /** 断线:SSE 连接断开;图表保留最后数据画缺口。
- *  空闲提示不在本区重复:核心指标「生成吞吐」副标已承载(「空闲」/「预填充 · N tok/s」,
- *  契约 §9 空闲状态仅保留一处;KPI 语义见 throughputKpi)。 */
+ *  空闲提示不在本区重复:核心指标「生成吞吐率」副标已承载(八态语义仅保留一处;
+ *  KPI 语义见 throughputKpi)。 */
 const disconnected = computed(() => !streamConnected.value)
+
+// 延迟链一次性探针(§2.5):首个吞吐点到达 → 自 watcher 回调(= store 写入已生效)
+// 至 nextTick DOM 更新实测;输出 debug 供 E 采集(接收延迟由 store 同帧记录)。
+let domProbed = false
+watch(
+  () => {
+    const arr = throughput.value
+    return arr && arr.length > 0 ? arr[arr.length - 1].ts : 0
+  },
+  (lastTs) => {
+    if (domProbed || lastTs <= 0) return
+    domProbed = true
+    const t0 = performance.now()
+    void nextTick(() => {
+      const domMs = performance.now() - t0
+      engineStore.recordThroughputDomLatency(domMs)
+      console.debug(
+        '[throughput-latency] 接收延迟(ms):',
+        engineStore.throughputRecvLatencyMs,
+        '后端处理(ms):',
+        engineStore.throughputBackendMs,
+        'hub 内(ms):',
+        engineStore.throughputHubMs,
+        '发送→接收(ms,缺 emitted_at 时为发送+网络上界):',
+        engineStore.throughputSendNetMs,
+        'DOM 延迟(ms):',
+        domMs.toFixed(2),
+      )
+    })
+  },
+)
 </script>
 
 <template>

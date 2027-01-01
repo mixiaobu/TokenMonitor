@@ -1,4 +1,4 @@
-// chart-defaults 纯函数测试(v1.0.3 Agent E):
+// chart-defaults 纯函数测试:
 // - 断线渲染:lineSeriesDefaults/enforceLineConnectNulls + ECharts SSR 实渲染验证;
 // - 轴标签抽稀:minuteBoundaryFormatter/minuteLabelStep/dedupMinuteLabelFormatter;
 // - Y 轴单位:gibAxisFormatter。
@@ -163,7 +163,7 @@ describe('gibAxisFormatter', () => {
   })
 })
 
-describe('bucketIsFuture(用量趋势未来桶判定,契约 v1.0.5 §10)', () => {
+describe('bucketIsFuture(用量趋势未来桶判定,契约 §10)', () => {
   it('桶起始晚于 now → 未来桶;等于/早于 now → 已发生(进行中桶照常显示)', () => {
     expect(bucketIsFuture(1001, 1000)).toBe(true)
     expect(bucketIsFuture(1000, 1000)).toBe(false) // 当前进行中桶属已发生

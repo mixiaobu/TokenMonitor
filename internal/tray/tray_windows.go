@@ -2,7 +2,7 @@
 
 package tray
 
-// Windows 原生系统托盘(任务书 §二/§三/§四/§七)。
+// Windows 原生系统托盘。
 //
 // 实现方案:
 //   - 自建隐藏顶层消息窗口(RegisterClassExW + CreateWindowExW,从不 ShowWindow),

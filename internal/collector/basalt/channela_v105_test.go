@@ -5,7 +5,7 @@
 //	     （机制说明：metrics seam 的 counterField known 位粘滞——字段一旦
 //	     报告过，中途缺失时 CounterTotals6 返回最后已知值而非 nil；nil 只
 //	     出现于「从未报告」的字段。本文件按真实机制设计场景。）
-//	§7.3 aggregateToday 来源统一（Token=通道A日行、平均生成速度=持久聚合
+//	§7.3 aggregateToday 来源统一（Token=通道A日行、平均生成速率=持久聚合
 //	     usage_hourly 口径）与错误语义（查询失败 → (零值, ok=false)；
 //	     Today() 保留最后有效值，禁止错误覆盖已确认统计）。
 //
@@ -280,9 +280,9 @@ func TestV105CoreNilProtectsEstablishedBaseline(t *testing.T) {
 
 // TestV105AggregateTodaySourceUnification 钉住 §7.3 来源统一：
 //   - Token 字段 = 通道A日行（daily_usage）；
-//   - 平均生成速度 = 持久聚合（usage_hourly Σoutput/Σdecode_ms 口径），
+//   - 平均生成速率 = 持久聚合（usage_hourly Σoutput/Σdecode_ms 口径），
 //     不再取 request_log 加权聚合——request_log 追加行（通道B单独写入）
-//     不得改变 today 的平均生成速度。
+//     不得改变 today 的平均生成速率。
 func TestV105AggregateTodaySourceUnification(t *testing.T) {
 	db := newTestDB(t)
 	today := time.Now().Format("2006-01-02")
@@ -321,7 +321,7 @@ func TestV105AggregateTodaySourceUnification(t *testing.T) {
 		stats.OutputTokens != 500 || stats.CachedTokens != 200 || stats.RequestCount != 1 {
 		t.Errorf("today token 字段 = %+v, want 通道A日行 (1500/1000/500/200/1)", stats)
 	}
-	// 平均生成速度 = 持久聚合口径：Σoutput/(Σdecode_ms/1000) = 500/10 = 50。
+	// 平均生成速率 = 持久聚合口径：Σoutput/(Σdecode_ms/1000) = 500/10 = 50。
 	// request_log 口径会是 (500+5000)/(10+5)s ≈ 366.7——不得采用。
 	if stats.AvgDecodeTokS == nil || *stats.AvgDecodeTokS != 50 {
 		t.Errorf("AvgDecodeTokS = %v, want 50（usage_hourly 持久聚合口径，不受通道B追加行影响）",

@@ -1,4 +1,4 @@
-// 系统页 MiniTrend 实时取值测试(v1.0.3 §11):gpu_mem 为显存占用率(容量口径,
+// 系统页 MiniTrend 实时取值测试:gpu_mem 为显存占用率(容量口径,
 // mem_percent 优先、used/total 派生);不可得 → null(断档,不补 0);单卡缺失 → null。
 // node 环境:最小 window 桩(use-metric-buffer → trend-utils → useChartTheme → theme.ts
 // 模块级使用 matchMedia),动态导入被测模块。

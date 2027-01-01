@@ -27,7 +27,7 @@ withDefaults(
   align-items: center;
   gap: var(--sp-2);
   cursor: pointer;
-  min-height: var(--ctl-h); /* §8 控件统一高 */
+  min-height: var(--ctl-h); /* 控件统一高 */
 }
 /* 移动:开关触控目标 ≥44px(轨道本身 20px 高,以 label 区域补足) */
 @media (max-width: 767px) {

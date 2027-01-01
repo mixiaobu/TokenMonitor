@@ -144,7 +144,7 @@ export interface TodayStats {
   output_tokens: number
   cached_tokens: number
   request_count: number
-  /** 加权平均生成速度;无有效解码样本→null(Go *float64,核对修正)。 */
+  /** 加权平均生成速率;无有效解码样本→null(Go *float64,核对修正)。 */
   avg_decode_tok_s: number | null
 }
 
@@ -169,6 +169,10 @@ export interface Overview {
   usage_completeness?: UsageCompleteness
   /** 今日缺口明细(恒为数组,无缺口→[]);「部分统计」弹层用。后端未上线→可选。 */
   today_gaps?: UsageGap[]
+  /** 权威统计查询健康度(契约 §7.3/R2 §6):省略或 true=Token 数字可信(零用量即真实 0);
+   *  false=两个权威来源(通道A日行/通道B聚合)都拿不到数字,响应数字为降级结果——
+   *  UI 显示「暂不可用」或保留最后有效值+过期标记,不得渲染成真实 0。旧后端缺省→视同可信。 */
+  aggregates_ok?: boolean
 }
 
 export interface ThroughputPoint {
@@ -177,9 +181,9 @@ export interface ThroughputPoint {
   prefill_tok_s: number | null
 }
 
-/** 吞吐事件内的 live 快照(契约 v1.0.3 §2;internal/model LiveSnapshot):
+/** 吞吐事件内的 live 快照(契约 §2;internal/model LiveSnapshot):
  *  采集器 liveStateLocked 修正后的快照,与环点同 tick 同源。
- *  KPI「生成吞吐」读 decode_tok_s(与环最新非 nil 点同口径)。 */
+ *  KPI「生成吞吐率」读 decode_tok_s(与环最新非 nil 点同口径)。 */
 export interface LiveSnapshot {
   state: Phase
   decode_tok_s: number | null
@@ -190,7 +194,7 @@ export interface LiveSnapshot {
   running?: number | null
 }
 
-/** throughput SSE 事件载荷(契约 v1.0.3 §2):顶层环点字段不变,新增 sampled_at
+/** throughput SSE 事件载荷(契约 §2):顶层环点字段不变,新增 sampled_at
  *  与 live 快照;旧后端(缺省两字段)→ 消费方回退(ts 作采样时刻/live 不更新)。 */
 export interface ThroughputEvent {
   ts: number
@@ -198,21 +202,27 @@ export interface ThroughputEvent {
   prefill_tok_s: number | null
   /** 本 tick 采样完成时刻(unix ms);旧后端缺省→回退 ts。 */
   sampled_at?: number
+  /** 后端 tick 处理完成时刻(unix ms;processed_at − sampled_at = 后端处理耗时);旧后端缺省。 */
+  processed_at?: number
+  /** hub 发送时刻(unix ms,server 域;emitted_at − processed_at = hub 内耗时,
+   *  接收时刻 − emitted_at = SSE 发送延迟);仅 throughput 帧注入;旧后端缺省 →
+   *  消费方以 processed_at 为「发送+网络」耗时上界。注:注入经 map 往返,键序为字母序。 */
+  emitted_at?: number
   /** 采集器 live 快照(同 tick);旧后端缺省→store.live 保持 snapshot/REST 口径。 */
   live?: LiveSnapshot
 }
 
-/** 用量变化的最小粒度键:本地自然日 + 小时桶(契约 v1.0.1 §2)。 */
+/** 用量变化的最小粒度键:本地自然日 + 小时桶(契约 §2)。 */
 export interface UsageBucketKey {
   day: string
   hour: number
 }
 
-/** SSE usage_updated 事件(契约 v1.0.1 §2 / v1.0.2 §2):统计事务成功提交后发布;
+/** SSE usage_updated 事件(契约 §2 / §2):统计事务成功提交后发布;
  *  revision 进程内单调递增,前端按 revision 守卫丢弃乱序/重复/重启后旧帧。 */
 export interface UsageUpdatedEvent {
   revision: number
-  /** 本帧覆盖的最小 revision(v1.0.2 §2):单事件 = revision;合并帧连续覆盖时
+  /** 本帧覆盖的最小 revision(§2):单事件 = revision;合并帧连续覆盖时
    *  小于 revision,真实缺口时等于 revision(覆盖起点已重置,不伪装连续)。
    *  旧后端缺省 → 按 revision 处理(单事件语义)。 */
   from_revision?: number
@@ -225,12 +235,12 @@ export interface UsageUpdatedEvent {
   changed_buckets: UsageBucketKey[]
   /** request_log 是否变化(明细表需要刷新)。 */
   request_history_changed: boolean
-  /** 本次提交是否改动 daily_usage/usage_hourly(v1.0.2 §2):通道A 提交与
+  /** 本次提交是否改动 daily_usage/usage_hourly(§2):通道A 提交与
    *  清理 history/all = true;仅明细提交(通道B 行、清理 requests-only)= false;
    *  合并帧取窗口内任一帧为真即真(OR)。旧后端缺省 → 按 true 处理
    *  (保守,等价旧行为:聚合照常刷新)。 */
   aggregates_changed?: boolean
-  /** 本帧是否来自清理事务(v1.0.2 §2 追加裁定):清理删除 request_log/聚合行,
+  /** 本帧是否来自清理事务(§2 追加裁定):清理删除 request_log/聚合行,
    *  affected_dates 无法与普通通道提交区分。消费规则:cleanup===true → 强制类
    *  (不论当前页/排序强制重取,已删记录不得继续显示);合并帧取窗口内任一帧
    *  为真即真(OR)。旧后端缺省 → 按 false 处理(无清理可识别)。false 省略序列化。 */
@@ -249,12 +259,12 @@ export interface UsageSummary {
   cached_tokens: number
   request_count: number
   daily_avg_tokens: number
-  /** 加权平均生成速度 = Σoutput/Σdecode_time(仅 decode_time>0 且 output>0 的行);
+  /** 加权平均生成速率 = Σoutput/Σdecode_time(仅 decode_time>0 且 output>0 的行);
    *  无有效解码时段→null→「—」(冻结文档 §3.3/§6.4)。 */
   avg_decode_tok_s: number | null
   /** 缓存命中率 = Σcached/Σinput;Σinput==0→null→「—」(冻结文档 §3.3/§6.4)。 */
   cache_hit_rate: number | null
-  /** 参与平均生成速度计算的样本行数(有效解码时段数)。 */
+  /** 参与平均生成速率计算的样本行数(有效解码时段数)。 */
   decode_sample_count: number
   /** 用量统计开始记录时间(unix ms);0→暂无记录(冻结文档 §6.4)。 */
   first_recorded_at: number
@@ -292,7 +302,7 @@ export interface DailyStat {
   gap_count: number
   total_tokens: number
   requests: number
-  /** 当日加权平均生成速度;无有效解码时段→null→「—」。 */
+  /** 当日加权平均生成速率;无有效解码时段→null→「—」。 */
   avg_decode_tok_s: number | null
   /** 当日实际预填充 Token(§七:Σ(input−cached);legacy 行→null→「—」)。 */
   prefill_tokens?: number | null
@@ -330,7 +340,7 @@ export interface HourlyBucket {
   cached_tokens: number
   total_tokens: number
   requests: number
-  /** 该小时解码耗时累计(ms);用于小时级平均生成速度(可缺省)。 */
+  /** 该小时解码耗时累计(ms);用于小时级平均生成速率(可缺省)。 */
   decode_ms?: number
   /** 该小时数据完整性。 */
   completeness?: UsageCompleteness
@@ -511,7 +521,7 @@ export interface Settings {
     recommended?: NetAddress | null
   }
   appearance: { theme: ThemeMode }
-  /** 桌面行为(v1.0.4,仅本机桌面端生效;远程只读)。 */
+  /** 桌面行为(仅本机桌面端生效;远程只读)。 */
   desktop: {
     /** 关闭窗口时收起到托盘(默认 true)。 */
     close_to_tray: boolean

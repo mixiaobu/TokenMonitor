@@ -1,10 +1,11 @@
 <script setup lang="ts">
-// 模型信息区 — v1.0.5 契约 §9 层级化展示:
+// 模型信息区 — 层级化展示(契约 §7):
 // 行1:状态点 + 状态文字(干净在线不渲染文字,点即状态)+ 模型名(16px/600,长名换行不截断);
 // 行2:元数据对——Basalt 及版本 / Lapilli 及版本 / 量化 / 运行时长 / 上下文 / KV 状态
-//      (12px text-2,「·」分隔;不可得一律「—」,不虚构)。引擎版本成对展示,不再只显版本号。
-// 并发请求已移入核心指标区(TodaySummary),此处不再展示(去重,契约 §9)。
-// 新鲜度(§5):engineStale = 引擎采样节奏(liveStale 同源:吞吐 tick 逐拍推进,
+//      (12px text-2;元数据对自带标签前缀,项间仅靠间距分隔,不再加「·」——减少分隔符拥挤;
+//      不可得一律「—」,不虚构)。引擎版本成对展示,不再只显版本号。
+// 活跃请求已移入核心指标区(TodaySummary),此处不再展示(去重)。
+// 新鲜度:engineStale = 引擎采样节奏(liveStale 同源:吞吐 tick 逐拍推进,
 //      空闲期不误判停摆;旧后端回退 engineStateAt)+ 引擎采集间隔 + offset 校正
 //      (useFreshness 内部完成;间隔热更新自动同步,无需重连 SSE)→ 过期显示「更新停摆」。
 // 单位:uptime_s=秒(×1000 → formatUptimeMs);offline_since=Unix 毫秒(与当前时刻相减,
@@ -83,7 +84,7 @@ interface MetaItem {
   warn?: boolean
 }
 
-/** 行2 元数据(顺序固定;引擎未到达 → 空)。过期标记/离线信息按状态追加。 */
+/** 行2 元数据对(顺序固定;引擎未到达 → 空)。过期标记/离线信息按状态追加。 */
 const metaItems = computed<MetaItem[]>(() => {
   const e = engine.value
   if (!e) return []
@@ -128,7 +129,6 @@ const metaItems = computed<MetaItem[]>(() => {
 
     <div v-if="metaItems.length > 0" class="mi-row2">
       <template v-for="(item, i) in metaItems" :key="i">
-        <span v-if="i > 0" class="sep" aria-hidden="true">·</span>
         <span class="mi-item tnum" :class="{ warn: item.warn }" :title="item.title || undefined">
           {{ item.text }}
         </span>
@@ -183,12 +183,12 @@ const metaItems = computed<MetaItem[]>(() => {
   color: var(--text-1);
   overflow-wrap: anywhere;
 }
-/* 元数据行:12px text-2,「·」分隔;换行自然 */
+/* 元数据行:12px text-2;元数据对自带标签,项间仅间距(无分隔符,减少拥挤);换行自然 */
 .mi-row2 {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 8px;
+  gap: 4px 12px;
   font-size: var(--fs-aux);
   color: var(--text-2);
   min-width: 0;
@@ -200,10 +200,6 @@ const metaItems = computed<MetaItem[]>(() => {
 .mi-item.warn {
   color: var(--warn);
   cursor: help;
-}
-.sep {
-  color: var(--text-3);
-  flex: none;
 }
 .tnum {
   font-variant-numeric: tabular-nums;

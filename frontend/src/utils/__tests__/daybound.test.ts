@@ -1,4 +1,4 @@
-// daybound 纯日期函数测试(契约 v1.0.2 §4):可控输入,不依赖真实时钟。
+// daybound 纯日期函数测试(契约 §4):可控输入,不依赖真实时钟。
 // 覆盖:常规/跨月/跨年/闰年/DST/休眠跨天/跨午夜长请求/客户端时区不同。
 import { describe, expect, it } from 'vitest'
 import { isDateStr, presetRangeFor, shiftDateStr } from '../daybound'

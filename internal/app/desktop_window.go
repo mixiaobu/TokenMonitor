@@ -1,11 +1,17 @@
 package app
 
-// Desktop 窗口生命周期与托盘接线(v1.0.4 任务书 §三/§五/§六/§八/§九)。
+// Desktop 窗口生命周期与托盘接线。
 //
 // 窗口状态机:Visible → Hidden(关闭收托)→ Visible → …;任意状态 → Exiting
 // (托盘 Exit / 系统关机)。wails v2 的 OnBeforeClose 是唯一退出拦截点(只在
 // Quit 路径触发):Hidden 判定 → 落盘几何 + WindowHide + return true 阻止关闭;
 // Exiting → return false 放行完整退出。
+//
+// 并发模型:Desktop.mu 是唯一互斥临界区——状态转换、destroyed 置位与
+// wails runtime 调用在同一临界区内完成,消除「守卫检查通过后窗口销毁、
+// 再调 runtime」的竞态(销毁后的 runtime 调用会命中 go-webview2 已释放的
+// COM 对象,在主循环栈上 panic 或触发 errorCallback 退出)。唯一例外:
+// runtime.Quit 锁外调用(它同步重入 OnBeforeClose,持锁即死锁,见 quitApp)。
 //
 // 隐藏期间只有 wsSession.Shutdown(同步落盘几何)执行;采集/SQLite/NVML/HTTP/
 // SSE/单实例 mutex 等后台全部继续(wails.Run 不返回 → shutdownStack 不执行)。
@@ -25,7 +31,7 @@ import (
 	"tokenmonitor/internal/tray"
 )
 
-// 窗口状态常量(Desktop.state 原子存储,不过度抽象)。
+// 窗口状态常量(Desktop.state;转换一律在 mu 临界区内)。
 const (
 	winVisible int32 = iota
 	winHidden
@@ -43,7 +49,7 @@ const (
 // decideCloseAction 是 OnBeforeClose 的纯决策函数:
 //   - Exiting → 放行退出(托盘 Exit 已决定,经 runtime.Quit 走到这里);
 //   - 关闭收托开启且托盘可用 → 隐藏(后台全继续);
-//   - 其余(关闭收托关闭 / 托盘创建失败)→ 完整退出(任务书 §七 回退)。
+//   - 其余(关闭收托关闭 / 托盘创建失败)→ 完整退出(回退路径)。
 func decideCloseAction(state int32, closeToTray, trayAvailable bool) closeAction {
 	if state == winExiting {
 		return closeQuit
@@ -67,16 +73,26 @@ type Desktop struct {
 	ws         *windowSession
 	todayCache *collector.TodayCache // 已提交统计快照(契约 §6:tooltip 今日用量零 DB)
 
+	// mu 是窗口生命周期的唯一互斥临界区:state/destroyed/wailsCtx/tray 的
+	// 转换与 wails runtime 调用(WindowShow/Hide/EventsEmit…)都在同一临界
+	// 区内完成,destroyed 也在锁内置位。由此消除「检查 destroyed 通过 →
+	// 窗口销毁 → 再调 runtime」的竞态窗口(销毁后调用 runtime 会命中
+	// go-webview2 已释放的 COM 对象)。禁止用 sleep/重试掩盖。
+	// 例外:runtime.Quit 锁外调用——它同步重入 OnBeforeClose,持锁即死锁
+	// (见 quitApp)。
+	mu sync.Mutex
+
 	state atomic.Int32 // winVisible / winHidden / winExiting
 
 	// destroyed 标记窗口运行时已销毁(wails.Run 返回/shutdown):此后不再调用
 	// runtime 函数(§11:窗口销毁后停止 runtime/ExecJS 调用)。与 state 分离——
 	// Exiting 是状态机终态,destroyed 是资源终态;延迟回调据此短路。
+	// 写者持 mu(与 runtime 调用同一临界区);读者可无锁(原子)。
 	destroyed atomic.Bool
 
-	tray *tray.Tray // nil = 创建失败(关闭收托退化为直接退出,任务书 §七)
+	tray *tray.Tray // nil = 创建失败(关闭收托退化为直接退出)
 
-	// startHidden 是启动期决策(静默启动,任务书 §五):构造时从设置读取,
+	// startHidden 是启动期决策(静默启动):构造时从设置读取,
 	// Run 用它决定 options.App.StartHidden(窗口创建即隐藏,无首帧闪烁)。
 	startHidden bool
 
@@ -85,8 +101,8 @@ type Desktop struct {
 	pollCancel context.CancelFunc
 
 	// wailsCtx 是 OnStartup 交接的窗口运行时上下文:调试端点(HTTP goroutine)
-	// 没有 wails ctx,经此取用。OnStartup 写、之后只读,互斥保护首次交接。
-	ctxMu    sync.Mutex
+	// 没有 wails ctx,经此取用。mu 保护;shutdown 在锁内置 nil,销毁后
+	// 调试端点/残留回调拿不到失效 ctx。
 	wailsCtx context.Context
 }
 
@@ -110,11 +126,11 @@ func (d *Desktop) StartHidden() bool { return d.startHidden }
 
 // Start 在 OnStartup 钩子里执行(窗口已创建、runtime 就绪):保存窗口运行时
 // 上下文;创建托盘;静默启动 → 窗口隐藏;启动 tooltip 轮询。托盘创建失败 →
-// 回退显示主窗口(任务书 §七:静默启动失去托盘入口时不能让用户看不见应用)。
+// 回退显示主窗口(静默启动失去托盘入口时不能让用户看不见应用)。
 func (d *Desktop) Start(ctx context.Context) {
-	d.ctxMu.Lock()
+	d.mu.Lock()
 	d.wailsCtx = ctx
-	d.ctxMu.Unlock()
+	d.mu.Unlock()
 
 	t, err := tray.New(tray.Callbacks{
 		// 回调在托盘消息线程执行,必须快:重活全部 go 出去。
@@ -131,17 +147,24 @@ func (d *Desktop) Start(ctx context.Context) {
 	if d.startHidden {
 		if d.tray == nil {
 			// 静默启动依赖托盘作为入口:回退显示窗口。
+			d.mu.Lock()
 			runtime.WindowShow(ctx)
 			d.emitWindowState(ctx, "visible")
+			d.mu.Unlock()
 			return
 		}
 		d.state.Store(winHidden)
+		d.mu.Lock()
 		d.emitWindowState(ctx, "hidden")
+		d.mu.Unlock()
 		// WebView2 页面加载完成前发出的事件可能被丢弃:延迟补发一次当前状态
 		// (仅当仍处隐藏,避免与恢复显示竞争)。destroyed/Exiting 守卫:窗口
 		// 运行时销毁或已决定退出后不再调用 runtime(§11 生命周期)。
+		// 守卫检查与补发调用在同一临界区,关闭「检查后销毁」竞态。
 		go func() {
 			time.Sleep(2 * time.Second)
+			d.mu.Lock()
+			defer d.mu.Unlock()
 			if d.destroyed.Load() || d.state.Load() != winHidden {
 				return
 			}
@@ -155,12 +178,13 @@ func (d *Desktop) Start(ctx context.Context) {
 // OnBeforeClose 是 wails 唯一的退出拦截点(只在 Quit 路径触发)。
 // 返回 true 阻止关闭(隐藏收托);false 放行(wails.Run 返回,完整退出)。
 func (d *Desktop) OnBeforeClose(ctx context.Context) bool {
-	state := d.state.Load()
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	trayOK := d.tray != nil
-	if decideCloseAction(state, d.store.CloseToTray(), trayOK) == closeHide {
+	if decideCloseAction(d.state.Load(), d.store.CloseToTray(), trayOK) == closeHide {
 		// 隐藏收托:除 hideWindow 内的 wsSession.Shutdown(落盘几何)外不做
 		// 任何 shutdownStack 动作——采集/SQLite/NVML/HTTP/SSE/单实例全部继续。
-		d.hideWindow(ctx)
+		d.hideWindowLocked(ctx)
 		return true
 	}
 	// 完整退出:落盘几何,放行(windows 消息循环退出 → wails.Run 返回)。
@@ -175,7 +199,9 @@ func (d *Desktop) OnBeforeClose(ctx context.Context) bool {
 // 状态用 CAS 而非无条件 Store:托盘 Exit 并发时 quitApp 可能已把状态 CAS 到
 // Exiting,无条件 Store 会把它覆盖回 Hidden → 下一次 OnBeforeClose 误判收托,
 // 应用卡在「退出被拦截」状态。CAS 失败(已是 Exiting)则跳过状态转换与事件。
-func (d *Desktop) hideWindow(ctx context.Context) {
+//
+// 调用方必须持有 mu(状态转换 + WindowHide + 事件在同一临界区)。
+func (d *Desktop) hideWindowLocked(ctx context.Context) {
 	d.ws.Shutdown()
 	runtime.WindowHide(ctx)
 	if !d.state.CompareAndSwap(winVisible, winHidden) &&
@@ -185,12 +211,22 @@ func (d *Desktop) hideWindow(ctx context.Context) {
 	d.emitWindowState(ctx, "hidden")
 }
 
-// RestoreWindow 是统一的窗口恢复入口(任务书 §八):托盘 Open、单实例激活、
+// RestoreWindow 是统一的窗口恢复入口:托盘 Open、单实例激活、
 // 调试端点 show 都收敛到这里——不重复初始化后台、不建第二个托盘/SQLite 写入者。
 //
 // 隐藏 → 显示(并恢复几何轮询);最小化 → 恢复;已显示 → 激活前台。所有路径
 // 都做一次 250ms 置顶闪烁抓注意力(闪烁逻辑收敛在此,别处不再做)。
+//
+// destroyed/Exiting 守卫与窗口操作在同一临界区:销毁置位与 runtime 调用
+// 互斥,不存在「检查通过 → 销毁 → 调用」窗口。
 func (d *Desktop) RestoreWindow(ctx context.Context) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.restoreWindowLocked(ctx)
+}
+
+// restoreWindowLocked 是 RestoreWindow 的锁内实现。调用方必须持有 mu。
+func (d *Desktop) restoreWindowLocked(ctx context.Context) {
 	if d.destroyed.Load() || d.state.Load() == winExiting {
 		return // 已销毁/已在退出:不再做窗口操作(§11:销毁后不调 runtime)
 	}
@@ -209,27 +245,52 @@ func (d *Desktop) RestoreWindow(ctx context.Context) {
 	runtime.WindowSetAlwaysOnTop(ctx, false)
 }
 
+// HandleActivation 是单实例激活 watcher 的入口(第二次启动请求置顶本实例):
+// 恢复窗口 + 向前端广播 "app:activate"。守卫与两个 runtime 调用在同一临界区:
+// 窗口销毁后 watcher 残留的激活信号不再触碰 runtime。
+func (d *Desktop) HandleActivation(ctx context.Context) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.destroyed.Load() {
+		return
+	}
+	d.restoreWindowLocked(ctx)
+	runtime.EventsEmit(ctx, "app:activate")
+}
+
 // quitApp 托盘 Exit / 系统关机回调:置 Exiting 后经 runtime.Quit 走 OnBeforeClose
 // 放行(唯一退出拦截点)。幂等:重复调用(连点 Exit / WM_QUERYENDSESSION 与
 // Exit 并发)无副作用。
+//
+// runtime.Quit 是唯一必须放在 mu 临界区外的 runtime 调用:wails v2 的
+// Frontend.Quit(windows/frontend.go)在调用者线程同步重入 OnBeforeClose,
+// 而后者需要 mu——持锁调用会在非重入互斥上死锁(托盘线程卡死 → 菜单不
+// 消失 → 主窗口 WM_CLOSE 也冻住)。因此状态 CAS 在锁内完成、Quit 在锁外;
+// 解锁到 Quit 之间的窗口是良性的:destroyed 只会在 wails.Run 返回后由
+// shutdown 置位,而 wails.Run 返回需要 OnBeforeClose 放行,放行又依赖本
+// CAS 先完成。
 func (d *Desktop) quitApp(ctx context.Context) {
+	d.mu.Lock()
 	if d.destroyed.Load() {
+		d.mu.Unlock()
 		return // 窗口运行时已销毁:不再调用 runtime.Quit(§11)
 	}
-	if !d.state.CompareAndSwap(winVisible, winExiting) &&
-		!d.state.CompareAndSwap(winHidden, winExiting) {
+	casOK := d.state.CompareAndSwap(winVisible, winExiting) ||
+		d.state.CompareAndSwap(winHidden, winExiting)
+	d.mu.Unlock()
+	if !casOK {
 		return // 已是 Exiting:幂等返回
 	}
 	runtime.Quit(ctx)
 }
 
-// controlWindow 是调试端点 POST /api/v1/debug/window 的动作入口(Agent E):
+// controlWindow 是调试端点 POST /api/v1/debug/window 的动作入口:
 // show/hide/toggle。返回 true=已应用,false=状态机拒绝(Exiting 或窗口运行时
 // 未就绪)。show 收敛到 RestoreWindow(含置顶闪烁),与托盘/单实例同一路径。
 func (d *Desktop) controlWindow(action string) bool {
-	d.ctxMu.Lock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	ctx := d.wailsCtx
-	d.ctxMu.Unlock()
 	if ctx == nil || d.destroyed.Load() {
 		return false // OnStartup 之前/已销毁:窗口运行时不可用
 	}
@@ -239,19 +300,19 @@ func (d *Desktop) controlWindow(action string) bool {
 	}
 	switch action {
 	case "show":
-		d.RestoreWindow(ctx)
+		d.restoreWindowLocked(ctx)
 		return true
 	case "hide":
 		if state == winHidden {
 			return true // 已隐藏:幂等
 		}
-		d.hideWindow(ctx)
+		d.hideWindowLocked(ctx)
 		return true
 	case "toggle":
 		if state == winHidden {
-			d.RestoreWindow(ctx)
+			d.restoreWindowLocked(ctx)
 		} else {
-			d.hideWindow(ctx)
+			d.hideWindowLocked(ctx)
 		}
 		return true
 	}
@@ -262,18 +323,25 @@ func (d *Desktop) controlWindow(action string) bool {
 // 窗口运行时销毁(此后 tray 回调残留触发/延迟 goroutine 均不再调 runtime,
 // §11)。幂等(与 shutdownStack 同一约定);其余资源由 shutdownStack 释放。
 func (d *Desktop) shutdown() {
+	// destroyed 在锁内置位:与在途的 runtime 调用互斥——shutdown 返回后
+	// 任何临界区都读到 destroyed=true,残留回调一律短路。
+	d.mu.Lock()
 	d.destroyed.Store(true)
+	d.wailsCtx = nil // 销毁后调试端点/残留回调拿不到失效 ctx
+	d.mu.Unlock()
+
 	d.pollCancel()
 	if d.tray != nil {
-		d.tray.Remove() // 托盘包保证幂等
-		d.tray = nil
+		// Remove 在锁外:它要等托盘消息线程退出,而消息线程可能正经回调
+		// (Open/Exit)等待 mu——持锁调用会死锁。托盘包保证幂等。
+		d.tray.Remove()
 	}
-	d.ctxMu.Lock()
-	d.wailsCtx = nil // 销毁后调试端点/残留回调拿不到失效 ctx
-	d.ctxMu.Unlock()
+	d.mu.Lock()
+	d.tray = nil
+	d.mu.Unlock()
 }
 
-// openBrowser 用默认浏览器打开当前监听地址(任务书 §三)。地址从 Store.Get()
+// openBrowser 用默认浏览器打开当前监听地址。地址从 Store.Get()
 // 动态读取(端口热修改/网卡监听/仅局域网监听都正确),禁止硬编码端口。
 // 用户点击触发,频率低,Get() 的网络字段重算开销可接受。
 func (d *Desktop) openBrowser() {
@@ -302,7 +370,10 @@ func (d *Desktop) pollTooltip(ctx context.Context) {
 // 惰性刷新;缓存不可得时回退 hub 快照的 today(同为内存缓存)。引擎离线/
 // 字段缺失由托盘包按离线文案处理。
 func (d *Desktop) updateTooltip() {
-	if d.tray == nil {
+	d.mu.Lock()
+	t := d.tray
+	d.mu.Unlock()
+	if t == nil {
 		return
 	}
 	snap := d.hub.Snapshot()
@@ -326,17 +397,18 @@ func (d *Desktop) updateTooltip() {
 		running := snap.Engine.Concurrency.Running
 		data.Running = &running
 	}
-	d.tray.SetTooltip(tray.FormatTooltip(data))
+	t.SetTooltip(tray.FormatTooltip(data))
 }
 
-// emitWindowState 通知前端窗口可见状态(任务书 §九,useDesktopWindow.ts 消费):
+// emitWindowState 通知前端窗口可见状态(useDesktopWindow.ts 消费):
 // payload "visible" | "hidden"。
+// 调用方必须持有 mu(与守卫检查同一临界区)。
 func (d *Desktop) emitWindowState(ctx context.Context, state string) {
 	runtime.EventsEmit(ctx, "app:window-state", state)
 }
 
 // ---------------------------------------------------------------------------
-// stack 侧接线:调试端点(GET/POST /api/v1/debug/window,Agent E)
+// stack 侧接线:调试端点(GET/POST /api/v1/debug/window)
 
 // debugWindowState 是调试端点 GET /api/v1/debug/window 的数据源。desktop
 // 未就绪(HTTP 先于 Run 交接 desktop 启动)时按占位形状报告 unknown。

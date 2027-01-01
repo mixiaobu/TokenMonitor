@@ -1,10 +1,9 @@
 <script setup lang="ts">
-// 硬件采集状态条(v1.0.5 契约 §9 精简):仅异常态渲染——
-// 正常态由父级 v-if 判定后不占行(减绿点与文字,不重复状态圆点);
+// 硬件采集状态条:仅异常态渲染——
+// 正常态由父级 v-if 判定后不占行(不重复状态圆点);
 // 异常态(任一子系统失败或存在最近错误)展示:三子系统状态点
 // (异常者 title 给出简洁原因)+ 最近错误(last_error,ellipsis+title)。
-// 「重新检测」统一收敛到系统页页头操作区(正常态亦可用),本条不再承载按钮;
-// 采集间隔与设置页「硬件采集间隔」重复,不再展示。
+// 「重新检测」位于系统页时间范围工具栏(正常态亦可用),本条不承载按钮。
 import StatusDot from '@/components/StatusDot.vue'
 import type { HardwareStatusInfo } from '@/api/types'
 
@@ -40,7 +39,7 @@ defineProps<{
 .hw-status {
   display: flex;
   align-items: center;
-  flex-wrap: wrap; /* §4:窄屏自动折行,不横向溢出 */
+  flex-wrap: wrap; /* 窄屏自动折行,不横向溢出 */
   gap: var(--sp-2) var(--sp-3);
   min-width: 0;
   padding: var(--sp-2) var(--sp-3);

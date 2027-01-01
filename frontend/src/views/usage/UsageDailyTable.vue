@@ -1,15 +1,16 @@
 <script setup lang="ts">
 // 每日统计(契约 GET /api/v1/usage/daily + 冻结文档 §6.2/§6.4):
-// 日期/输入/输出/缓存/命中率/总 Token/请求数/加权平均生成速度/完整性。
-// v1.0.5 契约 §9/§2.3:Token 列与请求数列紧凑值(formatTokenUsage/formatRequestCount)
+// 日期/输入 Token/输出 Token/缓存复用/缓存命中率/总用量/请求数/平均生成速率/完整性。
+// Token 列与请求数列紧凑值(formatTokenUsage/formatRequestCount)
 // + ExactValue 交互(exactUnit=Token/次);正常日期(complete)不加醒目状态徽标(纯文本),
 // 异常(partial/unknown/estimated_time/empty)才加徽标;移动卡片与桌面数据一致。
+// 术语(§2.4):平均生成速率 = 历史日均(加权,Σoutput/Σdecode_time 口径,后端聚合)。
 // partial 行可展开:显示该日缺口明细(usage/status.recent_gaps 按 day 过滤,
 // 显示 kind/note/affected_estimate;缺口=监控中断/重启/环形缓冲溢出等,
 // 缺口期间的请求无法恢复,affected_estimate 为估算值——诚实披露,不夸大覆盖)。
 // 桌面:DataTable;移动(<768):紧凑卡片列表(字段全保留,partial 卡片内联展开)。
 // 日期范围筛选跟随页面范围控制(from/to props);数字 tabular-nums;不可得值「—」。
-// 刷新双信号(契约 v1.0.2 §3):incrementalToken 仅「第一页 + 按日期最新排序」时
+// 刷新双信号:incrementalToken 仅「第一页 + 按日期最新排序」时
 // 自动刷新(阅读历史视口稳定);forcedToken 无论页码/排序重取当前查询条件,
 // 响应后钳页(超出最大页 → 最后一个有效页;total==0 → 回第 1 页+空态)。
 // 卸载安全(契约 §4):disposed + seq 双守卫,dispose 后在途响应不写 ref。
@@ -67,13 +68,13 @@ let disposed = false
 
 const columns = [
   { key: 'date', title: '日期', align: 'left' as const, width: '110px' },
-  { key: 'input_tokens', title: '输入', align: 'right' as const, numeric: true },
-  { key: 'output_tokens', title: '输出', align: 'right' as const, numeric: true },
+  { key: 'input_tokens', title: '输入 Token', align: 'right' as const, numeric: true },
+  { key: 'output_tokens', title: '输出 Token', align: 'right' as const, numeric: true },
   { key: 'cached_tokens', title: '缓存复用', align: 'right' as const, numeric: true },
   { key: 'cache_hit_rate', title: '缓存命中率', align: 'right' as const, numeric: true },
   { key: 'total_tokens', title: '总用量', align: 'right' as const, numeric: true },
   { key: 'requests', title: '请求数', align: 'right' as const, numeric: true },
-  { key: 'avg_decode_tok_s', title: '平均生成速度', align: 'right' as const, numeric: true },
+  { key: 'avg_decode_tok_s', title: '平均生成速率', align: 'right' as const, numeric: true },
   { key: 'completeness', title: '统计状态', align: 'left' as const, width: '96px' },
 ]
 
@@ -112,7 +113,7 @@ async function load(): Promise<void> {
   }
 }
 
-// 在途去重(契约 v1.0.2 §6):本资源同时只允许一个在途请求;在途中再触发
+// 在途去重(契约 §6):本资源同时只允许一个在途请求;在途中再触发
 // → 置脏,完成后用最新 page/sort/from/to 补发一次(不重叠、不饿死;seq 守卫防过期覆盖)。
 const runner = createDedupRunner(load)
 function triggerLoad(): void {
@@ -305,7 +306,7 @@ triggerLoad()
           </div>
           <div class="row">
             <span class="kv">
-              <i>输入</i>
+              <i>输入 Token</i>
               <b>
                 <ExactValue :value="r.input_tokens" exact-unit="Token">
                   {{ formatTokenUsage(r.input_tokens) }}
@@ -313,7 +314,7 @@ triggerLoad()
               </b>
             </span>
             <span class="kv">
-              <i>输出</i>
+              <i>输出 Token</i>
               <b>
                 <ExactValue :value="r.output_tokens" exact-unit="Token">
                   {{ formatTokenUsage(r.output_tokens) }}
@@ -343,7 +344,7 @@ triggerLoad()
               </b>
             </span>
             <span class="kv">
-              <i>平均速度</i>
+              <i>平均生成速率</i>
               <b :title="formatThroughput(r.avg_decode_tok_s)">
                 {{ formatThroughput(r.avg_decode_tok_s) }}
               </b>
@@ -431,6 +432,8 @@ triggerLoad()
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  /* 触控可达性：内容高度仅 ~20px，补足控件最小高度（审计阈值 28px） */
+  min-height: 28px;
   padding: 0;
   border: none;
   background: none;

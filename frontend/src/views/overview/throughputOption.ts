@@ -1,11 +1,11 @@
-// 实时吞吐图 option 构造 — 基于 @/utils/chart-defaults 的 baseLineOption()(fe-foundation 契约:
-// 返回可直接 spread 的 option 片段,含 animation/grid/tooltip/xAxis/yAxis 默认),此处覆盖窗口
-// min/max、时间轴格式、全部模式双 Y 轴与 series。颜色一律来自 useChartTheme 的 CSS 变量 palette。
+// 实时吞吐图 option 构造 — 基于 @/utils/chart-defaults 的 baseLineOption()(返回可直接
+// spread 的 option 片段),此处覆盖窗口 min/max、时间轴格式、全部模式双 Y 轴与 series。
+// 颜色一律来自 useChartTheme 的 CSS 变量 palette。
 import type { ThroughputPoint } from '@/api/types'
 import { baseLineOption, minuteBoundaryFormatter, minuteLabelStep } from '@/utils/chart-defaults'
-import { fmtTime, formatThroughput, formatTokenUsageAxis } from '@/utils/format'
+import { fmtTime, formatThroughput, formatThroughputAxis } from '@/utils/format'
 
-/** 图表切换(契约 v1.0.3 §6):生成 / 预填充 / 全部。 */
+/** 图表切换:生成 / 预填充 / 全部。 */
 export type ThroughputMode = 'decode' | 'prefill' | 'all'
 
 /** useChartTheme 返回的 ChartPalette 中本图用到的字段(结构化类型,避免依赖其类型导出名)。 */
@@ -32,8 +32,9 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
   const { points, mode, palette, nowTs, windowMs } = args
   const base = baseLineOption() as Record<string, any>
 
-  // 数据语义(v1.0.5 契约 §10):确认空闲 → 数据源给 0(实线连续,formatThroughput(0)="0 tok/s");
-  // 采集失败/未知 → null(断线,connectNulls=false,Tooltip「—」);生成中 → 实际值。
+  // 数据语义(八态,契约 §2.2):仅「在线确认空闲」给 0(实线连续,formatThroughput(0)="0 tok/s");
+  // 无活动/采样无效/排队/离线/过期 → nil(断线,connectNulls=false,Tooltip「—」,不画 0);
+  // 生成中采样有效 → 实际速度。环点断线设计保留:nil 点不桥接、不伪造 0。
   const decodeData = points.map(p => [p.ts, p.decode_tok_s])
   const prefillData = points.map(p => [p.ts, p.prefill_tok_s])
 
@@ -65,7 +66,8 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
     axisLabel: {
       fontSize: 11,
       color: palette.text3,
-      formatter: (v: number) => formatTokenUsageAxis(v),
+      // 纵轴无单位(<10000 千分位全显,≥10000 K/M/B);单位 tok/s 由面板标题「实时吞吐」明示
+      formatter: (v: number) => formatThroughputAxis(v),
     },
   }
 
@@ -85,7 +87,7 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
   const series: Record<string, any>[] = []
   if (mode === 'decode' || mode === 'all') {
     series.push({
-      name: '生成吞吐',
+      name: '生成吞吐率',
       type: 'line',
       yAxisIndex: 0,
       showSymbol: false,
@@ -99,7 +101,7 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
   }
   if (mode === 'prefill' || mode === 'all') {
     series.push({
-      name: '预填充吞吐',
+      name: '预填充吞吐率',
       type: 'line',
       yAxisIndex: mode === 'all' ? 1 : 0,
       showSymbol: false,
@@ -139,7 +141,7 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
             itemHeight: 10,
             itemGap: 16,
             textStyle: { fontSize: 11, color: palette.text2 },
-            data: ['生成吞吐', '预填充吞吐'],
+            data: ['生成吞吐率', '预填充吞吐率'],
           }
         : { show: false },
     xAxis,

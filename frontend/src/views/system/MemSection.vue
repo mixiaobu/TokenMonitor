@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 内存 Section:总量/已用/可用/使用率四磁贴(*_mb 按 MiB 处理,1024 进位)
-// + 使用率 ProgressBar + 180px 趋势图(缺口断线不补 0)。null → 「—」(不伪造、不解释);
+// + 使用率 ProgressBar + 趋势图(缺口断线不补 0)。null → 「—」(不伪造、不解释);
 // 内存子系统采样失败时在指标位置给出简洁异常态。MemStatus 无 swap 字段 → 不渲染 swap。
 // 时间范围由页面顶部统一控制。字段由父级 store.system 响应式驱动。
 import { computed } from 'vue'
@@ -46,7 +46,7 @@ const tiles = computed(() => [
       />
       <div v-if="memFailed" class="mem-note">内存数据采样失败</div>
 
-      <!-- 趋势图:180px 直折线(缺口断线不补 0);时间范围由页面顶部统一控制 -->
+      <!-- 趋势图:直折线(缺口断线不补 0);时间范围由页面顶部统一控制 -->
       <div class="charts">
         <div class="charts-title">历史趋势</div>
         <MiniTrend :system="system" metric="mem" :win="win" name="内存使用率" color-key="prefill" />

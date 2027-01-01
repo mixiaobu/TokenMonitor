@@ -13,17 +13,17 @@ import type {
 } from './types'
 
 export interface StreamHandlers {
-  /** usage_revision:服务端当前 revision 基线(契约 v1.0.1 §2);旧后端缺省 → 0。 */
+  /** usage_revision:服务端当前 revision 基线(契约 §2);旧后端缺省 → 0。 */
   onHello?: (d: {
     demo_mode: boolean
     engine_interval_ms: number
     hardware_interval_ms: number
     usage_revision?: number
-    /** 统计日权威(主机本地时区 YYYY-MM-DD;契约 v1.0.2 §4);旧后端缺省 → 忽略。 */
+    /** 统计日权威(主机本地时区 YYYY-MM-DD;契约 §4);旧后端缺省 → 忽略。 */
     server_today?: string
-    /** 服务端时钟(unix ms;契约 v1.0.5 §5 时钟偏差校正源);旧后端缺省 → 不校正。 */
+    /** 服务端时钟(unix ms;契约 §5 时钟偏差校正源);旧后端缺省 → 不校正。 */
     server_time?: number
-    /** 请求采集间隔(ms;契约 v1.0.5 §5,requests 新鲜度阈值);旧后端缺省 → 前端兜底。 */
+    /** 请求采集间隔(ms;契约 §5,requests 新鲜度阈值);旧后端缺省 → 前端兜底。 */
     slots_interval_ms?: number
   }) => void
   onSnapshot?: (d: {
@@ -33,20 +33,20 @@ export interface StreamHandlers {
     today: TodayStats
     live: LiveState
     throughput: ThroughputPoint[]
-    /** 快照内 requests 列表的采样时刻(/slots 最近成功轮询,unix ms;契约 v1.0.5 §5);
+    /** 快照内 requests 列表的采样时刻(/slots 最近成功轮询,unix ms;契约 §5);
      *  旧后端缺省 → 回退到达时刻。 */
     requests_sampled_at?: number
   }) => void
   onEngine?: (d: EngineStatus) => void
-  /** requests 事件(契约 v1.0.5 §5):sampled_at = /slots 最近一次成功轮询时刻
+  /** requests 事件(契约 §5):sampled_at = /slots 最近一次成功轮询时刻
    *  (unix ms,与内容是否变化无关);旧后端缺省 → 处理器回退到达时刻。 */
   onRequests?: (d: { items: RequestInfo[]; sampled_at?: number }) => void
-  /** 吞吐事件(契约 v1.0.3 §2):环点 + sampled_at + live 快照;
-   *  旧后端缺省 sampled_at/live → 处理器自行回退。 */
+  /** 吞吐事件(契约 §2):环点 + 延迟链时间戳(sampled_at/processed_at/emitted_at,
+   *  仅本事件注入,键序字母序) + live 快照;旧后端缺省 → 处理器自行回退。 */
   onThroughput?: (d: ThroughputEvent) => void
   onSystem?: (d: SystemStatus) => void
   onSettingsChanged?: (d: { settings: Settings }) => void
-  /** 统计事务提交后的用量更新事件(契约 v1.0.1 §2);驱动用量页增量刷新。 */
+  /** 统计事务提交后的用量更新事件(契约 §2);驱动用量页增量刷新。 */
   onUsageUpdated?: (d: UsageUpdatedEvent) => void
   /** 扩展(可选):服务热切换监听地址(relisten)时回调。sse.ts 内部已据此更新
    *  __TM_BASE_URL__ 并重连,处理器仅供 store 做附加响应(如重置探测状态)。 */

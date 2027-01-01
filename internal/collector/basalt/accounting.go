@@ -1,4 +1,4 @@
-// accounting.go — Phase 3 记账覆盖层(freeze doc §4/§5):实例注册、缺口账本
+// accounting.go — 记账覆盖层(freeze doc §4/§5):实例注册、缺口账本
 // (usage_gaps)、检查点(collector_checkpoints)。
 //
 // Ownership: lead(主代理)。调用点全部在 c.mu 持锁下(polling.go)。
@@ -50,7 +50,7 @@ type accountingEngine interface {
 	LastRequestSeq() int64
 }
 
-// reconcileLocked runs the Phase 3 accounting pass after a successful
+// reconcileLocked runs the accounting pass after a successful
 // OnMetrics: gap-ledger writes for ring losses / counter resets / engine
 // restarts, then engine-instance registration + monitor-restart
 // reconciliation. Called under c.mu from applyMetricsResultLocked.
@@ -69,12 +69,12 @@ func (c *BasaltCollector) reconcileLocked(now time.Time) {
 	// ① ring overflow (audit L2): completions the 12-entry ring dropped
 	//    between polls — permanent, recorded, never fabricated.
 	if lost := ae.TakeLostRequests(); lost > 0 {
-		note := fmt.Sprintf("12-entry requests[] ring dropped %d completion(s) between polls (lost, never fabricated)", lost)
+		note := fmt.Sprintf("两次采集之间引擎请求环(仅保留最近 12 条)溢出,丢失 %d 条已完成请求(无法恢复,不伪造)", lost)
 		if _, err := c.db.RecordGap("ring_overflow", instID, day, nowMS-60_000, nowMS, lost, note, now); err != nil {
 			log.Printf("basalt: record ring_overflow gap: %v", err)
 		}
 	}
-	// ② counter reset: NOT recorded here anymore. Phase 3.5 channel A
+	// ② counter reset: NOT recorded here anymore. channel A
 	//    (storage.ApplyChannelADelta, channela.go) is the canonical recorder
 	//    of counter_reset gaps: it diffs the engine cumulative totals against
 	//    the persisted checkpoint baseline inside the same transaction that
@@ -85,9 +85,9 @@ func (c *BasaltCollector) reconcileLocked(now time.Time) {
 	//    TakeCountersReset latch is therefore left unconsumed; nothing else
 	//    reads it, so that is harmless.
 	// ③ engine server restart: top-level started changed → requests[] id
-	//    space restarted at r_0001 (D's three-layer detection, contract §4 ①).
+	//    space restarted at r_0001 (three-layer detection, contract §4 ①).
 	if ae.TakeServerRestart() {
-		note := "engine server process restarted (top-level started changed); requests id-space restarted"
+		note := "引擎服务进程重启(启动锚点变化);请求编号空间重新开始"
 		if _, err := c.db.RecordGap("engine_restart", instID, day, 0, nowMS, 0, note, now); err != nil {
 			log.Printf("basalt: record engine_restart gap: %v", err)
 		}
@@ -134,7 +134,7 @@ func (c *BasaltCollector) registerInstanceLocked(ae accountingEngine, instID, da
 			if missed := cp.TotalsRequestsAtCheckpoint - totalsAtNow; missed > 0 {
 				// totals REGRESSED vs checkpoint → engine restarted without
 				// archive (totals zeroed); the window is unobservable.
-				note := fmt.Sprintf("monitor restarted; engine totals.requests regressed vs checkpoint (%d completions unobservable — engine restarted without archive)", missed)
+				note := fmt.Sprintf("监控重启:引擎请求计数相对检查点回退(%d 条已完成请求无法确认——引擎重启且未保留档案)", missed)
 				if _, gerr := c.db.RecordGap("monitor_restart", instID, day, cp.UpdatedAt, nowMS, missed, note, now); gerr != nil {
 					log.Printf("basalt: record monitor_restart gap: %v", gerr)
 				}
@@ -143,7 +143,7 @@ func (c *BasaltCollector) registerInstanceLocked(ae accountingEngine, instID, da
 				// completions since the checkpoint. Up to 12 are recoverable
 				// from the ring; the rest are an upper-bound estimate.
 				unobserved := -missed
-				note := fmt.Sprintf("monitor was down; engine completed %d request(s) since the last checkpoint (12-entry ring recovers at most 12; remainder unobservable)", unobserved)
+				note := fmt.Sprintf("监控曾离线:引擎在此期间完成 %d 个请求(请求环最多恢复 12 条,其余无法确认)", unobserved)
 				if _, gerr := c.db.RecordGap("monitor_restart", instID, day, cp.UpdatedAt, nowMS, unobserved, note, now); gerr != nil {
 					log.Printf("basalt: record monitor_restart gap: %v", gerr)
 				}
@@ -182,7 +182,7 @@ func (c *BasaltCollector) registerInstanceLocked(ae accountingEngine, instID, da
 //
 // SetCheckpoint is a FULL-ROW replace, so this reads the current checkpoint
 // first and modifies only the fields this writer owns (LastRequestIDSeq,
-// UpdatedAt, and the requests/prompt totals). The Phase 3.5 channel-A baseline
+// UpdatedAt, and the requests/prompt totals). The channel-A baseline
 // columns (cached/written/prompt_ms/decode_ms/generation) that
 // ApplyChannelADelta advances are carried forward untouched — without the
 // read-modify-write they would be zeroed every flush and channel A would

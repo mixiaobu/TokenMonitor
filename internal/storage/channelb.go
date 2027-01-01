@@ -1,4 +1,4 @@
-// channelb.go — Phase 3.5 channel B storage (contract
+// channelb.go — channel B storage (contract
 // docs/PHASE3.5-CONTRACT.md §四): the request-detail channel that drives
 // request_log + request_content and NEVER the aggregate tables.
 //

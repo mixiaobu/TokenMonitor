@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// SegmentedControl — Phase 1.5 spec §3:分段切换控件(时间范围/指标/明细切换统一使用)。
-// 契约:props { options, modelValue, block? };emits update:modelValue。
-// - inline-flex + flex-wrap:wrap + gap:4px(禁止裸 nowrap 按钮行,spec §4);
+// SegmentedControl — 分段切换控件(时间范围/指标/明细切换统一使用)。
+// props { options, modelValue, block? };emits update:modelValue。
+// - inline-flex + flex-wrap:wrap + gap:4px(禁止裸 nowrap 按钮行);
 // - block=true 时 width:100% 且子项 flex:1 均分(移动独立成行场景);
-// - 触控高:桌面 30px(28–32)/移动 44px(spec §1 ≥44);:active 触控高亮;
+// - 触控高:桌面 28px(整体含内边距 = --ctl-h)/移动 --touch-min;:active 触控高亮;
 // - options 支持 {label,value,disabled?} 对象或裸 string|number 简写。
 import { computed } from 'vue'
 
@@ -15,7 +15,8 @@ export interface SegmentedOption {
 
 const props = withDefaults(
   defineProps<{
-    options: (SegmentedOption | string | number)[]
+    /** 选项列表;调用方常用 `as const` 定义,故接受 readonly 数组。 */
+    options: readonly (SegmentedOption | string | number)[]
     modelValue: string | number
     /** 占满独立一行:width:100%,子项 flex:1 均分。 */
     block?: boolean
@@ -62,7 +63,7 @@ function select(value: string | number) {
 .seg {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap; /* 可换行(spec §4:禁止无换行保障的 nowrap 行) */
+  flex-wrap: wrap; /* 可换行(禁止无换行保障的 nowrap 行) */
   gap: 4px;
   background: var(--bg-subtle);
   border-radius: var(--r-btn);
@@ -79,7 +80,7 @@ function select(value: string | number) {
   min-width: 0;
 }
 .seg-item {
-  height: 28px; /* 分段整体高 = 28 + 2×2px 内边距 = --ctl-h(§8 控件统一高) */
+  height: 28px; /* 分段整体高 = 28 + 2×2px 内边距 = --ctl-h(控件统一高) */
   padding: 0 12px;
   border: none;
   border-radius: var(--r-input);
@@ -114,7 +115,7 @@ function select(value: string | number) {
 }
 @media (max-width: 767px) {
   .seg-item {
-    height: var(--touch-min); /* 44px(spec §1 触控目标) */
+    height: var(--touch-min); /* 触控目标 */
     padding: 0 var(--sp-3);
     font-size: 13px;
   }

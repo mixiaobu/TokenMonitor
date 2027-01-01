@@ -1,4 +1,4 @@
-// channela.go — Phase 3.5 通道 A:增量统计与重启恢复(契约 §三)。
+// channela.go — 通道 A:增量统计与重启恢复(契约 §三)。
 //
 // Ownership: lead(主代理,代 agent-collector 落盘——子代理写入两次未持久化)。
 // 调用点全部在 c.mu 持锁下(polling.go applyMetricsResultLocked)。
@@ -24,7 +24,7 @@ import (
 	"tokenmonitor/internal/storage"
 )
 
-// channelAEngine is the OPTIONAL Phase 3.5 channel-A extension of the engine
+// channelAEngine is the OPTIONAL channel-A extension of the engine
 // seam. *metrics.Engine satisfies it (CounterTotals6); a test stub that does
 // not simply opts out of channel A (skip, never fabricate) — the same optional-
 // seam pattern as accountingEngine, so existing stubs keep compiling.

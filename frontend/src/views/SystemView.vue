@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // 系统页:N 个 GPU Section(v-for,key 优先 UUID,不硬编码卡数;参数网格 + 内嵌双图表)
-// + CPU/内存 Section(桌面宽屏左右并排、移动上下堆叠;使用率条 + 180px 内嵌趋势图)
-// + 硬件采集状态条(HwStatusBar:三子系统点 + 「重新检测」→ reinitSystem,不清曲线)。
-// 历史趋势时间范围由本页顶部单一控件控制(5m/15m/1h),下发到各 Section。
+// + CPU/内存 Section(桌面宽屏左右并排、移动上下堆叠;使用率条 + 内嵌趋势图)
+// + 硬件采集状态条(HwStatusBar:仅异常态渲染,三子系统点 + 最近错误)。
+// 页头下方单一工具栏:时间范围(5 分钟/15 分钟/1 小时)+ 「重新检测」同排,下发到各 Section。
 // 数据流:engine store 的 system(SSE system/snapshot 驱动,全应用唯一连接,响应式);
 // store 未就绪时本页 REST 种子拉取一次兜底(不重复建连)。
 import { computed, onMounted, ref } from 'vue'
@@ -25,7 +25,7 @@ defineOptions({ name: 'SystemView' })
 
 const engineStore = useEngineStore()
 const toast = useToast()
-// 硬件新鲜度(契约 v1.0.2 §7):采集停摆超阈值 → 各 Section 实时动态值「—」,历史曲线保留。
+// 硬件新鲜度:采集停摆超阈值 → 各 Section 实时动态值「—」,历史曲线保留。
 const { hardwareStale } = useFreshness()
 
 const seed = ref<SystemStatus | null>(null)
@@ -54,20 +54,20 @@ onMounted(() => {
 
 const system = computed<SystemStatus | null>(() => engineStore.system ?? seed.value)
 
-// 硬件状态条仅异常态渲染(§9 精简:正常态减绿点与文字);「重新检测」常驻页头操作区。
+// 硬件状态条仅异常态渲染(正常态不占行)。
 const hwAbnormal = computed(() => {
   const st = system.value?.status
   if (!st) return false
   return !st.nvml_available || !st.cpu_ok || !st.mem_ok || !!st.last_error
 })
 
-// ---- 统一时间范围(顶部单一控制,作用于 GPU/CPU/内存全部历史趋势图)----
+// ---- 统一时间范围(工具栏单一控制,作用于 GPU/CPU/内存全部历史趋势图)----
 const win = ref<TrendWindow>('15m')
 function onWin(v: string | number): void {
   if (v === '5m' || v === '15m' || v === '1h') win.value = v
 }
 
-// ---- 重新检测(§D11/§4):POST /api/v1/system/reinit;只合并 status,不动历史曲线 ----
+// ---- 重新检测:POST /api/v1/system/reinit;只合并 status,不动历史曲线 ----
 const reinitBusy = ref(false)
 async function onReinit(): Promise<void> {
   if (reinitBusy.value) return
@@ -93,16 +93,7 @@ async function onReinit(): Promise<void> {
 
 <template>
   <div class="system-page">
-    <PageHeader title="系统">
-      <button
-        type="button"
-        class="btn btn-secondary"
-        :disabled="reinitBusy"
-        @click="onReinit"
-      >
-        {{ reinitBusy ? '重新检测…' : '重新检测' }}
-      </button>
-    </PageHeader>
+    <PageHeader title="系统" />
 
     <p v-if="seedError" class="load-error">
       {{ seedError }}
@@ -111,7 +102,7 @@ async function onReinit(): Promise<void> {
     <p v-else-if="seedLoading && !system" class="load-hint">正在加载硬件信息…</p>
 
     <template v-if="system">
-      <!-- 硬件采集状态条:真实模式且 status 非空才渲染(§D3:demo → nil → 不显示) -->
+      <!-- 硬件采集状态条:真实模式且 status 非空才渲染 -->
       <HwStatusBar
         v-if="system.status && hwAbnormal"
         :status="system.status"
@@ -122,6 +113,7 @@ async function onReinit(): Promise<void> {
         未检测到 GPU
       </p>
 
+      <!-- 统一工具栏:时间范围 + 重新检测同排(减少独占行与垂直留白) -->
       <div class="win-row">
         <span class="win-label">时间范围</span>
         <SegmentedControl
@@ -130,6 +122,14 @@ async function onReinit(): Promise<void> {
           aria-label="历史时间窗口"
           @update:model-value="onWin"
         />
+        <button
+          type="button"
+          class="btn btn-secondary win-reinit"
+          :disabled="reinitBusy"
+          @click="onReinit"
+        >
+          {{ reinitBusy ? '重新检测…' : '重新检测' }}
+        </button>
       </div>
 
       <div class="blocks">
@@ -170,13 +170,23 @@ async function onReinit(): Promise<void> {
   font-size: var(--fs-aux);
   color: var(--text-2);
 }
+/* 重新检测按钮靠右,与时间范围同一工具栏行;移动换行后占满整行 */
+.win-reinit {
+  margin-left: auto;
+}
+@media (max-width: 767px) {
+  .win-reinit {
+    margin-left: 0;
+    width: 100%;
+  }
+}
 .blocks {
   display: flex;
   flex-direction: column;
-  gap: var(--gap-module); /* §8 模块间距 */
+  gap: var(--gap-module);
   min-width: 0;
 }
-/* CPU 与内存:桌面宽屏(≥1024)左右并排,移动/中宽上下(§20) */
+/* CPU 与内存:桌面宽屏(≥1024)左右并排,移动/中宽上下 */
 .cpu-mem-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -190,7 +200,7 @@ async function onReinit(): Promise<void> {
 }
 .collect-footer {
   margin-top: var(--sp-4);
-  font-size: var(--fs-aux); /* 12px text-3 一行 */
+  font-size: var(--fs-aux);
   color: var(--text-3);
 }
 .load-error {

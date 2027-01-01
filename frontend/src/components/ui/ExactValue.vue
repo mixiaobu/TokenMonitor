@@ -1,10 +1,12 @@
 <script setup lang="ts">
-// ExactValue — 紧凑数值的精确值交互（v1.0.5 契约 §3 唯一实现）。
+// ExactValue — 紧凑数值的精确值交互（唯一实现）。
 // 主显示 = 紧凑值：slot 优先，其次 format 函数引用（如 formatTokenUsage），默认 formatTokenUsage。
 // 桌面悬停/聚焦、手机点击弹出 body 级 fixed 浮层，展示 formatExactInteger(value) + 单位
 // （如 "156,684,392 Token"）。浮层 Teleport 到 body：不受父容器 overflow/transform 裁切；
 // 按浮层实测宽高做视口边界翻转与水平收敛；点击其他区域/滚动/Esc 关闭；深浅主题适配
 //（全部 CSS 变量）。禁止用 title 属性冒充移动端支持。
+// 虚线收敛：默认无下划线（正文干净）；hover/focus-visible 才显示点线下划线 + help 光标；
+// 下划线用透明边框占位，出现/消失不引发布局位移。tabindex/键盘可达保留。
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { formatExactInteger, formatTokenUsage, type NumericInput } from '@/utils/format'
 
@@ -173,6 +175,11 @@ onBeforeUnmount(hide)
 
 <style scoped>
 .exact-value {
+  /* 默认无下划线、无 help 光标；透明下边框占位，hover/focus 显现时不位移布局 */
+  border-bottom: 1px solid transparent;
+}
+.exact-value:hover,
+.exact-value:focus-visible {
   cursor: help;
   border-bottom: 1px dotted var(--text-3);
 }

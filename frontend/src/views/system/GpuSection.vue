@@ -1,15 +1,17 @@
 <script setup lang="ts">
-// GPU Section(v1.0.5 契约 §9):每 GPU 一个 Section(父级 v-for 渲染 N 张,key 优先 UUID)。
+// GPU Section:每 GPU 一个 Section(父级 v-for 渲染 N 张,key 优先 UUID)。
 // 三层结构:
-//   第一层核心:GPU 利用率/显存占用/GPU 温度/实时功率——显存主显「已用 / 总量」成对
-//     (formatMemRatio,如 31.49 / 32 GiB)+ 辅助显存占用率(98.41%);
-//   第二层次要:核心频率/显存频率/显存读写利用率/风扇转速/性能状态/可用显存;
+//   第一层核心:GPU 利用率/显存占用率/GPU 温度/GPU 功耗——显存主显「已用 / 总量」成对
+//     (formatMemRatio,如 31.49 / 32 GiB)+ 辅助占用率百分比(98.41%);
+//   第二层次要:核心频率/显存频率/显存控制器利用率/风扇转速/性能状态/可用显存;
 //   第三层静态详情:UUID/PCI 总线/驱动版本,默认折叠(「详情」入口展开);
 //     驱动版本收纳于折叠内,多卡相同驱动不每卡重复占空间。
-// 缺失值统一「—」+ title 提示不可用原因(不再渲染「TCC 模式无风扇传感器」类推断文案行);
+// 两个显存指标明确区分:显存占用率 = 容量口径(已用/总量);
+// 显存控制器利用率 = NVML mem_util(读写带宽活动占比,与容量无关)。
+// 缺失值统一「—」+ title 提示不可用原因(不渲染「TCC 模式无风扇传感器」类推断文案行);
 // 单卡 error → 红字错误行承载原因,格子不再重复。
 // 标题「GPU N · 型号」(长名单行截断 + title)+ 驱动模式标识(TCC/WDDM)。
-// 双图表并排:利用率 % | 显存占用率 %(180px 直折线,时间范围由页面顶部统一控制,缺口断线不补 0)。
+// 双图表并排:利用率 % | 显存占用率 %(直折线,时间范围由页面顶部统一控制,缺口断线不补 0)。
 // 字段由父级 store.system 响应式驱动。
 import { computed, ref } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
@@ -40,7 +42,7 @@ const isStale = computed(() => props.stale)
 /** 标题:GPU N · 真实名称(从数据读,不写死)。 */
 const fullTitle = computed(() => `GPU ${props.gpu.index} · ${props.gpu.name ?? NA}`)
 
-/** 显存占用率(容量口径,与显存读写利用率 mem_util 相异):后端 mem_percent 优先,
+/** 显存占用率(容量口径,与显存控制器利用率 mem_util 相异):后端 mem_percent 优先,
  *  缺失→used/total 派生;任一不可得→null。 */
 const memPercent = computed<number | null>(() => {
   const g = props.gpu
@@ -61,6 +63,8 @@ interface CoreTile {
   aux?: string
   /** 值为「—」时的不可用原因(title 提示;缺失不伪造数值)。 */
   naTitle?: string
+  /** 指标口径提示(title;naTitle 优先)。 */
+  hint?: string
 }
 
 /** 第一层核心指标(4 项):移动端两列(MetricGrid sm-cols=2)。 */
@@ -75,10 +79,11 @@ const coreTiles = computed<CoreTile[]>(() => {
       naTitle: g.util == null ? '利用率数据不可得' : undefined,
     },
     {
-      label: '显存占用',
+      label: '显存占用率',
       value: dv(formatMemRatio(g.mem_used_mb, g.mem_total_mb)),
       aux: isStale.value || memPercent.value == null ? undefined : formatPercent(memPercent.value),
       naTitle: g.mem_used_mb == null ? '显存数据不可得' : undefined,
+      hint: '已用显存容量占总量的比例',
     },
     {
       label: 'GPU 温度',
@@ -86,7 +91,7 @@ const coreTiles = computed<CoreTile[]>(() => {
       naTitle: g.temp_c == null ? '温度数据不可得' : undefined,
     },
     {
-      label: '实时功率',
+      label: 'GPU 功耗',
       value: dv(formatPower(g.power_w)),
       naTitle: g.power_w == null ? '无功率传感器' : undefined,
     },
@@ -98,9 +103,13 @@ interface Param {
   value: string
   /** 值为「—」时的不可用原因(title 提示)。 */
   naTitle?: string
+  /** 指标口径提示(title;naTitle 优先)。 */
+  hint?: string
 }
 
-/** 第二层次要参数(6 项):缺失统一「—」+ title 原因(TCC 风扇/功率传感器等具体原因入提示)。 */
+/** 第二层次要参数(6 项):缺失统一「—」+ title 原因(TCC 风扇/功率传感器等具体原因入提示)。
+ *  频率语义:采集层已将活动 GPU 的瞬时 0 MHz 视为无效采样置 null(0 对活动 GPU 永非真实
+ *  时钟);展示层直通——null → 「—」,真实 0 → 「0 MHz」,不伪造、不静默吞 0。 */
 const params = computed<Param[]>(() => {
   const g = props.gpu
   const dv = (s: string): string => (isStale.value ? NA : s)
@@ -116,9 +125,10 @@ const params = computed<Param[]>(() => {
       naTitle: g.mem_clock_mhz == null ? '频率数据不可得' : undefined,
     },
     {
-      label: '显存读写利用率',
+      label: '显存控制器利用率',
       value: dv(formatPercent(g.mem_util)),
-      naTitle: g.mem_util == null ? '读写利用率数据不可得' : undefined,
+      naTitle: g.mem_util == null ? '控制器利用率数据不可得' : undefined,
+      hint: '显存读写带宽的活动占比(与容量占用无关)',
     },
     {
       label: '风扇转速',
@@ -162,7 +172,7 @@ const params = computed<Param[]>(() => {
         :key="t.label"
         :label="t.label"
         :value="t.value"
-        :title="t.naTitle"
+        :title="t.naTitle ?? t.hint"
       >
         <span v-if="t.aux" class="core-aux tnum">{{ t.aux }}</span>
       </MetricTile>
@@ -170,7 +180,7 @@ const params = computed<Param[]>(() => {
 
     <!-- 第二层:次要参数(桌面 6 列单行 / 平板 3 列 / 移动 2 列,全断点整除) -->
     <div class="param-grid">
-      <div v-for="pm in params" :key="pm.label" class="param-cell" :title="pm.naTitle">
+      <div v-for="pm in params" :key="pm.label" class="param-cell" :title="pm.naTitle ?? pm.hint">
         <span class="param-label">{{ pm.label }}</span>
         <span class="param-value tnum">{{ pm.value }}</span>
       </div>
@@ -231,7 +241,8 @@ const params = computed<Param[]>(() => {
   align-items: center;
   gap: var(--sp-2);
   min-width: 0;
-  margin-bottom: var(--sp-4);
+  /* 与 Panel 标题→内容间距一致(--sp-3),三类卡片标题处理统一 */
+  margin-bottom: var(--sp-3);
 }
 .gpu-title {
   font-size: var(--title-module);
@@ -279,7 +290,7 @@ const params = computed<Param[]>(() => {
 /* 核心指标辅助行(显存占用率 %):值下方 12.5px text-3 */
 .core-aux {
   flex-basis: 100%;
-  margin-top: 2px;
+  margin-top: var(--sp-1);
   font-size: var(--fs-aux);
   color: var(--text-3);
   min-width: 0;
@@ -299,7 +310,7 @@ const params = computed<Param[]>(() => {
   font-size: var(--fs-aux);
   cursor: pointer;
   padding: var(--sp-1) 0;
-  min-height: 32px;
+  min-height: var(--ctl-h); /* 控件统一高 */
 }
 .details-toggle:hover {
   text-decoration: underline;
@@ -333,7 +344,7 @@ const params = computed<Param[]>(() => {
 .chart-caption {
   font-size: var(--fs-aux);
   color: var(--text-2);
-  margin-bottom: 4px;
+  margin-bottom: var(--sp-1);
 }
 @media (max-width: 1023px) {
   .param-grid {

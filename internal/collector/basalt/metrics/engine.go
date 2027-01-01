@@ -1,5 +1,5 @@
 // Package metrics is the pure-computation core of the Basalt collector
-// (docs/PHASE2-CONTRACT.md §4, Agent D ownership).
+// (docs/PHASE2-CONTRACT.md §4).
 //
 // It performs NO network I/O, touches NO database, and depends on no sibling
 // files of internal/collector/basalt: inputs are raw JSON bodies ([]byte) of
@@ -14,6 +14,9 @@ package metrics
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,14 +32,30 @@ type Engine struct {
 
 	// metricsSeen becomes true on the first successful OnMetrics and stays
 	// true until Reset. Online/offline transitions (OfflineSince, LastError)
-	// are owned by the collector (Agent C); the engine never fabricates them.
+	// are owned by the collector; the engine never fabricates them.
 	metricsSeen bool
 
 	status model.EngineStatus // last engine status view
 	live   model.LiveState    // last live state view
-	// lastGenerated tracks live.generated for the reset-guarded fallback
-	// rate (only used when live.tok_s is missing while generating).
+	// lastGenerated tracks live.generated for the reset-guarded cross-tick
+	// diff rate (only used when live.tok_s is missing AND the active-request
+	// identity is unchanged since the previous tick — v1.0.5R2 §2.1).
 	lastGenerated int64
+	// activeID is the canonical identity of the active-request set from the
+	// latest successful /slots ("" = never polled successfully or no active
+	// slots). It gates the live.generated cross-tick diff: the diff is only
+	// valid while the same request(s) were active across both ticks.
+	activeID string
+	// lastActiveID is the identity observed at the PREVIOUS OnMetrics tick.
+	lastActiveID string
+	// slotSampledAt is the instant of the latest successful OnSlots; the
+	// decode-slot count is only trusted while it stays within
+	// slotsFreshWindow (v1.0.5R2 §2.3). Zero = never sampled.
+	slotSampledAt time.Time
+	// slotsFreshWindow bounds the decode-slot freshness: max(3×slots
+	// interval, 4s), injected by the collector via SetSlotsInterval. The
+	// default matches the default 1s slots cadence.
+	slotsFreshWindow time.Duration
 	// lastSampleMS is the unix ms of the last OnMetrics; 0 = never sampled.
 	lastSampleMS int64
 
@@ -63,7 +82,7 @@ type Engine struct {
 	// ones are gone from the engine side and can never be recovered here.
 	lostRequests int64
 
-	// accounting latches (Phase 3): set by OnMetrics, consumed (return-and-
+	// accounting latches: set by OnMetrics, consumed (return-and-
 	// clear) by the collector's accounting layer via the Take* accessors.
 	// They make restart/reset/overflow events visible ONCE each — a gap the
 	// collector has not yet recorded cannot be re-derived later.
@@ -75,11 +94,14 @@ type Engine struct {
 // OnSlots are called; all accessors then report the "never seen" state
 // (Online=false, nil pointers, empty rings).
 func NewEngine() *Engine {
-	return &Engine{live: model.LiveState{State: model.PhaseUnavailable}}
+	return &Engine{
+		live:             model.LiveState{State: model.PhaseUnavailable},
+		slotsFreshWindow: defaultSlotsFreshWindow,
+	}
 }
 
 // ---------------------------------------------------------------------------
-// Frozen C↔D seam (contract §4): the collector's metricsEngine interface.
+// Frozen seam (contract §4): the collector's metricsEngine interface.
 // ---------------------------------------------------------------------------
 
 // OnMetrics consumes one raw /metrics body. It updates every derived view
@@ -203,13 +225,55 @@ func (e *Engine) OnSlots(body []byte, now time.Time) ([]model.RequestInfo, error
 	}
 	e.mu.Lock()
 	e.decodeSlots = &n
+	// 活动请求身份（v1.0.5R2 §2.1 差分守卫）与采样时刻（§2.3 新鲜度）：
+	// 仅解析成功时推进——/slots 失败不更新（调用方已提前返回）。
+	e.activeID = activeIdentity(active)
+	e.slotSampledAt = now
 	e.mu.Unlock()
 	return active, nil
 }
 
+// SetSlotsInterval wires the /slots polling cadence: the decode-slot
+// freshness window is max(3×interval, 4s) (v1.0.5R2 §2.3). Optional
+// injection — the collector calls it when the engine supports it (the
+// frozen engineMetrics seam stays unchanged). d <= 0 restores the default.
+func (e *Engine) SetSlotsInterval(d time.Duration) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.slotsFreshWindow = defaultSlotsFreshWindow
+	if w := 3 * d; d > 0 && w > defaultSlotsFreshWindow {
+		e.slotsFreshWindow = w
+	}
+}
+
+// defaultSlotsFreshWindow is the freshness floor when no slots interval is
+// injected (matches the default 1s slots cadence: max(3s, 4s) = 4s).
+const defaultSlotsFreshWindow = 4 * time.Second
+
+// activeIdentity builds the canonical identity of the active-request set:
+// one "<slot>@<startedMs>" part per processing slot, sorted, joined with
+// "|". Slot reuse changes `started`, completions/additions change the part
+// count — either moves the identity, which is exactly the signal the
+// live.generated cross-tick diff guard needs. "" = no active slots.
+func activeIdentity(active []model.RequestInfo) string {
+	if len(active) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(active))
+	for _, r := range active {
+		slot := -1
+		if r.SlotID != nil {
+			slot = *r.SlotID
+		}
+		parts = append(parts, strconv.Itoa(slot)+"@"+strconv.FormatInt(r.StartedAt, 10))
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "|")
+}
+
 // Status returns the latest engine status view. Online is false until the
 // first successful /metrics poll; OfflineSince / LastError are owned by the
-// collector (Agent C) and are passed through untouched.
+// collector and are passed through untouched.
 func (e *Engine) Status() model.EngineStatus {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -222,7 +286,9 @@ func (e *Engine) Status() model.EngineStatus {
 //     idle/unloaded/asleep→completed (online-but-idle), anything else /
 //     never sampled → unavailable.
 //   - DecodeTokS: live.tok_s when reported; 0 when online but idle (user
-//     rule G: idle = 0 tok/s); nil when nothing was ever sampled.
+//     rule G: idle = 0 tok/s); nil when generating/queued without a speed
+//     sample or when nothing was ever sampled (v1.0.5R2 §2.2 八态语义：
+//     零填充仅「在线确认空闲」触发，缺速度一律 nil → 前端 —).
 //   - PrefillTokS: live.prefill_tok_s_mean (new-read-token accounting,
 //     §3-16); nil when the engine does not report it — never 0.
 //   - Queued: live.queued; nil when not reported.
@@ -275,6 +341,10 @@ func (e *Engine) Reset() {
 	e.status = model.EngineStatus{}
 	e.live = model.LiveState{State: model.PhaseUnavailable}
 	e.lastGenerated = 0
+	e.activeID = ""
+	e.lastActiveID = ""
+	e.slotSampledAt = time.Time{}
+	e.slotsFreshWindow = defaultSlotsFreshWindow
 	e.lastSampleMS = 0
 	e.counters = counterSet{}
 	e.tp = throughputRing{}
@@ -375,8 +445,8 @@ func (e *Engine) CounterBaselines() (requests, prompt, reused, written *float64)
 }
 
 // CounterTotals6 returns all six cumulative totals as last observed by the
-// engine (nil = the field was never reported — null semantics). Phase 3.5
-// channel A (basalt/channela.go) feeds these into storage.ApplyChannelADelta,
+// engine (nil = the field was never reported — null semantics). Channel A
+// (basalt/channela.go) feeds these into storage.ApplyChannelADelta,
 // which owns the checkpoint baseline / delta / gap ledger. Extends
 // CounterBaselines with the two timing counters (prompt_ms / decode_ms) that
 // drive the aggregate throughput fields; the same reset-safe baselines.
@@ -497,6 +567,14 @@ func (e *Engine) updateStatusLocked(doc metricsDoc, now time.Time) {
 
 // updateLiveLocked maps the live section and appends exactly one throughput
 // ring point per tick (real timestamp, no interpolation — rule A/G).
+//
+// 三口径（v1.0.5R2 §2 口径统一，注释与实现一致）：
+//   - 环点（throughputRing）：生成吞吐率（全局多槽合计）+ 预填充吞吐率；
+//     无活动解码（空闲/仅预填充）→ decode = nil（gap，图表断线，不画 0）；
+//   - live/KPI：生成吞吐率 = 同一原始采样；在线确认空闲 → 0（rule G，
+//     标签 空闲）；其余缺速度一律 nil（→ 前端 —，绝不伪装 0）；
+//   - 活动请求表（逐行生成速率）= /slots 每槽 tok_s（slots.go），与本处
+//     全局口径互不填充。
 func (e *Engine) updateLiveLocked(doc metricsDoc, now time.Time) {
 	ls := model.LiveState{State: model.PhaseUnavailable}
 	var prefill *float64
@@ -510,75 +588,53 @@ func (e *Engine) updateLiveLocked(doc metricsDoc, now time.Time) {
 		// when the engine does not report it — never 0 (degradation §3-17).
 		prefill = doc.Live.PrefillTokS
 	}
-	// 完成时采样回退（decode 与 prefill 共用前提）：仅当引擎**正在生成**时，
-	// 最新已完成请求的自身速率才是合理的补样——空闲时补样会让吞吐环每 tick
-	// 写入同一个过期速率（图表平线），故空闲走 case 4（idle → 0）。
-	generating := doc.Live != nil &&
-		(ls.State == model.PhaseDecoding || ls.State == model.PhasePrefill)
-
-	// Input-speed fallback (§3-9): when live.prefill_tok_s_mean is absent,
-	// the newest COMPLETED request's input speed (prompt − reused) /
-	// (prompt_ms/1000) is the documented completion-time sample. Absent
-	// everywhere → stays nil (never 0).
-	if prefill == nil && generating && len(doc.Requests) > 0 {
-		r := &doc.Requests[0]
-		if r.PromptTokens != nil && r.Reused != nil && r.PromptMS != nil {
-			if rate, ok := PrefillRate(*r.PromptTokens, *r.Reused, *r.PromptMS); ok {
-				v := rate
-				prefill = &v
-			}
-		}
-	}
+	// 预填充吞吐率权威源 = live.prefill_tok_s_mean（§3-16 新读 Token 口径），
+	// 缺失 → nil（绝不 0）。历史完成请求的 requests[].prompt_ms 回退已删除
+	// （v1.0.5R2 §2.1）：旧快新慢场景会用过期请求的速度填充当前值。
 	ls.PrefillTokS = prefill
 	e.live = ls
 
-	// Decode rate raw sample, in priority order (v1.0.3 §3 口径统一：live
-	// decode = 最新原始采样——引擎 2s 窗口聚合，引擎侧已平滑，不再叠加
-	// 展示层 Smoothed 覆盖):
-	//  1. live.tok_s — the engine's own 2s-window aggregate (§3-15). This is
-	//     THE source. Totals diffs are FORBIDDEN for real-time speed: totals
-	//     only step at request completion (§2 计数器更新时机), which would
-	//     draw false peaks / plateaus (rule A).
-	//  2. fallback: reset-guarded diff of live.generated across ticks when
-	//     tok_s is missing while the engine is generating. live.generated is
-	//     a per-request counter that zeroes at each request start (§3-10),
-	//     so any decrease is a reset → skip that tick, never negative.
-	//  3. fallback: the most recent COMPLETED request's decode_tok_s — a
-	//     completion-time raw sample (contract §4 原始采样), never a
-	//     real-time fabrication.
+	// 生成吞吐率（全局多槽合计）原始采样优先级（v1.0.5R2 §2.1）：
+	//  1. live.tok_s — 引擎 2s 窗口聚合（§3-15），唯一权威实时源。totals
+	//     差分被禁止用于实时速度：totals 只在请求完成时跳变（§2 计数器更新
+	//     时机），会画出假峰/平线（rule A）。
+	//  2. live.generated 跨 tick 差分 — 仅当活跃请求身份上一 tick 与当前
+	//     tick 相同才差分（身份取 /slots 活动列表，缺失时回退 requests[]
+	//     当前请求 id；身份未知或变化 → 跳过该 tick）。live.generated 是
+	//     被跟踪请求的计数器，每个请求开始归零（§3-10）：下降 = reset 守卫
+	//     跳过，绝不负值。历史完成请求的 requests[].decode_tok_s 回退已删除
+	//     （旧快新慢场景会显示错速）。
+	//  3. 否则 nil（→ 前端 —）。
 	var decode *float64
 	switch {
 	case doc.Live != nil && doc.Live.TokS != nil:
 		v := *doc.Live.TokS
 		decode = &v
-	case doc.Live != nil && doc.Live.Generated != nil && e.lastSampleMS > 0 && *doc.Live.Generated > 0:
+	case doc.Live != nil && doc.Live.Generated != nil && e.lastSampleMS > 0 && *doc.Live.Generated > 0 &&
+		e.identityStableLocked(doc):
 		dt := now.Sub(time.UnixMilli(e.lastSampleMS))
 		if rate, ok := SampleRate(float64(e.lastGenerated), float64(*doc.Live.Generated), dt); ok {
 			decode = &rate
 		}
 	}
-	// Completion-time sample (case 3): the newest completed request's own
-	// decode_tok_s. Applies only while generating (see generating 注释)——
-	// 空闲时不补样。
-	if decode == nil && generating && len(doc.Requests) > 0 && doc.Requests[0].DecodeTokS != nil {
-		v := *doc.Requests[0].DecodeTokS
-		decode = &v
-	}
 	if doc.Live != nil && doc.Live.Generated != nil {
 		e.lastGenerated = *doc.Live.Generated
 	}
+	// 身份锚点推进到本 tick（差分守卫比较的是上一 tick 与本 tick 的身份）。
+	e.lastActiveID = e.currentActiveIDLocked(doc)
 	// v1.0.3 §2 环点 gap 规则（用户实机反馈：空闲时线断掉，不画 0）：
-	// 有活动解码槽位 → 环点 decode = 最新真实采样；无解码槽位（空闲或仅
-	// 预填充）→ 环点 decode = nil（gap，图表断线）；prefill 有值照填。
-	// 旧 case4「在线空闲→0」只作用于 live 状态（KPI），不再写入环。
+	// 有活动解码 → 环点 decode = 最新真实采样；无活动解码（空闲或仅预填充）
+	// → 环点 decode = nil（gap，图表断线）；prefill 有值照填。
+	// 「在线空闲→0」只作用于 live 状态（KPI），不再写入环。
 	ringDecode := decode
-	if !e.hasDecodeActivityLocked(doc, ls) {
+	if !e.hasDecodeActivityLocked(doc, ls, decode, now) {
 		ringDecode = nil
 	}
-	// live/KPI 口径（§5 状态语义）：在线确认空闲 → 0（rule G，标签 空闲）；
+	// live/KPI 口径（v1.0.5R2 §2.2 八态语义）：零填充**仅**「在线确认空闲」
+	// 触发（rule G，标签 空闲）；正在生成/排队但速度暂缺 → nil（—）；
 	// 数据缺失（无 live 段）→ nil（绝不伪装空闲）。unavailable ≠ 空闲。
 	liveDecode := decode
-	if liveDecode == nil && doc.Live != nil && e.metricsSeen {
+	if liveDecode == nil && doc.Live != nil && ls.State == model.PhaseCompleted {
 		liveDecode = model.F64(0)
 	}
 	e.live.DecodeTokS = liveDecode
@@ -587,14 +643,47 @@ func (e *Engine) updateLiveLocked(doc metricsDoc, now time.Time) {
 	e.lastSampleMS = now.UnixMilli()
 }
 
-// hasDecodeActivityLocked reports whether any decode slot is active — the
-// ring gap rule's authority (v1.0.3 §2/§4). Priority: the /slots decode-slot
-// count (counted from the slot/request list, §4); when /slots has never been
-// polled successfully the engine's own live section decides — state decoding
-// (live.state="generating") with a non-prefill phase counts as decode
-// activity, everything else (idle/reading/loading, or prefill-only) does not.
-func (e *Engine) hasDecodeActivityLocked(doc metricsDoc, ls model.LiveState) bool {
-	if e.decodeSlots != nil {
+// currentActiveIDLocked returns the active-request identity available at
+// this tick: the /slots active-set identity when /slots has been polled
+// successfully, otherwise the newest completed request id from requests[]
+// ("done:<id>" — a completion moves it, a stable ring means a stable active
+// set). "" = unknown (never polled / nothing observed) — the diff guard then
+// skips the tick (v1.0.5R2 §2.1).
+func (e *Engine) currentActiveIDLocked(doc metricsDoc) string {
+	if e.activeID != "" {
+		return e.activeID
+	}
+	if len(doc.Requests) > 0 && doc.Requests[0].ID != "" {
+		return "done:" + doc.Requests[0].ID
+	}
+	return ""
+}
+
+// identityStableLocked reports whether the active-request identity is known
+// AND unchanged since the previous OnMetrics tick — the precondition of the
+// live.generated cross-tick diff (v1.0.5R2 §2.1): a changed/unknown identity
+// means a request started or completed in between, so the two generated
+// observations may belong to different requests and the diff is skipped.
+func (e *Engine) identityStableLocked(doc metricsDoc) bool {
+	id := e.currentActiveIDLocked(doc)
+	return id != "" && id == e.lastActiveID
+}
+
+// hasDecodeActivityLocked reports whether decode activity exists — the ring
+// gap rule's authority (v1.0.3 §2/§4, v1.0.5R2 §2.3). Judgment order:
+//
+//  1. 安全条款：存在有效 decode 采样（>0）→ 活动判定为真。/slots 误报 0
+//     不得长期压制曲线（引擎真实速度采样是更强的证据）。
+//  2. /slots 解码槽位计数，仅当 slotSampledAt 在新鲜窗口内
+//     （≤ max(3×slots 间隔, 4s)）；/slots 失败不更新采样时刻。
+//  3. 采样过期/从未 → 回退引擎 live 自报判定：state=generating 且
+//     phase≠prefill 记为活动；其余（idle/reading/loading、仅预填充）不记。
+func (e *Engine) hasDecodeActivityLocked(doc metricsDoc, ls model.LiveState, decode *float64, now time.Time) bool {
+	if decode != nil && *decode > 0 {
+		return true
+	}
+	if e.decodeSlots != nil && !e.slotSampledAt.IsZero() &&
+		now.Sub(e.slotSampledAt) <= e.slotsFreshWindow {
 		return *e.decodeSlots > 0
 	}
 	if ls.State != model.PhaseDecoding {

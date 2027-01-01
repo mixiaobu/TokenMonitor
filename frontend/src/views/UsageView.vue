@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// 用量页(v1.0.3 精简):日期筛选 → 统计摘要 → 用量趋势 → 明细(每日统计/请求记录)。
+// 用量页:日期筛选 → 统计摘要 → 用量趋势 → 明细(每日统计/请求记录)。
 // 无其他常驻面板(引擎累计对比/今日小时趋势已移除)。数据全部来自契约 usage 端点,
 // 前端只渲染不重算。单一「用量趋势」粒度由后端按范围自动决定
 // (today/yesterday/custom≤2 天→hour;7d/30d/custom 多日→day),范围统一作用于
 // 摘要/趋势/每日统计/请求记录。
-// 实时刷新(契约 v1.0.2 §2/§3):SSE usage_updated 事件驱动,七类更新——
+// 实时刷新:SSE usage_updated 事件驱动,七类更新——
 // 强制类(②清理失效 ③漏帧校准 ④SSE重连 ⑤服务端重启 ⑥自然日切换 ⑦回前台校准):
 //   无论第几页/何种排序,重取当前查询条件的有效数据(保留日期筛选/排序/分页);
 //   触发前取消待合并增量窗口(校准与增量去重),校准期间到达的事件缓冲,
@@ -39,6 +39,7 @@ import type {
 import UsageRangeControl from './usage/UsageRangeControl.vue'
 import UsageSummaryBar from './usage/UsageSummaryBar.vue'
 import UsageTrendChart from './usage/UsageTrendChart.vue'
+import type { UsageTrendMetric } from './usage/usageTrendOption'
 import UsageDailyTable from './usage/UsageDailyTable.vue'
 import UsageRequestsTable from './usage/UsageRequestsTable.vue'
 import { presetRangeFor } from '@/utils/daybound'
@@ -75,6 +76,8 @@ const query = ref<UsageQuery>({ range: 'today' })
 const summary = ref<UsageSummary | null>(null)
 const summaryLoading = ref(false)
 const summaryError = ref<string | null>(null)
+/** 权威统计查询失败(usage/summary aggregates_ok=false):摘要数字不可信,显示「暂不可用」。 */
+const summaryUntrusted = ref(false)
 
 const trendPoints = ref<TrendPoint[]>([])
 const trendGranularity = ref('')
@@ -90,9 +93,11 @@ async function loadSummary(): Promise<void> {
     const res = await getUsageSummary(query.value)
     if (my !== summarySeq || viewDisposed) return
     summary.value = res.summary
+    summaryUntrusted.value = res.aggregates_ok === false
   } catch (e) {
     if (my !== summarySeq || viewDisposed) return
     summary.value = null
+    summaryUntrusted.value = false
     summaryError.value = e instanceof ApiError ? e.message : '网络请求失败,请稍后重试'
   } finally {
     if (my === summarySeq && !viewDisposed) summaryLoading.value = false
@@ -177,7 +182,7 @@ function triggerStatus(): void {
 }
 
 // ---------------------------------------------------------------------------
-// 事件驱动刷新(契约 v1.0.2 §2/§3):七类更新 → 增量/强制两条路径。
+// 事件驱动刷新(契约 §2/§3):七类更新 → 增量/强制两条路径。
 //
 // ①普通增量:合并窗口(带最大等待:首事件定截止,后续事件只合并内容不推迟)+
 //   三态失效缓冲(全量粘滞/日期并集/historyChanged 取或)+ 聚合标志门控(契约 §2)。
@@ -262,7 +267,7 @@ function forceDetailTokens(): void {
  * 强制校准(③④⑤⑥⑦;契约 §3):取消待合并增量窗口并取走缓冲
  * (校准前事件由本次全量重取接管),重取当前查询条件的全部资源(含聚合——
  * 真校准场景聚合大概率已变,不做门控);明细表发强制信号。
- * ②清理不走本函数(lead 裁定②):明细无条件强制,聚合仍经缓冲+门控,
+ * ②清理不走本函数(裁定②):明细无条件强制,聚合仍经缓冲+门控,
  * 避免 requests-only 清理重取 summary/trend/status。
  */
 function forcedRefresh(): void {
@@ -425,6 +430,22 @@ const granularityHint = computed(() => {
 })
 
 // ---------------------------------------------------------------------------
+// 用量趋势指标切换(紧凑切换):全部(输入+输出堆叠)/输入/输出/缓存复用。
+// 缓存复用为输入子集,不重复计入总量/堆叠;单指标纵轴自适应(option 内不设 min/max)。
+// ---------------------------------------------------------------------------
+const TREND_METRIC_OPTIONS = [
+  { label: '全部', value: 'all' },
+  { label: '输入', value: 'input' },
+  { label: '输出', value: 'output' },
+  { label: '缓存复用', value: 'cached' },
+] as const
+const trendMetric = ref<UsageTrendMetric>('all')
+
+function onTrendMetric(v: string | number): void {
+  if (v === 'all' || v === 'input' || v === 'output' || v === 'cached') trendMetric.value = v
+}
+
+// ---------------------------------------------------------------------------
 // 明细分段切换(宽度不足时 Panel 头部自动换行独立成行;移动 block 均分)
 // ---------------------------------------------------------------------------
 const DETAIL_TABS = [
@@ -459,6 +480,7 @@ void loadStatus()
       :loading="summaryLoading"
       :error="summaryError"
       :single-day="isSingleDay"
+      :untrusted="summaryUntrusted"
       :overview-completeness="engineStore.usageCompleteness"
       :overview-started-at="engineStore.usageStartedAt"
       :overview-gaps="engineStore.todayGaps"
@@ -467,6 +489,13 @@ void loadStatus()
 
     <Panel title="用量趋势" class="block-panel">
       <template #actions>
+        <SegmentedControl
+          class="metric-ctrl"
+          :options="TREND_METRIC_OPTIONS"
+          :model-value="trendMetric"
+          aria-label="用量指标"
+          @update:model-value="onTrendMetric"
+        />
         <span v-if="granularityHint" class="head-hint">{{ granularityHint }}</span>
       </template>
       <div v-if="trendError" class="block-error">
@@ -478,6 +507,7 @@ void loadStatus()
         :points="trendPoints"
         :granularity="trendGranularity"
         :loading="trendLoading"
+        :metric="trendMetric"
       />
     </Panel>
 
@@ -527,6 +557,11 @@ void loadStatus()
   font-size: 12px;
   color: var(--text-3);
   white-space: nowrap;
+}
+
+/* 指标切换紧凑控件:移动端触控高由 SegmentedControl 契约保证 */
+.metric-ctrl {
+  min-width: 0;
 }
 
 .block-error {

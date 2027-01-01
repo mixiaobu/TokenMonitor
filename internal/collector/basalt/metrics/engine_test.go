@@ -309,7 +309,9 @@ func TestMalformedMetricsJSON(t *testing.T) {
 
 // TestEngineMathAcceptance is the mandated end-to-end acceptance:
 // cumulative 1000 → 1150 over 1.5s renders as 100 tok/s (NOT 150), via the
-// reset-guarded live.generated fallback when live.tok_s is absent.
+// reset-guarded live.generated cross-tick diff when live.tok_s is absent.
+// v1.0.5R2 §2.1: the diff requires a stable active-request identity — the
+// fixture carries a stable completed-request id (requests[0]) as identity.
 func TestEngineMathAcceptance(t *testing.T) {
 	e := NewEngine()
 	t1, t2 := testNow, testNow.Add(1500*time.Millisecond)
@@ -317,7 +319,8 @@ func TestEngineMathAcceptance(t *testing.T) {
 		return []byte(fmt.Sprintf(`{
           "engine":{"model":"test-model","commit":"abc123"},
           "live":{"state":"generating","generated":%d,"tok_s":null},
-          "requests":[],
+          "requests":[{"id":"r_0001","slot":0,"time":1767268700,"duration_s":1,"finish":"stop",
+                       "prompt_tokens":100,"reused":0,"output_tokens":88,"decode_tok_s":88}],
           "totals":{"since":1000,"requests":0},
           "started":1767268000
         }`, gen))
@@ -340,6 +343,194 @@ func TestEngineMathAcceptance(t *testing.T) {
 	}
 	if last.TS != t2.UnixMilli() {
 		t.Fatalf("point timestamp = %d, want real sample time", last.TS)
+	}
+}
+
+// TestDiffIdentityFromSlots v1.0.5R2 §2.1: the diff guard takes identity
+// from the /slots active list. A STABLE active set across ticks → diff
+// valid; the set CHANGING (slot reused by a new request → new started) →
+// the diff tick is skipped (nil), never a cross-request false rate.
+func TestDiffIdentityFromSlots(t *testing.T) {
+	e := NewEngine()
+	metrics := func(gen int) []byte {
+		return []byte(fmt.Sprintf(`{
+          "engine":{"model":"test-model","commit":"abc123"},
+          "live":{"state":"generating","generated":%d,"tok_s":null},
+          "requests":[],
+          "totals":{"since":1000,"requests":0},
+          "started":1767268000
+        }`, gen))
+	}
+	slots := func(started float64) []byte {
+		return []byte(fmt.Sprintf(`[
+          {"id":0,"is_processing":true,"state":"decoding","tok_s":null,"generated":0,"started":%v}
+        ]`, started))
+	}
+	// Stable identity: same slot+started across both ticks → diff applies.
+	if _, err := e.OnSlots(slots(1767268700), testNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.OnMetrics(metrics(1000), testNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.OnMetrics(metrics(1150), testNow.Add(1500*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	pts := e.Throughput()
+	if pts[1].DecodeTokS == nil || *pts[1].DecodeTokS != 100 {
+		t.Fatalf("stable identity: decode = %v, want 100 (diff applies)", pts[1].DecodeTokS)
+	}
+	// Identity changes (slot reused by a new request → new started): the
+	// diff tick is skipped even though generated grew.
+	e2 := NewEngine()
+	if _, err := e2.OnSlots(slots(1767268700), testNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e2.OnMetrics(metrics(1000), testNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e2.OnSlots(slots(1767268710), testNow.Add(500*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e2.OnMetrics(metrics(1400), testNow.Add(1500*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	pts = e2.Throughput()
+	if pts[1].DecodeTokS != nil {
+		t.Fatalf("changed identity: decode = %v, want nil (diff skipped, never cross-request)", *pts[1].DecodeTokS)
+	}
+}
+
+// TestDiffIdentityUnknownSkips v1.0.5R2 §2.1: identity unknown (no /slots,
+// no requests[]) → the diff never applies; generating without tok_s renders
+// nil (first frame / unknown identity), never a fabricated rate.
+func TestDiffIdentityUnknownSkips(t *testing.T) {
+	e := NewEngine()
+	body := func(gen int) []byte {
+		return []byte(fmt.Sprintf(`{
+          "engine":{"model":"test-model","commit":"abc123"},
+          "live":{"state":"generating","generated":%d,"tok_s":null},
+          "requests":[],
+          "totals":{"since":1000,"requests":0},
+          "started":1767268000
+        }`, gen))
+	}
+	if _, _, err := e.OnMetrics(body(1000), testNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.OnMetrics(body(1150), testNow.Add(1500*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	pts := e.Throughput()
+	if pts[1].DecodeTokS != nil {
+		t.Fatalf("unknown identity: decode = %v, want nil (diff skipped)", *pts[1].DecodeTokS)
+	}
+}
+
+// TestOldFastNewSlowTransition v1.0.5R2 §2.1/§2.6：旧请求高速、新请求低速。
+// 旧请求稳定生成（+1500/1.5s → 差分 1000 tok/s）→ 新请求接管槽位（身份
+// 变化 + generated 归零）→ 过渡 tick 跳过（nil，旧高速不得泄漏）→ 新请求
+// 稳定（+150/1.5s → 100 tok/s，真实新速度）。首帧无基线 → nil。
+func TestOldFastNewSlowTransition(t *testing.T) {
+	e := NewEngine()
+	metrics := func(gen int) []byte {
+		return []byte(fmt.Sprintf(`{
+          "engine":{"model":"test-model","commit":"abc123"},
+          "live":{"state":"generating","generated":%d,"tok_s":null},
+          "requests":[],
+          "totals":{"since":1000,"requests":0},
+          "started":1767268000
+        }`, gen))
+	}
+	slots := func(started float64) []byte {
+		return []byte(fmt.Sprintf(`[
+          {"id":0,"is_processing":true,"state":"decoding","tok_s":null,"generated":0,"started":%v}
+        ]`, started))
+	}
+	// 旧请求占槽（started=100）。
+	if _, err := e.OnSlots(slots(100), testNow); err != nil {
+		t.Fatal(err)
+	}
+	// 首帧：无基线 → nil（生成首帧无速度）。
+	if _, _, err := e.OnMetrics(metrics(1000), testNow); err != nil {
+		t.Fatal(err)
+	}
+	// 旧请求稳定 tick：+1500/1.5s → 1000 tok/s（旧高速）。
+	if _, _, err := e.OnMetrics(metrics(2500), testNow.Add(1500*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	// 新请求接管槽位（started=200 → 身份变化）。
+	if _, err := e.OnSlots(slots(200), testNow.Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// 过渡 tick：身份变化（且 generated 2500→100 重置）→ 跳过 → nil。
+	if _, _, err := e.OnMetrics(metrics(100), testNow.Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// 新请求稳定 tick：+150/1.5s → 100 tok/s（真实新速度）。
+	if _, _, err := e.OnMetrics(metrics(250), testNow.Add(4500*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	pts := e.Throughput()
+	if len(pts) != 4 {
+		t.Fatalf("ring points = %d, want 4", len(pts))
+	}
+	want := []*float64{nil, model.F64(1000), nil, model.F64(100)}
+	for i, w := range want {
+		got := pts[i].DecodeTokS
+		if (w == nil) != (got == nil) {
+			t.Fatalf("point %d decode = %v, want %v", i, got, w)
+		}
+		if w != nil && *got != *w {
+			t.Fatalf("point %d decode = %v, want %v", i, *got, *w)
+		}
+	}
+}
+
+// TestSlotsLaterThanMetrics v1.0.5R2 §2.6：/slots 晚于 metrics 到达。
+// 首 tick 身份只能取 requests[] 回退（done:r_0001）；/slots 首次到达后
+// 身份源切换（done:* → 槽位身份）——跨源切换 tick 保守跳过（nil），
+// 此后槽位身份稳定 → 差分恢复。
+func TestSlotsLaterThanMetrics(t *testing.T) {
+	e := NewEngine()
+	metrics := func(gen int) []byte {
+		return []byte(fmt.Sprintf(`{
+          "engine":{"model":"test-model","commit":"abc123"},
+          "live":{"state":"generating","generated":%d,"tok_s":null},
+          "requests":[{"id":"r_0001","slot":0,"time":1767268700,"duration_s":1,"finish":"stop",
+                       "prompt_tokens":100,"reused":0,"output_tokens":88}],
+          "totals":{"since":1000,"requests":0},
+          "started":1767268000
+        }`, gen))
+	}
+	// metrics 先行（/slots 尚未轮询）：身份 = done:r_0001。
+	if _, _, err := e.OnMetrics(metrics(1000), testNow); err != nil {
+		t.Fatal(err)
+	}
+	// /slots 晚到：activeID = 槽位身份。
+	slots := []byte(`[
+      {"id":0,"is_processing":true,"state":"decoding","tok_s":null,"generated":0,"started":1767268700}
+    ]`)
+	if _, err := e.OnSlots(slots, testNow.Add(500*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	// 跨源切换 tick：身份源变化 → 保守跳过 → nil。
+	if _, _, err := e.OnMetrics(metrics(1150), testNow.Add(1500*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	// 槽位身份稳定 → 差分恢复：+150/1.5s → 100 tok/s。
+	if _, _, err := e.OnMetrics(metrics(1300), testNow.Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	pts := e.Throughput()
+	if len(pts) != 3 {
+		t.Fatalf("ring points = %d, want 3", len(pts))
+	}
+	if pts[1].DecodeTokS != nil {
+		t.Fatalf("cross-source tick decode = %v, want nil (conservative skip)", *pts[1].DecodeTokS)
+	}
+	if pts[2].DecodeTokS == nil || *pts[2].DecodeTokS != 100 {
+		t.Fatalf("post-switch tick decode = %v, want 100 (diff restored)", pts[2].DecodeTokS)
 	}
 }
 
@@ -369,10 +560,56 @@ func TestEnginePrefersEngineTokSOverEverything(t *testing.T) {
 	}
 }
 
-func TestEngineCompletionTimeDecodeSample(t *testing.T) {
-	// requests[].decode_tok_s is a completion-time raw sample: used when the
-	// engine is GENERATING but no real-time sample exists. Idle must NOT reuse
-	// it (otherwise the ring holds one stale rate forever → flat chart line).
+// TestScopeGlobalVersusPerSlot v1.0.5R2 §2.4 范围口径（三并发）：
+//   - 生成吞吐率（全局多槽合计）= live.tok_s（引擎全局聚合原样透传）
+//     = 各槽 tok_s 之和（100+80+60=240）——KPI 与环点同源；
+//   - 生成速率（单请求）= /slots 每槽自身 tok_s——活动请求表逐行携带，
+//     绝不显示全局值。
+func TestScopeGlobalVersusPerSlot(t *testing.T) {
+	e := NewEngine()
+	body := []byte(`{
+      "engine":{"model":"test-model","commit":"abc123"},
+      "live":{"state":"generating","tok_s":240},
+      "requests":[],
+      "totals":{"since":1000,"requests":0},
+      "started":1767268000
+    }`)
+	if _, _, err := e.OnMetrics(body, testNow); err != nil {
+		t.Fatal(err)
+	}
+	slots := []byte(`[
+      {"id":0,"is_processing":true,"state":"decoding","tok_s":100,"generated":50,"started":1767268700},
+      {"id":1,"is_processing":true,"state":"decoding","tok_s":80,"generated":40,"started":1767268701},
+      {"id":2,"is_processing":true,"state":"decoding","tok_s":60,"generated":30,"started":1767268702}
+    ]`)
+	active, err := e.OnSlots(slots, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 单请求口径：逐行 = 各自槽位 tok_s（全局值 240 不得出现）。
+	want := []float64{100, 80, 60}
+	if len(active) != len(want) {
+		t.Fatalf("active = %d, want %d", len(active), len(want))
+	}
+	for i, ri := range active {
+		if ri.DecodeTokS == nil || *ri.DecodeTokS != want[i] {
+			t.Fatalf("row %d decode = %v, want %v (per-slot, never the global)", i, ri.DecodeTokS, want[i])
+		}
+	}
+	// 全局口径：live.tok_s = 各槽和（引擎全局聚合），KPI 与环点同源。
+	if lv := e.Live(); lv.DecodeTokS == nil || *lv.DecodeTokS != 240 {
+		t.Fatalf("global decode = %v, want 240 (sum of slots)", lv.DecodeTokS)
+	}
+	if pts := e.Throughput(); pts[0].DecodeTokS == nil || *pts[0].DecodeTokS != 240 {
+		t.Fatalf("ring decode = %v, want 240 (global, KPI 同源)", pts[0].DecodeTokS)
+	}
+}
+
+// TestCompletionSampleNoLongerFillsRealtime v1.0.5R2 §2.1: the newest
+// COMPLETED request's decode_tok_s no longer fills the current generation
+// rate — an old-fast/new-slow handover must not show the old request's
+// speed. Generating without a real-time sample → nil (—), ring gap.
+func TestCompletionSampleNoLongerFillsRealtime(t *testing.T) {
 	e := NewEngine()
 	body := []byte(`{
       "engine":{"model":"test-model","commit":"abc123"},
@@ -386,8 +623,11 @@ func TestEngineCompletionTimeDecodeSample(t *testing.T) {
 		t.Fatal(err)
 	}
 	pts := e.Throughput()
-	if len(pts) != 1 || pts[0].DecodeTokS == nil || *pts[0].DecodeTokS != 88 {
-		t.Fatalf("completion-time decode sample = %+v", pts)
+	if len(pts) != 1 || pts[0].DecodeTokS != nil {
+		t.Fatalf("completion-time sample must not fill the ring, got %+v", pts)
+	}
+	if lv := e.Live(); lv.DecodeTokS != nil {
+		t.Fatalf("generating without speed: live decode = %v, want nil (—, not the stale 88)", *lv.DecodeTokS)
 	}
 }
 
@@ -439,8 +679,9 @@ func TestPrefillRateFormula(t *testing.T) {
 	if rate, ok := PrefillRate(100, 500, 1000); !ok || rate != 0 {
 		t.Fatalf("PrefillRate(100,500,1000) = %v,%v want 0,true (clamped)", rate, ok)
 	}
-	// Engine-level fallback: prefill_tok_s_mean absent → newest completed
-	// request's input speed feeds the live/ring prefill sample.
+	// v1.0.5R2 §2.1: the requests[] completion-time prefill fallback is
+	// REMOVED — prefill authority is live.prefill_tok_s_mean alone; absent
+	// → nil even when the newest completed request carries prompt_ms data.
 	e := NewEngine()
 	body := []byte(`{
       "engine":{"model":"test-model","commit":"abc123"},
@@ -454,12 +695,11 @@ func TestPrefillRateFormula(t *testing.T) {
 		t.Fatal(err)
 	}
 	lv := e.Live()
-	if lv.PrefillTokS == nil || !approx(*lv.PrefillTokS, 1200) {
-		t.Fatalf("Live().PrefillTokS = %v, want 1200 via §3-9 fallback", lv.PrefillTokS)
+	if lv.PrefillTokS != nil {
+		t.Fatalf("Live().PrefillTokS = %v, want nil (completion fallback removed)", *lv.PrefillTokS)
 	}
-	pts := e.Throughput()
-	if pts[0].PrefillTokS == nil || !approx(*pts[0].PrefillTokS, 1200) {
-		t.Fatalf("ring prefill = %v, want 1200", pts[0].PrefillTokS)
+	if pts := e.Throughput(); pts[0].PrefillTokS != nil {
+		t.Fatalf("ring prefill = %v, want nil (completion fallback removed)", *pts[0].PrefillTokS)
 	}
 }
 

@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// MiniTrend — 系统页内嵌单指标趋势图(§5.2/§5.3/§5.4 精修):
-// 180px 直折线图(animation:false),时间窗口由父级控制(同一分区多图表共用一组
-// 5m/15m/1h SegmentedControl),REST 历史 + SSE 实时追加(use-metric-buffer;
-// 缺口断线、不补 0,§D9)。序列身份键 uuid 优先(重枚举清缓冲,§D4)。
-// option 为依赖主题色板的 computed → 换肤自动重传 TrendChart(§3)。
+// MiniTrend — 系统页内嵌单指标趋势图:
+// 直折线图(animation:false,高度 --chart-mini-h 统一),时间窗口由父级控制(同一分区
+// 多图表共用一组时间范围 SegmentedControl),REST 历史 + SSE 实时追加(use-metric-buffer;
+// 缺口断线、不补 0)。序列身份键 uuid 优先(重枚举清缓冲,不混串)。
+// option 为依赖主题色板的 computed → 换肤自动重传 TrendChart。
 import { computed, onMounted, toRef, watch } from 'vue'
 import TrendChart from '@/components/ui/TrendChart.vue'
 import { useChartTheme } from '@/composables/useChartTheme'
@@ -30,7 +30,7 @@ const palette = useChartTheme()
 const metricRef = toRef(props, 'metric')
 const winRef = toRef(props, 'win')
 const gpuRef = computed(() => (props.metric.startsWith('gpu_') ? props.gpuIndex : undefined))
-/** 序列身份键:同 index 换 UUID(重枚举)也算新序列 → 清缓冲不混串(§D4)。 */
+/** 序列身份键:同 index 换 UUID(重枚举)也算新序列 → 清缓冲不混串。 */
 const gpuKeyRef = computed(() => {
   if (!props.metric.startsWith('gpu_')) return 'none'
   const g = props.system.gpus.find((x) => x.index === props.gpuIndex)
@@ -72,7 +72,7 @@ const option = computed(() =>
       {{ error }}
       <button type="button" class="btn btn-secondary" @click="reload">重试</button>
     </p>
-    <TrendChart :option="option" :loading="loading" height="180px" />
+    <TrendChart :option="option" :loading="loading" height="var(--chart-mini-h)" />
   </div>
 </template>
 

@@ -26,7 +26,7 @@ const (
 	tooltipKeepRunes     = 17
 )
 
-// FormatTooltip 按任务书 §四 规则生成悬停提示文案(多行,\n 分隔):
+// FormatTooltip 生成悬停提示文案(多行,\n 分隔):
 //   - 引擎离线:     TokenMonitor / 引擎离线 / 今日用量 {y}
 //   - 在线生成中:   TokenMonitor / {模型} / 生成吞吐 {x} tok/s · 并发 {r}/{t} / 今日用量 {y}
 //   - 在线仅预填充: 第三行为 预填充 {x} tok/s · 并发 {r}/{t}

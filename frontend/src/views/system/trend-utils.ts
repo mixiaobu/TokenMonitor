@@ -14,9 +14,7 @@ export const WINDOW_MS: Record<TrendWindow, number> = {
   '1h': 60 * 60_000,
 }
 
-// 窗口分段标签用紧凑记法(5m/15m/1h):各分区头部控件窄,移动 320px 视口也单行放下;
-// HistoryPanel 移除后本常量为分区内嵌图表唯一窗口控件来源。
-// v1.0.5 契约 §9:时间选择文案与概览统一为「5 分钟/15 分钟/1 小时」(值不变)。
+// 时间范围选项:文案与概览页统一为「5 分钟/15 分钟/1 小时」(值 5m/15m/1h 不变)。
 export const WINDOW_OPTIONS: { value: TrendWindow; label: string }[] = [
   { value: '5m', label: '5 分钟' },
   { value: '15m', label: '15 分钟' },
@@ -51,9 +49,9 @@ export interface TrendOptionConfig {
   name: string
   /** 折线色(取色板字段,主题切换响应式)。 */
   color: (palette: ChartColors) => string
-  /** Y 轴/Tooltip 单位语义(§10:Tooltip 禁裸浮点,按单位语义格式化):
+  /** Y 轴/Tooltip 单位语义(Tooltip 禁裸浮点,按单位语义格式化):
    *  'pct' → 0–100 + %;'c' → °C;'watt' → W/kW;'mhz' → MHz/GHz;
-   *  'gib' → MB 数据按 GiB 轴标签(spec §1 禁止 MB 轴);'none' → 默认。 */
+   *  'gib' → MB 数据按 GiB 轴标签(禁 MB 轴);'none' → 默认。 */
   unit: 'pct' | 'c' | 'watt' | 'mhz' | 'gib' | 'none'
 }
 
@@ -79,7 +77,7 @@ export function buildTrendOption(
   const labelStep = minuteLabelStep(spanMs)
   const baseYAxis = (base.yAxis ?? {}) as Record<string, any>
   const baseAxisLabel = (baseYAxis.axisLabel ?? {}) as Record<string, any>
-  // Tooltip 语义 formatter(§10):百分比/温度/功率/频率按各自函数格式化,null → 「—」。
+  // Tooltip 语义 formatter:百分比/温度/功率/频率按各自函数格式化,null → 「—」。
   const tipFormatters: Record<string, (val: unknown) => string> = {
     pct: (val: unknown) => (typeof val === 'number' ? formatPercent(val) : '—'),
     c: (val: unknown) => (typeof val === 'number' ? fmtTempC(val) : '—'),
@@ -100,7 +98,7 @@ export function buildTrendOption(
       axisLabel: { ...baseAxisLabel, formatter: '{value}°C' },
     }
   } else if (cfg.unit === 'gib') {
-    // 数据为 MB(与 KV 指标口径一致),轴标签/tooltip 经 gibAxisFormatter 转 GiB(1 位小数,spec §7)
+    // 数据为 MB(与 KV 指标口径一致),轴标签/tooltip 经 gibAxisFormatter 转 GiB(1 位小数)
     yAxis = {
       ...baseYAxis,
       axisLabel: { ...baseAxisLabel, formatter: gibAxisFormatter() },

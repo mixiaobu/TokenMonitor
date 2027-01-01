@@ -1,10 +1,10 @@
-// 实时吞吐图 option 测试(契约 v1.0.3 §6 术语 + §2 断线)— node 环境最小 DOM 桩
+// 实时吞吐图 option 测试(术语 + 断线 + 纵轴 formatter)— node 环境最小 DOM 桩
 // (baseLineOption 调用时读 CSS 变量,getComputedStyle/documentElement 打桩即可)。
-// 覆盖:图表切换 生成/预填充/全部;series.name/legend 生成吞吐/预填充吞吐;
+// 覆盖:图表切换 生成/预填充/全部;series.name/legend 生成吞吐率/预填充吞吐率;
 // nil decode → [ts, null] gap 标记 + connectNulls=false(断线不画 0)。
 import { describe, expect, it } from 'vitest'
 import { buildThroughputOption, type ThroughputMode } from '../throughputOption'
-import { fmtTime, formatThroughput } from '@/utils/format'
+import { fmtTime, formatThroughput, formatThroughputAxis } from '@/utils/format'
 
 // 最小 DOM 桩:readChartColors 在调用时读 documentElement 的 CSS 变量(import 无模块级 DOM 依赖)。
 const g = globalThis as unknown as Record<string, unknown>
@@ -38,31 +38,31 @@ function build(mode: ThroughputMode) {
   }) as Record<string, any>
 }
 
-describe('buildThroughputOption(术语与断线,契约 v1.0.3 §6/§2)', () => {
-  it('生成模式:单系列「生成吞吐」,图例隐藏,connectNulls=false', () => {
+describe('buildThroughputOption(术语与断线)', () => {
+  it('生成模式:单系列「生成吞吐率」,图例隐藏,connectNulls=false', () => {
     const opt = build('decode')
     expect(opt.series.length).toBe(1)
-    expect(opt.series[0].name).toBe('生成吞吐')
+    expect(opt.series[0].name).toBe('生成吞吐率')
     expect(opt.series[0].connectNulls).toBe(false)
     expect(opt.legend.show).toBe(false)
     expect(Array.isArray(opt.yAxis)).toBe(false) // 单轴
   })
 
-  it('预填充模式:单系列「预填充吞吐」', () => {
+  it('预填充模式:单系列「预填充吞吐率」', () => {
     const opt = build('prefill')
     expect(opt.series.length).toBe(1)
-    expect(opt.series[0].name).toBe('预填充吞吐')
+    expect(opt.series[0].name).toBe('预填充吞吐率')
     expect(opt.series[0].connectNulls).toBe(false)
   })
 
-  it('全部模式:双系列「生成吞吐/预填充吞吐」,legend 同步,双 Y 轴 yAxisIndex 0/1', () => {
+  it('全部模式:双系列「生成吞吐率/预填充吞吐率」,legend 同步,双 Y 轴 yAxisIndex 0/1', () => {
     const opt = build('all')
     expect(opt.series.length).toBe(2)
-    expect(opt.series.map((s: any) => s.name)).toEqual(['生成吞吐', '预填充吞吐'])
+    expect(opt.series.map((s: any) => s.name)).toEqual(['生成吞吐率', '预填充吞吐率'])
     expect(opt.series[0].yAxisIndex).toBe(0)
     expect(opt.series[1].yAxisIndex).toBe(1)
     expect(opt.legend.show).toBe(true)
-    expect(opt.legend.data).toEqual(['生成吞吐', '预填充吞吐'])
+    expect(opt.legend.data).toEqual(['生成吞吐率', '预填充吞吐率'])
     expect(Array.isArray(opt.yAxis)).toBe(true) // 全部模式双轴
   })
 
@@ -93,6 +93,21 @@ describe('buildThroughputOption(术语与断线,契约 v1.0.3 §6/§2)', () => {
     const fmt = opt.tooltip.axisValueFormatter as (v: unknown) => string
     expect(fmt(0)).toBe(fmtTime(0))
     expect(fmt('x')).toBe('—')
+  })
+
+  it('纵轴 formatter:formatThroughputAxis 无单位(阈值双侧与截断一致)', () => {
+    const opt = build('decode')
+    const f = (opt.yAxis as Record<string, any>).axisLabel.formatter as (v: number) => string
+    expect(f(9999)).toBe('9,999') // <10000:千分位全显
+    expect(f(9999.99)).toBe('9,999.99')
+    expect(f(10000)).toBe('10K') // ≥10000:缩写无空格
+    expect(f(12567)).toBe('12.56K')
+    expect(f(1250000)).toBe('1.25M')
+    expect(f(0)).toBe('0')
+    // 与权威函数一致
+    for (const v of [1, 999, 9999, 10000, 12567, 1250000]) {
+      expect(f(v)).toBe(formatThroughputAxis(v))
+    }
   })
 
   it('确认空闲 0 → 数据保留 0(实线连续),Tooltip「0 tok/s」;未知 null → gap 断线', () => {

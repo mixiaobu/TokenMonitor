@@ -1,16 +1,17 @@
 // collector.go — BasaltCollector: Basalt 引擎的 collector.Collector 实现
 // (contract §4)。
 //
-// Ownership: this file + client/polling/reconnect/mapping are Agent C's. The
-// /metrics+/slots JSON → state mapping lives in D's package
-// internal/collector/basalt/metrics behind the frozen engineMetrics seam
+// Ownership: this file + client/polling/reconnect/mapping. The /metrics+/slots
+// JSON → state mapping lives in the metrics package
+// (internal/collector/basalt/metrics) behind the frozen engineMetrics seam
 // (below); this file owns the collector surface: lifecycle, connection-state
 // display, enrichment, caching, DB commits and event emission.
 //
 // Red lines honored:
 //   - Today() reads monitor.db same-day aggregates ONLY — engine cumulative
 //     totals are NEVER written into today's usage (user red line).
-//   - Completed requests are committed through D's OnMetrics rows with
+//   - Completed requests are committed through the metrics package's OnMetrics
+//     rows with
 //     instance-prefixed IDs (<instance>:r_NNNN) so engine restarts cannot
 //     collide with previous-instance rows.
 //   - Offline: last snapshot + history are retained, never zeroed, speeds
@@ -40,16 +41,16 @@ import (
 var errNoBaseURL = errors.New("basalt: 未配置引擎地址(BaseURL 为空)")
 
 // ---------------------------------------------------------------------------
-// C↔D frozen seam (consumer-side view of D's metrics package)
+// frozen seam: consumer-side view of the metrics package
 // ---------------------------------------------------------------------------
 
-// engineMetrics is the consumer-side interface for D's package
-// internal/collector/basalt/metrics (exported type Engine, wired by the main
-// agent at integration — metrics.NewEngine() satisfies it). Method names and
-// signatures are frozen (lead ruling); signature types are derived from
-// internal/model/types.go, internal/collector/collector.go and
-// internal/storage/sqlite.go. D's Engine is internally locked: callers never
-// synchronize around it beyond their own collector lock.
+// engineMetrics is the consumer-side interface for the metrics package
+// (internal/collector/basalt/metrics; exported type Engine, wired at
+// integration — metrics.NewEngine() satisfies it). Method names and signatures
+// are frozen; signature types are derived from internal/model/types.go,
+// internal/collector/collector.go and internal/storage/sqlite.go. The metrics
+// Engine is internally locked: callers never synchronize around it beyond their
+// own collector lock.
 type engineMetrics interface {
 	// OnMetrics feeds one raw /metrics body. Returns the completed-request
 	// rows for storage.CommitRequests — IDs already instance-prefixed
@@ -77,8 +78,8 @@ type engineMetrics interface {
 	// the exact Collector.SystemHistory signature.
 	SystemHistory(metric string, window time.Duration, gpu int) []model.HistPoint
 
-	// Reset clears D's local state (collector rebuild against a fresh
-	// engine identity).
+	// Reset clears the metrics package's local state (collector rebuild against
+	// a fresh engine identity).
 	Reset()
 }
 
@@ -109,12 +110,12 @@ type Options struct {
 	// reaches the collector via rebuild (main-agent ReloadCollector), not
 	// hot update.
 	SlotsIntervalMS int
-	// ChannelA enables/disables the Phase 3.5 cumulative-totals channel
-	// (contract §三: engine totals deltas → daily_usage/usage_hourly). nil →
+	// ChannelA enables/disables the cumulative-totals channel (channel A,
+	// contract §三: engine totals deltas → daily_usage/usage_hourly). nil →
 	// enabled (the default); set to a *bool to override. Disabling stops the
 	// channel-A sampling pass (chATick) but never touches channel B / display.
 	ChannelA *bool
-	// MonitorListEnabled selects the Phase 3.5 channel B detail source
+	// MonitorListEnabled selects the channel B detail source
 	// (contract §四/§六): "" / "auto" (default) probe /api/monitor and use it
 	// when available (fallback /metrics requests[]); "on" require it (a
 	// definitive 404/401/shape failure still falls back but transient errors
@@ -128,12 +129,12 @@ type Options struct {
 type Config = Options
 
 // New builds a BasaltCollector around an injected engine-metrics seam. eng is
-// required (D's metrics.Engine at integration; a stub in tests) — nil panics
+// required (metrics.NewEngine() at integration; a stub in tests) — nil panics
 // with a clear message. db may be nil for stateless use (Today → zero stats;
 // commits skipped).
 func New(db *storage.DB, eng engineMetrics, opts Options) *BasaltCollector {
 	if eng == nil {
-		panic("basalt: engineMetrics is required (D's metrics.Engine or a test stub)")
+		panic("basalt: engineMetrics is required (metrics.Engine or a test stub)")
 	}
 	c := &BasaltCollector{
 		db:   db,
@@ -142,11 +143,16 @@ func New(db *storage.DB, eng engineMetrics, opts Options) *BasaltCollector {
 		conn: newConnTracker(),
 	}
 	c.applyOptions(opts)
+	// v1.0.5R2 §2.3: /slots 新鲜度窗口注入（可选接口——测试桩可以不实现，
+	// 引擎保持默认窗口；冻结的 engineMetrics seam 不因此扩张）。
+	if s, ok := eng.(interface{ SetSlotsInterval(time.Duration) }); ok {
+		s.SetSlotsInterval(c.slotsInterval)
+	}
 	return c
 }
 
 // NewBasaltCollector is the factory-shape constructor for the collector test
-// harness and standalone wiring: it builds D's metrics.Engine itself and
+// harness and standalone wiring: it builds the metrics Engine itself and
 // validates the configured engine URL up front (a bad URL fails at wiring
 // time, not silently at fetch time).
 func NewBasaltCollector(db *storage.DB, cfg Config) (collector.Collector, error) {
@@ -178,7 +184,7 @@ func (c *BasaltCollector) applyOptions(opts Options) {
 	c.slotsInterval = time.Duration(slotsMS) * time.Millisecond
 	// Channel A defaults to enabled (nil → true); an explicit *bool overrides.
 	c.chAEnabled = opts.ChannelA == nil || *opts.ChannelA
-	// Phase 3.5 channel B detail source (contract §四/§六): "" / "auto" default
+	// channel B detail source (contract §四/§六): "" / "auto" default
 	// (probe /api/monitor, fallback requests[]); "on" require; "off" never.
 	switch opts.MonitorListEnabled {
 	case "on", "off":
@@ -255,7 +261,7 @@ type BasaltCollector struct {
 	lastEngineSig string
 	lastHWEvent   time.Time
 	// lastThroughputTs: newest ring point TS (unix ms) already emitted by a
-	// forward Tick (Phase 6 event-forwarding fix — polling.go tick tail).
+	// forward Tick (polling.go tick tail).
 	lastThroughputTs int64
 
 	// DB commit staging (mock flushLocked pattern)
@@ -275,12 +281,12 @@ type BasaltCollector struct {
 	usageNotifier *usageevent.Notifier
 	pendingUsage  []usageEmission
 
-	// Phase 3 accounting (accounting.go): the last engine-instance anchor
+	// accounting (accounting.go): the last engine-instance anchor
 	// registered/reconciled with the DB. "" until the first successful
 	// /metrics poll that carries totals.since.
 	registeredInstance string
 
-	// Phase 3.5 channel A (channela.go): collector-side reconciliation state
+	// channel A (channela.go): collector-side reconciliation state
 	// surfaced by ChannelAStatus(). All guarded by c.mu. storage owns the
 	// checkpoint baseline / delta / gap ledger; these are display-only anchors.
 	chAEnabled       bool    // Options.ChannelA (nil → true): run the sampling pass
@@ -289,7 +295,7 @@ type BasaltCollector struct {
 	chAGapCount      int64   // channel-A continuity gaps recorded (counter_reset)
 	chALastError     *string // last ApplyChannelADelta error (nil = none)
 
-	// Phase 3.5 channel B (channelb.go): /api/monitor detail-source state
+	// channel B (channelb.go): /api/monitor detail-source state
 	// (capability probe, adaptive cadence, dedup, content queue). All guarded
 	// by c.mu. monitorInFlight/monitorDone single-flight the /api/monitor fetch
 	// exactly like metricsInFlight does for /metrics.
@@ -297,12 +303,41 @@ type BasaltCollector struct {
 	monitorInFlight bool
 	monitorDone     chan struct{}
 
-	// Phase 3 status reporting (status.go): wall-clock anchors of the last
+	// status reporting (status.go): wall-clock anchors of the last
 	// /metrics poll ATTEMPT and the last SUCCESSFUL /metrics apply, surfaced
 	// by GET /api/v1/usage/status (freeze doc §6.2). Caller-Tick clock domain
 	// (wall clock in production). Zero until the first poll.
 	lastPollAt    time.Time
 	lastMetricsAt time.Time
+
+	// phaseHook 记录采集器侧阶段耗时（v1.0.5R2 §4 slowlog）：目前仅采集器
+	// 互斥等待（≥ collectorPhaseThreshold 才回调）。nil = 未接线。guarded by
+	// c.mu；回调持 c.mu 执行——hook 实现（slowlog recorder）只做加锁入环，
+	// 无 I/O、不回调采集器。
+	phaseHook func(phase string, d time.Duration)
+}
+
+// collectorPhaseThreshold 是采集器侧阶段计时的记录阈值：低于 1ms 的锁等待
+// 属正常噪声，不进 slowlog（环形缓冲留给真正的慢阶段）。
+const collectorPhaseThreshold = time.Millisecond
+
+// SetPhaseHook 接线采集器侧阶段计时（slowlog；hub 经 SetPhaseHook 转发，
+// SetCollector 重建后自动重新接线）。nil 解除接线。
+func (c *BasaltCollector) SetPhaseHook(f func(phase string, d time.Duration)) {
+	c.mu.Lock()
+	c.phaseHook = f
+	c.mu.Unlock()
+}
+
+// noteLockWait 在拿到 c.mu 后调用：记录等待时长，超过阈值才回调 hook
+// （回调持 c.mu——见 phaseHook 字段注释的锁约定）。
+func (c *BasaltCollector) noteLockWait(t0 time.Time) {
+	if c.phaseHook == nil {
+		return
+	}
+	if d := time.Since(t0); d >= collectorPhaseThreshold {
+		c.phaseHook("collector_lock", d)
+	}
 }
 
 // Name implements collector.Collector.
@@ -345,10 +380,9 @@ func (c *BasaltCollector) Start(ctx context.Context) {
 				// Events are intentionally dropped here: under hub wiring the
 				// hub's own Tick forwards events to listeners; this loop only
 				// keeps engine/slots state fresh (identical gating, identical
-				// fixtures → identical state). Phase 6 event-forwarding fix:
-				// tickInternal ALSO suppresses the emission-anchor
-				// bookkeeping, so the hub keeps its events instead of having
-				// them consumed-and-dropped here (KNOWN_BUG root cause).
+				// fixtures → identical state). tickInternal ALSO suppresses the
+				// emission-anchor bookkeeping, so the hub keeps its events instead
+				// of having them consumed-and-dropped here.
 				_ = c.tickInternal(time.Now())
 			}
 		}
@@ -389,11 +423,14 @@ func (c *BasaltCollector) SetIntervals(f collector.Intervals) {
 	c.intervals = f
 }
 
-// EngineStatus implements collector.Collector: D's parsed engine state plus
+// EngineStatus implements collector.Collector: the metrics package's parsed
+// engine state plus
 // the collector-layer enrichment (connection state, version priority, model
 // fallback chain, uptime derivation, KV-capacity fallback — mapping.go).
 func (c *BasaltCollector) EngineStatus() model.EngineStatus {
+	t0 := time.Now()
 	c.mu.Lock()
+	c.noteLockWait(t0)
 	defer c.mu.Unlock()
 	return c.enrichedStatusLocked(time.Now())
 }
@@ -409,7 +446,9 @@ func (c *BasaltCollector) enrichedStatusLocked(now time.Time) model.EngineStatus
 // recently completed (mock convention: concat order, no sort; the frontend
 // replaces the list per requests event).
 func (c *BasaltCollector) RequestList() []model.RequestInfo {
+	t0 := time.Now()
 	c.mu.Lock()
+	c.noteLockWait(t0)
 	defer c.mu.Unlock()
 	return c.requestListLocked()
 }
@@ -431,8 +470,8 @@ func (c *BasaltCollector) SystemStatus() *model.SystemStatus {
 }
 
 // LiveState implements collector.Collector. Offline → PhaseUnavailable (red
-// line: never fabricate; unavailable ≠ idle). Online → D's live state with
-// the collector-layer corrections below (v1.0.3 §3/§4/§5):
+// line: never fabricate; unavailable ≠ idle). Online → the metrics package's
+// live state with the collector-layer corrections below (v1.0.3 §3/§4/§5):
 //   - decode = 最新原始采样（引擎 2s 窗口聚合）—— Smoothed() 覆盖已取消，
 //     KPI 与环最新非 nil 点同 tick 同源（§3 口径统一）;
 //   - 仅预填充（无解码槽位 + live.phase=prefill）→ decode=0、state=prefill
@@ -440,7 +479,9 @@ func (c *BasaltCollector) SystemStatus() *model.SystemStatus {
 //   - 在线确认空闲 → decode=0（D 的 rule-G 兜底，标签 空闲）;
 //   - 数据缺失 → nil（D 的 unavailable，绝不伪装空闲）。
 func (c *BasaltCollector) LiveState() model.LiveState {
+	t0 := time.Now()
 	c.mu.Lock()
+	c.noteLockWait(t0)
 	defer c.mu.Unlock()
 	return c.liveStateLocked()
 }
@@ -500,10 +541,10 @@ func (c *BasaltCollector) liveSnapshotLocked(now time.Time) model.LiveSnapshot {
 // Today implements collector.Collector: monitor.db same-day aggregate via
 // the single aggregate source (contract §3.4 + v1.0.5 契约 §7.3, same sources
 // as usage/summary). Engine cumulative totals are NEVER written here (user
-// red line) — only real per-request rows committed through D's OnMetrics feed
+// red line) — only real per-request rows committed through the OnMetrics feed
 // this table.
 //
-// The SQLite query runs with c.mu RELEASED (Phase 5 audit, Agent A): holding
+// The SQLite query runs with c.mu RELEASED: holding
 // the collector mutex across a DB read blocked every polling driver and every
 // other reader (EngineStatus/Snapshot/LiveState) for the query's duration.
 // 查询失败（§7.3：失败 ≠ 真实 0）时保留最后一次成功结果——托盘/SSE 读路径
@@ -532,7 +573,7 @@ func (c *BasaltCollector) Today() model.TodayStats {
 // aggregateToday runs the same-day aggregate. It touches NO other collector
 // state, so callers must run it without holding c.mu.
 //
-// SINGLE SOURCE OF TRUTH (Phase 6, B audit finding #1): the token fields come
+// SINGLE SOURCE OF TRUTH: the token fields come
 // from 通道A — today's daily_usage row — which is the SAME primary source the
 // REST /api/v1/usage/summary and /api/v1/overview endpoints use through
 // buildSummary. The SSE overview page and the REST usage page therefore agree
@@ -540,7 +581,7 @@ func (c *BasaltCollector) Today() model.TodayStats {
 // 通道B (request_log) while the REST side read 通道A (daily_usage) and the two
 // disagreeing whenever the channels diverge.
 //
-// 平均生成速度（v1.0.5 契约 §7.3 来源统一）：唯一权威来源 = 持久聚合
+// 平均生成速率（v1.0.5 契约 §7.3 来源统一）：唯一权威来源 = 持久聚合
 // （usage_hourly/decode_ms 口径，UsageHourlyAgg 今日桶），与 buildSummary
 // 完全同口径；request_log 聚合（Aggregate）仅用于无 daily_usage 日行的
 // Token 兜底与单请求展示。旧版「AvgDecodeTokS 恒取通道B」的契约偏差就此
@@ -566,7 +607,7 @@ func aggregateToday(db *storage.DB) (model.TodayStats, bool) {
 		ok = false
 	}
 
-	// 平均生成速度：持久聚合（usage_hourly/decode_ms）唯一权威来源（§7.3）。
+	// 平均生成速率：持久聚合（usage_hourly/decode_ms）唯一权威来源（§7.3）。
 	stats := model.TodayStats{}
 	hAgg, hErr := db.UsageHourlyAgg(today, today)
 	if hErr != nil {
@@ -602,7 +643,7 @@ func aggregateToday(db *storage.DB) (model.TodayStats, bool) {
 	return stats, ok
 }
 
-// ThroughputWindow implements collector.Collector: filters D's local 1h ring
+// ThroughputWindow implements collector.Collector: filters the local 1h ring
 // by window. One point per tick, real timestamps, never interpolated; offline
 // gaps are simply absent.
 func (c *BasaltCollector) ThroughputWindow(window time.Duration) []model.ThroughputPoint {
@@ -623,7 +664,7 @@ func (c *BasaltCollector) throughputWindowLocked(window time.Duration) []model.T
 	return out
 }
 
-// SystemHistory implements collector.Collector: delegates to D's local
+// SystemHistory implements collector.Collector: delegates to the local
 // accumulation ring (frozen seam — D rings gpu_util/gpu_mem/cpu/mem from the
 // hardware section, one point per OnMetrics, 1h bounded). Nil → empty slice
 // (frontend expects an array, never null).
@@ -640,13 +681,15 @@ func (c *BasaltCollector) SystemHistory(metric string, window time.Duration, gpu
 // Snapshot implements collector.Collector (SSE snapshot for new clients +
 // REST reads). Throughput uses the 1h ring (mock convention).
 //
-// The Today aggregate query runs AFTER c.mu is released (Phase 5 audit):
+// The Today aggregate query runs AFTER c.mu is released:
 // every other field is a pure in-memory read, so the DB round-trip no longer
 // serializes against the polling drivers. Snapshot slices (Requests,
 // Throughput) are freshly allocated per call and *sysStatus is replaced (never
 // mutated in place), so the returned struct is safe to share.
 func (c *BasaltCollector) Snapshot() collector.Snapshot {
+	t0 := time.Now()
 	c.mu.Lock()
+	c.noteLockWait(t0)
 	snap := collector.Snapshot{
 		Engine:     c.enrichedStatusLocked(time.Now()),
 		Requests:   c.requestListLocked(),

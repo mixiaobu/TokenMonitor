@@ -1,10 +1,13 @@
 <script setup lang="ts">
-// 用量趋势(v1.0.3 合并图):堆叠柱(输入深/输出浅,颜色读 spec §1 图表令牌
+// 用量趋势(合并图):堆叠柱(输入深/输出浅,颜色读 spec §1 图表令牌
 // --chart-input/--chart-output);缓存复用含于输入内部,不单独堆叠。
 // 粒度由后端按范围自动决定(契约 usage/trend:today/yesterday/custom≤2 天→hour,
 // 其余→day),前端按返回 granularity 渲染轴标签。
-// 系列:输入、输出;option 构造在 ./usageTrendOption.ts(纯函数可单测,含 §10 formatter 接线
-// 与未来桶「未发生」策略);本组件只负责容器/高度/空态。
+// 系列:输入 Token、输出 Token(指标切换 全部/输入/输出/缓存复用 由父级传入 metric);
+// option 构造在 ./usageTrendOption.ts(纯函数可单测,含 formatter 接线与未来桶「未发生」策略);
+// 本组件只负责容器/高度/空态。
+// 未来桶判定时刻用服务器域 now(useServerNow:Date.now() − serverTimeOffsetMs;
+// ≥30s 定时 + SSE 事件 + offset 重校准驱动,跨小时无新数据也推进;客户端时钟不参与)。
 // 单图表单 tooltip:confine:true 防窄屏溢出,定位仅依赖本容器。
 // 全部时间桶必须可见(手机也要能看到 21:00/22:00/23:00 的柱):横轴标签由 hideOverlap 抽稀,柱不裁切;
 // 容器 width:100% + min-width:0,canvas 宽==容器宽由 ui TrendChart 的 ResizeObserver 保证。
@@ -16,25 +19,30 @@ import TrendChart from '@/components/ui/TrendChart.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { useMobile } from '@/composables/useMobile'
 import { useChartTheme } from '@/composables/useChartTheme'
-import { buildUsageTrendOption } from './usageTrendOption'
+import { useServerNow } from '@/composables/useServerNow'
+import { buildUsageTrendOption, type UsageTrendMetric } from './usageTrendOption'
 import type { TrendPoint } from '@/api/types'
 
 const props = defineProps<{
   points: TrendPoint[]
   granularity: string
   loading: boolean
+  /** 指标切换:全部/输入/输出/缓存复用(父级 UsageView 持有)。 */
+  metric?: UsageTrendMetric
 }>()
 
 const isMobile = useMobile()
 const palette = useChartTheme()
+const serverNow = useServerNow()
 
 const option = computed<Record<string, any>>(() => {
-  // 引用 palette.value:主题切换 → 重算 option → TrendChart 增量 setOption
+  // 引用 palette.value / serverNow.value:主题切换或时间推进 → 重算 option → 增量 setOption
   return buildUsageTrendOption({
     points: props.points,
     granularity: props.granularity,
     palette: palette.value,
-    now: Date.now(),
+    now: serverNow.value,
+    metric: props.metric,
   })
 })
 

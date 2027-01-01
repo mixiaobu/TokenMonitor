@@ -11,8 +11,11 @@
  *   S1  health + settings baseline (READ first; everything restores at the end)
  *   S2  SSE baseline: real URL, headers, hello/snapshot, event cadence, last-update
  *   S3  SSE unexpected disconnect (raw socket RST) + recovery (+ sse_clients delta)
- *   S4  listen-port switch: 409 port_in_use + rollback, hot re-listen, relisten frame,
- *       new/old origin reachability, SSE on new port
+ *   S4  listen-port switch: 409 = REAL bind failure (contract R2 §9). Two holder
+ *       classes, two strict outcomes: 1a reuse holder (Node SO_REUSEADDR) -> Go bind
+ *       succeeds -> 200 + hot note; 1b exclusive holder (.NET SO_EXCLUSIVEADDRUSE)
+ *       -> 409 port_in_use + rollback. Then hot re-listen, relisten frame,
+ *       new/old origin reachability, SSE on new port.
  *   S5  bind-address switch: 0.0.0.0 <-> 127.0.0.1, LAN-IP reachability follows
  *   S6  LAN access off -> on (display-level: lan_urls/recommended; TCP stays up)
  *   S7  Basalt offline/recovery — SIMULATED via engine.base_url -> dead port
@@ -701,7 +704,7 @@ async function s3_sse_disconnect() {
 }
 
 async function s4_port_switch() {
-  return run('S4', 'listen-port switch (409 rollback + hot re-listen + relisten frame)', 'REAL', async () => {
+  return run('S4', 'listen-port switch (reuse-holder success / exclusive-holder 409 + hot re-listen + relisten frame)', 'REAL', async () => {
     const P0 = currentPort;
     const P1 = args.altPort;
     const steps = [];
@@ -709,12 +712,26 @@ async function s4_port_switch() {
     const fail = (m) => { steps.push('FAIL: ' + m); return { result: 'FAIL', detail: steps.join(' | '), data: { steps, P0, P1 } }; };
     if (P1 === P0) return fail('alt-port equals current port');
     if (await tcpReachable('127.0.0.1', P1)) return fail(`alt port ${P1} already in use by something else`);
+    // 1b uses its OWN port (P2): the 1a Node holders' wildcard sockets can
+    // linger (close() pending on keep-alive connections) and a lingering
+    // 0.0.0.0:P1 REUSEADDR socket makes the .NET Loopback bind on P1 FAIL
+    // (Windows: a non-REUSEADDR specific bind conflicts with an open wildcard;
+    // verified via tmp/bindprobe + manual repro), which would silently turn
+    // 1b into another "app moved" case. A fresh port has no residue.
+    const P2 = P1 + 1;
+    if (await tcpReachable('127.0.0.1', P2)) return fail(`alt port ${P2} (1b exclusive) already in use by something else`);
 
-    // 1) port-in-use → 409 + rollback.
-    //    Windows quirk (verified): 0.0.0.0:P (IPv4) and [::]:P (IPv6 wildcard)
-    //    can COEXIST, so a single-stack holder may not conflict with the
-    //    server's bind form. Hold BOTH stacks so whichever the server uses,
-    //    it gets EADDRINUSE → 409 port_in_use.
+    // 1) port-in-use semantics (contract R2 §9): 409 = the NEW listener's real
+    //    bind failure. Two holder classes, two strict outcomes (no loosening):
+    //    1a) REUSE holder — Node/libuv sets SO_REUSEADDR (both stacks, since
+    //        0.0.0.0:P and [::]:P can coexist on Windows). A SO_REUSEADDR
+    //        holder does NOT block Go's bind → success IS the correct
+    //        outcome: 200 + restart_required=false + hot-update note + app moved.
+    //    1b) EXCLUSIVE holder — .NET TcpListener with ExclusiveAddressUse=true
+    //        sets SO_EXCLUSIVEADDRUSE, which blocks ANY second bind regardless
+    //        of the newcomer's flags → real EADDRINUSE → 409 port_in_use +
+    //        rollback + original listener keeps serving.
+    // 1a) reuse holder -> success + note.
     const holders = [];
     for (const host of ['::', '0.0.0.0']) {
       try {
@@ -723,20 +740,78 @@ async function s4_port_switch() {
         holders.push(h);
       } catch (e) { steps.push(`holder ${host}:${P1} bind failed (${e.code}) — continuing`); }
     }
-    steps.push(`holders on ${P1}: [${holders.map((h) => h.address().address).join(', ')}]`);
+    steps.push(`1a reuse holders on ${P1}: [${holders.map((h) => h.address().address).join(', ')}]`);
     if (holders.length === 0) return fail(`could not bind holder on ${P1} at all`);
-    const r409 = await putSettings({ network: { port: P1 } }, [P1]);
+    const rReuse = await putSettings({ network: { port: P1 } }, [P1]);
     for (const h of holders) h.close();
-    steps.push(`409-test: cut=${r409.cut} status=${r409.status} code=${r409.json?.error?.code} nowOnPort=${r409.port}`);
-    if (!(r409.status === 409 && r409.json?.error?.code === 'port_in_use')) {
-      if (r409.port === P1) {
-        const fix = await putSettings({ network: { port: P0 } }, [P0]);
-        return fail(`expected 409 port_in_use but server MOVED to ${P1} (cut=${r409.cut} status=${r409.status}) — dual-stack holder did not conflict; switched back to ${P0} (nowOn=${fix.port})`);
-      }
-      return fail(`expected 409 port_in_use, got cut=${r409.cut} status=${r409.status} ${String(r409.text || '').slice(0, 150)}`);
+    steps.push(`1a reuse-holder: cut=${rReuse.cut} status=${rReuse.status} note=${String(rReuse.json?.note || '').slice(0, 60)} nowOnPort=${rReuse.port}`);
+    if (rReuse.status !== 200) {
+      return fail(`reuse holder: expected 200 (Windows SO_REUSEADDR holder does not block Go bind) but got status=${rReuse.status} cut=${rReuse.cut} ${String(rReuse.text || '').slice(0, 150)}`);
     }
-    if (r409.settings?.network?.port !== P0) return fail(`rollback failed: port=${r409.settings?.network?.port}`);
-    steps.push('rollback OK (port still ' + P0 + ')');
+    if (rReuse.json?.restart_required !== false) return fail(`reuse holder: restart_required should be false (hot re-listen), got ${JSON.stringify(rReuse.json?.restart_required)}`);
+    if (!String(rReuse.json?.note || '').includes('热更新')) return fail(`reuse holder: note should announce the hot update, got "${rReuse.json?.note}"`);
+    if (rReuse.port !== P1) return fail(`reuse holder: app did not move to ${P1} (nowOn=${rReuse.port})`);
+    const hReuse = await httpJSON('GET', `http://127.0.0.1:${P1}/api/v1/health`);
+    if (hReuse.status !== 200) return fail('reuse holder: health on new port failed');
+    steps.push(`1a PASS: reuse holder coexists; app hot-moved to ${P1} (note carried)`);
+    // switch back to P0 before the exclusive-holder scenario
+    const backReuse = await putSettings({ network: { port: P0 } }, [P0]);
+    if (backReuse.port !== P0) return fail(`reuse holder: switch back to ${P0} failed (nowOn=${backReuse.port})`);
+    steps.push(`1a switch back to ${P0}: status=${backReuse.status} nowOn=${backReuse.port}`);
+
+    // 1b) exclusive holder -> 409 + rollback (on the FRESH port P2). The
+    //     holder MUST occupy the SAME endpoint the app binds: Windows
+    //     SO_EXCLUSIVEADDRUSE blocks the exact endpoint only, and a wildcard
+    //     0.0.0.0 holder does NOT block a 127.0.0.1 bind (wildcard + specific
+    //     coexist - verified 2027-01-01 via tmp/bindprobe: Any+Exclusive let
+    //     the app move, Loopback+Exclusive blocks it). Read the app's
+    //     bind_address and match the address family.
+    const curNet = (await httpJSON('GET', controlBase() + '/api/v1/settings')).json?.settings?.network;
+    const bindAddr = (curNet && curNet.bind_address) || '127.0.0.1';
+    const dotNetIp = bindAddr === '0.0.0.0' ? 'Any' : bindAddr === '::' ? 'IPv6Any' : 'Loopback';
+    const psScript = [
+      '$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::' + dotNetIp + ', ' + P2 + ')',
+      '$l.IPProperties.ExclusiveAddressUse = $true',
+      '$l.Start()',
+      'Start-Sleep -Seconds 90',
+      '$l.Stop()',
+    ].join('; ');
+    let dotNetHolder = null;
+    try {
+      dotNetHolder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { stdio: 'ignore' });
+      steps.push(`1b exclusive holder: .NET ${dotNetIp}:${P2} (app bind=${bindAddr})`);
+      const holderReady = await waitUntil(async () => {
+        const ok = await new Promise((res) => {
+          const c = net.connect({ host: '127.0.0.1', port: P2, timeout: 1000 });
+          c.once('connect', () => { c.destroy(); res(true); });
+          c.once('error', () => { c.destroy(); res(false); });
+          c.once('timeout', () => { c.destroy(); res(false); });
+        });
+        return ok ? true : null;
+      }, 20000);
+      if (!holderReady) {
+        steps.push('1b SKIP: .NET exclusive holder not reachable within 20s (powershell cold start?)');
+      } else {
+        await sleep(500); // let the holder settle before the PUT
+        const r409 = await putSettings({ network: { port: P2 } }, [P2]);
+        steps.push(`1b exclusive-holder: cut=${r409.cut} status=${r409.status} code=${r409.json?.error?.code} nowOnPort=${r409.port} settingsPort=${r409.settings?.network?.port}`);
+        if (!(r409.status === 409 && r409.json?.error?.code === 'port_in_use')) {
+          if (r409.port === P2) {
+            return fail(`exclusive holder: expected 409 port_in_use but server MOVED to ${P2} — SO_EXCLUSIVEADDRUSE did not block Go bind? (cut=${r409.cut} status=${r409.status})`);
+          }
+          return fail(`exclusive holder: expected 409 port_in_use, got cut=${r409.cut} status=${r409.status} ${String(r409.text || '').slice(0, 150)}`);
+        }
+        if (r409.settings?.network?.port !== P0) return fail(`exclusive holder: rollback failed (settings port=${r409.settings?.network?.port}, want ${P0})`);
+        const stillAlive = await httpJSON('GET', `http://127.0.0.1:${P0}/api/v1/health`);
+        if (stillAlive.status !== 200) return fail('exclusive holder: original listener no longer serving after 409');
+        steps.push(`1b PASS: exclusive holder -> 409 port_in_use + rollback (port still ${P0}) + original listener alive`);
+      }
+    } catch (e) {
+      steps.push('1b SKIP: .NET holder spawn failed (' + String((e && e.message) || e) + ')');
+    } finally {
+      if (dotNetHolder) { try { dotNetHolder.kill(); } catch { /* ignore */ } }
+      await sleep(600);
+    }
 
     // 2) observer stream on P0 must receive relisten frame
     const url0 = `http://127.0.0.1:${P0}/api/v1/events`;

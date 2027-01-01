@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// MetricTile — Phase 1.5 spec §3:KPI 指标块(MetricGrid 的格子)。
+// MetricTile — 设计系统 §3:KPI 指标块(MetricGrid 的格子)。
 // 契约:props { label, value, unit?, emphasis?: 'hero'|'primary'|'default', title? }。
 // - value 用 tabular-nums(spec §1 数字);hero 26–30/移动 22–26、primary 24/22、default 数据字号;
 // - title:紧凑数值(K/M/B、GiB 等)时调用方必须传完整值字符串(spec §1);

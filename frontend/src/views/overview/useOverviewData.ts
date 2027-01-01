@@ -1,4 +1,4 @@
-// 概览页数据层 — 对 engine store(fe-foundation 契约)的薄封装。
+// 概览页数据层 — 对 engine store 的薄封装。
 // 所有 store 字段访问集中于此:store API 若有微调,只需改本文件。
 import { computed } from 'vue'
 import { storeToRefs } from 'pinia'
@@ -15,12 +15,13 @@ export function useOverviewData() {
     usageStartedAt,
     usageCompleteness,
     todayGaps,
+    overviewAggregatesOk,
     streamConnected,
     streamReady,
     throughput,
     status,
     errorMessage,
-    // 独立时间戳(契约 v1.0.3 §3):新鲜度判定经 useFreshness 消费,此处透出备查。
+    // 独立时间戳(契约 §3):新鲜度判定经 useFreshness 消费,此处透出备查。
     engineStateAt,
     lastLiveSampleAt,
     requestsAt,
@@ -49,6 +50,7 @@ export function useOverviewData() {
     usageStartedAt,
     usageCompleteness,
     todayGaps,
+    overviewAggregatesOk,
     streamConnected,
     streamReady,
     throughput,

@@ -33,7 +33,7 @@ type Deps struct {
 	// 常规桌面路径为 nil——该路径 DemoMode 恒 false,所有读走 RealDB。
 	DB *storage.DB
 	// RealDB is the production database (monitor.db) — queried when
-	// DemoMode=false (phase 2 real Basalt mode). May be nil in phase-1 tests,
+	// DemoMode=false (real Basalt mode). May be nil in early tests,
 	// in which case DB is used for both modes.
 	RealDB *storage.DB
 	Hub    *collector.CollectorHub
@@ -61,6 +61,10 @@ type Deps struct {
 	// Server.CurrentAddr when nil. Used to detect "already listening
 	// there" and to report the surviving address in error messages.
 	CurrentAddr func() string
+	// SlowLog 是 summary/overview 全链路阶段计时记录器（v1.0.5R2 §4）：
+	// handler 侧记录，GET /api/v1/debug/slowlog 经 server.Options.SlowLog
+	// 读取（B 接线）。nil = 不记录（所有记录点 nil-safe 短路）。
+	SlowLog *SlowLogRecorder
 }
 
 // demoMode reports the current data source: true = demo, false = real Basalt.
@@ -150,6 +154,9 @@ func (h *Handler) health(w http.ResponseWriter, _ *http.Request) {
 // marker: hover/click shows 统计开始时间 (usage_started_at),
 // 数据来源 (demo_mode), 缺口时间 (today_gaps), 受影响指标 (completeness).
 func (h *Handler) overview(w http.ResponseWriter, _ *http.Request) {
+	rec := h.deps.SlowLog
+	t0 := time.Now()
+	defer func() { rec.Record(slowScopeOverview, SlowPhaseHandlerTotal, time.Since(t0), 0) }()
 	now := time.Now()
 	todayStr := now.Format(dateLayout)
 	ur := usageRange{Kind: "today", From: todayStr, To: todayStr, Days: 1}
@@ -158,20 +165,30 @@ func (h *Handler) overview(w http.ResponseWriter, _ *http.Request) {
 		WriteError(w, http.StatusInternalServerError, CodeInternal, "今日范围计算失败: "+err.Error())
 		return
 	}
-	summary, statsOK := h.buildSummary(ur, fms, tme)
+	summary, statsOK := h.buildSummary(slowScopeOverview, ur, fms, tme)
 	today := todayStatsFromSummary(summary)
+	// hub_state：采集器状态读取合计（含采集器锁等待——慢时另有
+	// scope=collector 的 collector_lock 条目精确归因）。
+	tHub := time.Now()
+	engine := h.deps.Hub.EngineStatus()
+	live := h.deps.Hub.LiveState()
+	rec.Record(slowScopeOverview, SlowPhaseHubState, time.Since(tHub), 0)
 	resp := overviewResponse{
 		DemoMode:          h.demoMode(),
-		Engine:            h.deps.Hub.EngineStatus(),
+		Engine:            engine,
 		Today:             today,
-		Live:              h.deps.Hub.LiveState(),
+		Live:              live,
 		UsageStartedAt:    summary.FirstRecordedAt,
 		UsageCompleteness: summary.Completeness,
 		AggregatesOK:      aggregatesOKPtr(statsOK),
 	}
 	// 今日缺口明细(「部分统计」浮层用);无缺口→空数组而非 null。
+	timer := beginDBPhase(rec, slowScopeOverview, SlowPhaseDBGapsForDay, h.activeDB())
 	if gaps, gerr := h.activeDB().GapsForDay(todayStr); gerr == nil {
 		resp.TodayGaps = gaps
+		timer.end(int64(len(gaps)))
+	} else {
+		timer.end(0)
 	}
 	if resp.TodayGaps == nil {
 		resp.TodayGaps = []model.UsageGap{}
@@ -179,7 +196,7 @@ func (h *Handler) overview(w http.ResponseWriter, _ *http.Request) {
 	if resp.Engine.Name == "" { // collector not started yet (tests)
 		resp.Engine.Name = "Basalt"
 	}
-	WriteJSON(w, http.StatusOK, resp)
+	writeJSONMeasured(w, http.StatusOK, resp, rec, slowScopeOverview)
 }
 
 func (h *Handler) engineStatus(w http.ResponseWriter, _ *http.Request) {
@@ -311,6 +328,8 @@ func rangeBounds(ur usageRange) (int64, int64, error) {
 }
 
 func (h *Handler) usageSummary(w http.ResponseWriter, r *http.Request) {
+	rec := h.deps.SlowLog
+	t0 := time.Now()
 	ur, msg, ok := resolveUsageRange(r.URL.Query(), time.Now())
 	if !ok {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, msg)
@@ -321,8 +340,10 @@ func (h *Handler) usageSummary(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
 		return
 	}
-	summary, statsOK := h.buildSummary(ur, fms, tme)
-	WriteJSON(w, http.StatusOK, summaryResponse{DemoMode: h.demoMode(), Summary: summary, AggregatesOK: aggregatesOKPtr(statsOK)})
+	scope := slowScopeSummaryPrefix + ur.Kind // usage/summary:<range>
+	defer func() { rec.Record(scope, SlowPhaseHandlerTotal, time.Since(t0), 0) }()
+	summary, statsOK := h.buildSummary(scope, ur, fms, tme)
+	writeJSONMeasured(w, http.StatusOK, summaryResponse{DemoMode: h.demoMode(), Summary: summary, AggregatesOK: aggregatesOKPtr(statsOK)}, rec, scope)
 }
 
 // buildSummary assembles usage/summary(v1.0.5 契约 §七 + §7.3 来源统一):
@@ -332,47 +353,60 @@ func (h *Handler) usageSummary(w http.ResponseWriter, r *http.Request) {
 //     同一行集上计算(§一:整数口径,非逐日平均)。
 //   - 通道B(request_log 聚合)仅作 Token 兜底:窗口内没有任何日行时。若通道B
 //     有行而通道A未覆盖窗口 → completeness="unknown"(通道A无法背书,§二词表)。
-//   - 平均生成速度(avg_decode_tok_s/decode_sample_count)唯一权威来源 = 持久
+//   - 平均生成速率(avg_decode_tok_s/decode_sample_count)唯一权威来源 = 持久
 //     聚合(usage_hourly/decode_ms 口径,UsageHourlyAgg);request_log 聚合只用
 //     于单请求展示与 Token 兜底(§7.3——解决旧版「加权平均恒取通道B」的契约
 //     偏差)。持久聚合对明细缺失/环形溢出/仅清理请求/明细过期/长期历史稳健。
 //
-// 返回的 ok 报告权威查询(通道A日行/通道B聚合/持久聚合)是否全部成功:
-// v1.0.5 契约 §7.3「查询失败 ≠ 真实 0」——任一失败 → ok=false,handler 据此
-// 发 aggregates_ok=false(数字降级/零值,UI 显示暂不可用或保留最后有效值+
-// 过期标记,绝不把失败渲染成真实 0,也不覆盖已确认历史)。
+// 返回的 ok 报告本范围 Token 数字是否可信(v1.0.5R2 §6 粒度裁定):
+// 仅当「两个权威来源都拿不到数字」才 false——通道A(daily_usage)失败且
+// 通道B(request_log 聚合)也失败(或 A 无日行且 B 失败)。单一来源失败
+// 不整体降级:A 失败时 B 接管数字(completeness=unknown 承载 A 缺口);
+// B 失败时 A 驱动(B 结果未被使用);持久聚合(usage_hourly)失败只影响
+// 平均生成速率(AvgDecodeTokS=nil 承载)。局部缺口(日行缺失)由
+// completeness 逐日/逐范围承载,不进 ok。查询失败 ≠ 真实 0(v1.0.5 §7.3)
+// ——ok=false 时 UI 显示暂不可用或保留最后有效值+过期标记,绝不把失败
+// 渲染成真实 0,也不覆盖已确认历史。
 // overview.today 同样走这里,I1(overview == summary)由构造保证。
-func (h *Handler) buildSummary(ur usageRange, fms, tme int64) (model.UsageSummary, bool) {
+func (h *Handler) buildSummary(scope string, ur usageRange, fms, tme int64) (model.UsageSummary, bool) {
 	db := h.activeDB()
+	rec := h.deps.SlowLog
 	summary := model.UsageSummary{Range: ur.Kind, From: ur.From, To: ur.To}
 	ok := true
 
 	// 通道B聚合:Token 兜底与兜底路径指标;失败不再静默按空处理(§7.3)。
+	timer := beginDBPhase(rec, scope, SlowPhaseDBAggregate, db)
 	agg, aggErr := db.Aggregate(fms, tme)
+	timer.end(agg.RequestCount)
 	if aggErr != nil {
 		log.Printf("usage/summary 通道B聚合失败: %v", aggErr)
-		ok = false
 	}
 
-	// 平均生成速度:持久聚合(usage_hourly/decode_ms)唯一权威来源(§7.3)。
+	// 平均生成速率:持久聚合(usage_hourly/decode_ms)唯一权威来源(§7.3)。
+	timer = beginDBPhase(rec, scope, SlowPhaseDBHourlyAgg, db)
 	hAgg, hErr := db.UsageHourlyAgg(ur.From, ur.To)
+	timer.end(hAgg.Rows)
 	switch {
 	case hErr != nil:
 		log.Printf("usage/summary 持久聚合失败: %v", hErr)
-		ok = false
 	default:
 		summary.AvgDecodeTokS = hAgg.WeightedAvgDecodeTokS()
 		summary.DecodeSampleCount = hAgg.DecodeBuckets
 	}
 
+	timer = beginDBPhase(rec, scope, SlowPhaseDBDailyWindow, db)
 	a, aErr := dailyWindowSum(db, ur.From, ur.To, ur.Days)
+	dailyRows := int64(0)
+	if a != nil {
+		dailyRows = int64(a.rows)
+	}
+	timer.end(dailyRows)
 	if aErr != nil {
 		log.Printf("usage/summary 通道A日行查询失败: %v", aErr)
-		ok = false
 	}
 	switch {
 	case aErr == nil && a.rows > 0:
-		// —— 通道A驱动(契约 §七)——
+		// —— 通道A驱动(契约 §七)——数字来自 A,可信(单源失败不降级)——
 		summary.TotalTokens = a.total
 		summary.InputTokens = a.input
 		summary.OutputTokens = a.output
@@ -386,7 +420,7 @@ func (h *Handler) buildSummary(ur usageRange, fms, tme int64) (model.UsageSummar
 		}
 		summary.Completeness = windowCompleteness(a)
 	case aErr == nil && aggErr == nil:
-		// —— 通道B兜底(窗口内无通道A日行)——
+		// —— 通道B兜底(窗口内无通道A日行)——数字来自 B,可信——
 		summary.TotalTokens = agg.TotalTokens
 		summary.InputTokens = agg.InputTokens
 		summary.OutputTokens = agg.OutputTokens
@@ -398,14 +432,19 @@ func (h *Handler) buildSummary(ur usageRange, fms, tme int64) (model.UsageSummar
 		if agg.RequestCount > 0 {
 			// 通道B有数据而通道A未覆盖:完整性无法背书(§二 unknown)。
 			summary.Completeness = "unknown"
-		} else if comp, err := db.CompletenessForRange(ur.From, ur.To); err == nil && comp != "" {
-			summary.Completeness = comp
 		} else {
-			summary.Completeness = "empty"
+			timer = beginDBPhase(rec, scope, SlowPhaseDBCompleteness, db)
+			comp, cerr := db.CompletenessForRange(ur.From, ur.To)
+			timer.end(0)
+			if cerr == nil && comp != "" {
+				summary.Completeness = comp
+			} else {
+				summary.Completeness = "empty"
+			}
 		}
 	case aErr != nil && aggErr == nil:
-		// 通道A查询失败但通道B可用:Token 仍走B兜底(ok 已为 false),
-		// 通道A无法背书覆盖率 → unknown(不伪装成「无记录」)。
+		// 通道A查询失败但通道B可用:Token 仍走B兜底(B 数字可信,ok 保持
+		// true),通道A无法背书覆盖率 → unknown(不伪装成「无记录」)。
 		summary.TotalTokens = agg.TotalTokens
 		summary.InputTokens = agg.InputTokens
 		summary.OutputTokens = agg.OutputTokens
@@ -416,9 +455,11 @@ func (h *Handler) buildSummary(ur usageRange, fms, tme int64) (model.UsageSummar
 		summary.CacheHitRate = agg.CacheHitRate()
 		summary.Completeness = "unknown"
 	default:
-		// 通道A与通道B双双失败(或 A 无日行且 B 失败):零值 + ok=false ——
+		// 通道A与通道B双双失败(或 A 无日行且 B 失败):Token 数字两个权威
+		// 来源都拿不到 → 零值 + ok=false(v1.0.5R2 §6:ok 仅此情形为 false)——
 		// handler 发 aggregates_ok=false,UI 显示「暂不可用」
-		// (绝不伪装真实 0/无记录)。
+		// (绝不伪装真实 0/无记录,也不隐藏真实缺口)。
+		ok = false
 		summary.Completeness = "empty"
 	}
 	if summary.Completeness == "" {
@@ -426,9 +467,11 @@ func (h *Handler) buildSummary(ur usageRange, fms, tme int64) (model.UsageSummar
 	}
 	// FirstRecordedAt 是装饰性锚点(「统计开始时间」):失败不进 ok,
 	// 保持 0(UI 不展示),与数字权威性解耦。
+	timer = beginDBPhase(rec, scope, SlowPhaseDBFirstRecord, db)
 	if first, err := db.FirstRecordedAt(); err == nil {
 		summary.FirstRecordedAt = first
 	}
+	timer.end(0)
 	return summary, ok
 }
 
@@ -1161,7 +1204,7 @@ func (h *Handler) putSettings(w http.ResponseWriter, r *http.Request) {
 	if h.deps.SSE != nil {
 		h.deps.SSE.NotifySettingsChanged(settings)
 	}
-	// Data-source / engine-connection changes rebuild the collector (phase 2).
+	// Data-source / engine-connection changes rebuild the collector.
 	// Interval changes need no rebuild — the hub re-reads them every loop.
 	// Slots interval is the exception: the Basalt collector binds it at build
 	// time (C's Options), so a real-mode slots change also triggers a rebuild;
@@ -1203,7 +1246,7 @@ func (h *Handler) rollbackListenConfig(prev model.Settings) {
 }
 
 // ---------------------------------------------------------------------------
-// Engine test (phase 2: connectivity probe only, never an inference request)
+// Engine test (connectivity probe only, never an inference request)
 // ---------------------------------------------------------------------------
 
 // probeTimeout bounds each individual probe endpoint (§6: 3s each).

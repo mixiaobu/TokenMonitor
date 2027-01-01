@@ -2,10 +2,10 @@
 // 全应用只有这一条 SSE 连接;视图组件订阅本 store,不得自行 connectStream。
 // snapshot 只对齐「当前状态」,不清空本地吞吐历史累计。
 // usage_updated 事件按 revision 守卫应用(乱序/重复/服务重启后旧帧一律丢弃),
-// REST 响应到达时若期间已收到更新的事件,统计字段不得覆盖事件数据(契约 v1.0.1 §2)。
-// v1.0.3 §2:throughput 事件同 tick 携带 live 快照 → onThroughput 同步写
-// store.live + lastLiveSampleAt(KPI「生成吞吐」与曲线最新点同口径,根因修复);
-// v1.0.3 §3:engine/sampling/requests/hardware 四套独立时间戳,新鲜度按子系统判定。
+// REST 响应到达时若期间已收到更新的事件,统计字段不得覆盖事件数据(契约 §2)。
+// throughput 事件同 tick 携带 live 快照 → onThroughput 同步写
+// store.live + lastLiveSampleAt(KPI「生成吞吐率」与曲线最新点同口径,根因修复);
+// engine/sampling/requests/hardware 四套独立时间戳,新鲜度按子系统判定。
 import { markRaw, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import {
@@ -42,10 +42,10 @@ export const useEngineStore = defineStore('engine', () => {
   const requests = ref<RequestInfo[]>([])
   const system = ref<SystemStatus | null>(null)
   const today = ref<TodayStats | null>(null)
-  // live 快照(契约 v1.0.3 §2):REST/snapshot 给 LiveState(无 running),
+  // live 快照(契约 §2):REST/snapshot 给 LiveState(无 running),
   // throughput 事件给 LiveSnapshot;onThroughput 每 tick 同写(LiveState 可赋值)。
   const live = ref<LiveSnapshot | null>(null)
-  // settings store:采集间隔热同步源(契约 v1.0.5 §5)与 settings_changed 应用。
+  // settings store:采集间隔热同步源(契约 §5)与 settings_changed 应用。
   const settingsStore = useSettingsStore()
   // 今日用量统计元信息(REST /overview 独有;SSE snapshot 无此三字段,
   //  只在首屏/跨天 REST 结果到达时写入,后端未上线→保持 null/[])。
@@ -55,7 +55,10 @@ export const useEngineStore = defineStore('engine', () => {
   const usageCompleteness = ref<UsageCompleteness | null>(null)
   /** 今日缺口列表(gapKindText 展示用;旧后端→[])。 */
   const todayGaps = ref<UsageGap[]>([])
-  // ---- 用量事件流(契约 v1.0.1 §2)----
+  /** 权威统计查询健康度(overview.aggregates_ok;null=未知/旧后端缺省→视同可信;
+   *  false=数字降级,消费方显示「暂不可用」或保留最后有效值,不得渲染成真实 0)。 */
+  const overviewAggregatesOk = ref<boolean | null>(null)
+  // ---- 用量事件流(契约 §2)----
   /** 已应用的最大 usage_updated revision;hello 的 usage_revision 作为基线
    *  (服务重启计数归 1 时基线随 hello 重置,避免旧高 revision 阻止新实例事件)。 */
   const usageRevision = ref(0)
@@ -65,37 +68,51 @@ export const useEngineStore = defineStore('engine', () => {
   const usageUpdatedAt = ref(0)
   /** 近 1h 吞吐(旧→新,≤3600 点;断线时段不补点,图表画缺口)。 */
   const throughput = ref<ThroughputPoint[]>([])
-  // ---- 统计日与跨天(契约 v1.0.2 §4)----
+  // ---- 统计日与跨天(契约 §4)----
   /** 统计日权威(server_today,主机本地时区 YYYY-MM-DD);未收到 → null(回退客户端本地日期)。 */
   const serverToday = ref<string | null>(null)
   /** 跨天计数:serverToday 变化 +1(页面据此滑动重算预设范围;自定义范围不变)。 */
   const dayEpoch = ref(0)
-  // ---- 采集间隔与新鲜度(契约 v1.0.2 §7 / v1.0.5 §5;hello 下发初值,settings 热同步)----
+  // ---- 采集间隔与新鲜度(契约 §7 / §5;hello 下发初值,settings 热同步)----
   /** 引擎采集间隔(ms;hello 的 engine_interval_ms,兜底 1000)。 */
   const engineIntervalMs = ref(1000)
   /** 硬件采集间隔(ms;hello 的 hardware_interval_ms,兜底 2000)。 */
   const hardwareIntervalMs = ref(2000)
   /** 请求采集间隔(ms;hello 的 slots_interval_ms,兜底 1000;requests 新鲜度阈值)。 */
   const slotsIntervalMs = ref(1000)
-  // ---- 独立时间戳(契约 v1.0.3 §3):各事件更新各自;SSE ping 心跳不更新任何时间戳 ----
+  // ---- 独立时间戳(契约 §3):各事件更新各自;SSE ping 心跳不更新任何时间戳 ----
   /** 最近一次引擎状态事件到达时刻(Unix ms;onEngine/onSnapshot 驱动;0 → 从未)。 */
   const engineStateAt = ref(0)
   /** 最近一次吞吐采样完成时刻(Unix ms;onThroughput 的 sampled_at,旧后端回退 ts;
    *  0 → 从未)。相同数值连续采样仍更新(值不变≠过期);采样恢复立即解除过期。 */
   const lastLiveSampleAt = ref(0)
   /** 最近一次 /slots 成功轮询时刻(Unix ms 本地时钟;onRequests 的 sampled_at 换算,
-   *  旧后端缺省回退到达时刻;0 → 从未)。与内容是否变化无关(契约 v1.0.5 §5)。 */
+   *  旧后端缺省回退到达时刻;0 → 从未)。与内容是否变化无关(契约 §5)。 */
   const requestsAt = ref(0)
   /** 最近一次硬件采样时刻(Unix ms 本地时钟;onSystem 的 collected_at 换算,
    *  缺省回退到达时刻;0 → 从未)。 */
   const hardwareAt = ref(0)
-  // ---- 时钟偏差(契约 v1.0.5 §5)----
+  // ---- 时钟偏差(契约 §5)----
   /** 服务端时钟偏差(server − local,ms):hello//health 的 server_time 与本机
    *  Date.now() 差值。服务端时钟采样时刻(sampled_at/collected_at)写入时经
    *  toLocalClock 换算为本地时钟,新鲜度判定一律本地时钟域,禁止跨钟裸比较;
    *  未获得前为 0(本机部署偏差可忽略)。 */
   const serverTimeOffsetMs = ref(0)
-  // ---- revision 缺口(契约 v1.0.2 §2)----
+  // ---- 吞吐延迟链探针(契约 §2.5:引擎采样→后端→SSE→前端接收→DOM)----
+  /** 最近一次吞吐事件的接收延迟(server 域:接收时刻 − sampled_at,ms;旧后端回退 ts)。 */
+  const throughputRecvLatencyMs = ref<number | null>(null)
+  /** 最近一次吞吐事件的后端处理耗时(server 域:processed_at − sampled_at,ms;旧后端缺省 processed_at → null)。 */
+  const throughputBackendMs = ref<number | null>(null)
+  /** 最近一次吞吐事件的 hub 内耗时(server 域:emitted_at − processed_at,ms;
+   *  旧后端缺省 emitted_at/processed_at → null)。 */
+  const throughputHubMs = ref<number | null>(null)
+  /** 最近一次吞吐事件的发送→接收延迟(server 域:接收时刻 − emitted_at,ms;
+   *  旧后端缺省 emitted_at → 以 processed_at 为上界,即发送+网络耗时上界;
+   *  两者皆缺 → null)。 */
+  const throughputSendNetMs = ref<number | null>(null)
+  /** 一次性 DOM 延迟探针:store 写入 → nextTick DOM 更新耗时(ms;首次吞吐点到达测一次)。 */
+  const throughputDomLatencyMs = ref<number | null>(null)
+  // ---- revision 缺口(契约 §2)----
   /** 最近一个事件是否带真缺口(rev > 已应用+1 且 from_revision > 已应用+1,
    *  即覆盖起点本身在缺口之后):用量页据此触发完整校准。合并帧连续覆盖
    *  (from_revision <= 已应用+1)不算缺口。与 lastUsageEvent 同帧写入,
@@ -131,7 +148,7 @@ export const useEngineStore = defineStore('engine', () => {
     serverTimeOffsetMs.value = serverTime - Date.now()
   }
 
-  /** 服务端时钟采样时刻 → 本地时钟域(新鲜度判定统一本地域,契约 v1.0.5 §5)。 */
+  /** 服务端时钟采样时刻 → 本地时钟域(新鲜度判定统一本地域,契约 §5)。 */
   function toLocalClock(serverTs: number): number {
     return serverTs - serverTimeOffsetMs.value
   }
@@ -143,7 +160,7 @@ export const useEngineStore = defineStore('engine', () => {
     slots_interval_ms?: number
   }
 
-  /** 三路采集间隔同步(契约 v1.0.5 §5 热更新):合法正值才覆盖,非法保持既有。 */
+  /** 三路采集间隔同步(契约 §5 热更新):合法正值才覆盖,非法保持既有。 */
   function syncCollectionIntervals(c: IntervalSources): void {
     if (
       typeof c.engine_interval_ms === 'number' &&
@@ -194,7 +211,8 @@ export const useEngineStore = defineStore('engine', () => {
       usageStartedAt.value = ov.usage_started_at ?? null
       usageCompleteness.value = ov.usage_completeness ?? null
       todayGaps.value = ov.today_gaps ?? []
-      // 引擎状态经 REST 到达(契约 v1.0.3 §3):补盖状态时间戳。
+      overviewAggregatesOk.value = ov.aggregates_ok ?? null
+      // 引擎状态经 REST 到达(契约 §3):补盖状态时间戳。
       engineStateAt.value = Date.now()
     } catch {
       // 失败不翻转:页面侧 dayEpoch watch 仍会滑动重算范围并全量刷新
@@ -206,7 +224,7 @@ export const useEngineStore = defineStore('engine', () => {
     if (v > 0) void refreshForDayChange()
   })
 
-  // 采集间隔热同步(契约 v1.0.5 §5):settings 到达/更新(GET /settings 加载或
+  // 采集间隔热同步(契约 §5):settings 到达/更新(GET /settings 加载或
   // settings_changed)时同步三路新鲜度判定间隔,无需重连 SSE;hello 先行下发
   // engine/hardware/slots 初值(先于 settings 到达)。
   watch(
@@ -305,7 +323,7 @@ export const useEngineStore = defineStore('engine', () => {
         if (!engine.value) engine.value = ov.value.engine
         if (!today.value) today.value = ov.value.today
         if (!live.value) live.value = ov.value.live
-        // 首屏新鲜度(契约 v1.0.3 §3):引擎状态经 REST 到达 → 补盖时间戳。
+        // 首屏新鲜度(契约 §3):引擎状态经 REST 到达 → 补盖时间戳。
         engineStateAt.value = Date.now()
       }
       if (sys.status === 'fulfilled') {
@@ -323,12 +341,13 @@ export const useEngineStore = defineStore('engine', () => {
       usageStartedAt.value = ovRes.value.usage_started_at ?? null
       usageCompleteness.value = ovRes.value.usage_completeness ?? null
       todayGaps.value = ovRes.value.today_gaps ?? []
+      overviewAggregatesOk.value = ovRes.value.aggregates_ok ?? null
     }
 
     const tp = results[3]
     if (tp.status === 'fulfilled') {
       mergeThroughput(tp.value.points)
-      // 首屏新鲜度(契约 v1.0.3 §3):环最新点 ts = 最近采样时刻;
+      // 首屏新鲜度(契约 §3):环最新点 ts = 最近采样时刻;
       // 请求期间已有事件到达时 onThroughput 已盖真实 sampled_at,取较新者。
       if (!staleByEvents) {
         const lastTs = latestThroughputTs()
@@ -377,7 +396,7 @@ export const useEngineStore = defineStore('engine', () => {
         usageGapPending.value = false
         // 跨天基线(契约 §4):hello 携带 server_today;采集间隔同步(hello 唯一来源)。
         applyServerToday(d.server_today)
-        // 时钟偏差校正源(契约 v1.0.5 §5):hello 每连接一次,先于任何事件到达。
+        // 时钟偏差校正源(契约 §5):hello 每连接一次,先于任何事件到达。
         applyServerTime(d.server_time)
         syncCollectionIntervals(d)
         if (status.value === 'loading') status.value = 'ready'
@@ -412,7 +431,7 @@ export const useEngineStore = defineStore('engine', () => {
       },
       onRequests(d) {
         requests.value = d.items
-        // 新鲜度(契约 v1.0.5 §5):sampled_at = /slots 最近一次成功轮询时刻
+        // 新鲜度(契约 §5):sampled_at = /slots 最近一次成功轮询时刻
         // (服务端时钟→本地域,与内容是否变化无关);旧后端缺省 → 回退到达时刻。
         const sampledAt = d.sampled_at
         requestsAt.value =
@@ -427,19 +446,39 @@ export const useEngineStore = defineStore('engine', () => {
           decode_tok_s: ev.decode_tok_s,
           prefill_tok_s: ev.prefill_tok_s,
         })
-        // P0 根因修复(契约 v1.0.3 §2):同 tick live 快照 → store.live,
-        // KPI「生成吞吐」读 store.live.decode_tok_s(与环最新非 nil 点同源)。
+        // 同 tick live 快照(契约 §2)→ store.live,
+        // KPI「生成吞吐率」读 store.live.decode_tok_s(与环最新非 nil 点同源)。
         // 旧后端缺省 live → 保持 snapshot/REST 口径,不伪装。
         if (ev.live) live.value = ev.live
         // 新鲜度(契约 §3):采样完成时刻;旧后端缺省 sampled_at → 回退环点 ts。
         // 相同数值连续采样仍更新(值不变≠过期);采样恢复立即解除过期。
-        // 服务端时钟 → 本地时钟域(契约 v1.0.5 §5)。
+        // 服务端时钟 → 本地时钟域(契约 §5)。
         const sampledAt = ev.sampled_at
         const rawAt =
           sampledAt !== undefined && Number.isFinite(sampledAt) && sampledAt > 0
             ? sampledAt
             : ev.ts
         lastLiveSampleAt.value = toLocalClock(rawAt)
+        // 接收延迟(§2.5):接收时刻换算 server 域后减采样完成时刻(同为 server 域)。
+        const recvAtServer = Date.now() - serverTimeOffsetMs.value
+        throughputRecvLatencyMs.value = Math.max(0, recvAtServer - rawAt)
+        // 延迟链细分(§2.5):采样→后端(processed_at)→发送(emitted_at)→接收→DOM。
+        // 后端处理耗时 = processed_at − sampled_at;hub 内耗时 = emitted_at − processed_at;
+        // 发送→接收 = 接收时刻 − emitted_at(精确);缺 emitted_at → 以 processed_at 为上界
+        // (发送+网络耗时上界,与 A 约定一致);皆缺 → null。
+        const validTs = (v: number | undefined): number | null =>
+          typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null
+        const processedAt = validTs(ev.processed_at)
+        const emittedAt = validTs(ev.emitted_at)
+        throughputBackendMs.value = processedAt !== null ? Math.max(0, processedAt - rawAt) : null
+        throughputHubMs.value =
+          processedAt !== null && emittedAt !== null ? Math.max(0, emittedAt - processedAt) : null
+        throughputSendNetMs.value =
+          emittedAt !== null
+            ? Math.max(0, recvAtServer - emittedAt)
+            : processedAt !== null
+              ? Math.max(0, recvAtServer - processedAt)
+              : null
       },
       onSystem(d) {
         system.value = d
@@ -451,7 +490,7 @@ export const useEngineStore = defineStore('engine', () => {
       onUsageUpdated(d) {
         // 仅当 revision 大于已应用最大值才应用(乱序/重复/重启后旧帧丢弃)。
         if (d.revision <= usageRevision.value) return
-        // 缺口检测(契约 v1.0.2 §2):rev > 已应用+1 说明中间帧未观测
+        // 缺口检测(契约 §2):rev > 已应用+1 说明中间帧未观测
         // (慢客户端丢帧/服务端异常)。from_revision 是本帧实际覆盖的最小
         // revision,据此区分两种情形:
         //   - from_revision <= 已应用+1:本帧覆盖延展回了缺口之前
@@ -483,6 +522,12 @@ export const useEngineStore = defineStore('engine', () => {
   /** 重新执行首屏拉取(SSE 连接不重建)。 */
   function retry() {
     void seed()
+  }
+
+  /** DOM 延迟探针写入(一次性:仅首次生效;消费方见 ThroughputSection)。 */
+  function recordThroughputDomLatency(ms: number): void {
+    if (throughputDomLatencyMs.value !== null) return
+    throughputDomLatencyMs.value = ms
   }
 
   /** 断开 SSE + 清理监听并复位(应用卸载/HMR;正常生命周期由 App.vue 管理)。 */
@@ -519,6 +564,11 @@ export const useEngineStore = defineStore('engine', () => {
     requestsAt.value = 0
     hardwareAt.value = 0
     serverTimeOffsetMs.value = 0
+    throughputRecvLatencyMs.value = null
+    throughputBackendMs.value = null
+    throughputHubMs.value = null
+    throughputSendNetMs.value = null
+    throughputDomLatencyMs.value = null
   }
 
   return {
@@ -530,6 +580,7 @@ export const useEngineStore = defineStore('engine', () => {
     usageStartedAt,
     usageCompleteness,
     todayGaps,
+    overviewAggregatesOk,
     usageRevision,
     lastUsageEvent,
     usageUpdatedAt,
@@ -544,6 +595,11 @@ export const useEngineStore = defineStore('engine', () => {
     requestsAt,
     hardwareAt,
     serverTimeOffsetMs,
+    throughputRecvLatencyMs,
+    throughputBackendMs,
+    throughputHubMs,
+    throughputSendNetMs,
+    throughputDomLatencyMs,
     throughput,
     streamConnected,
     streamReady,
@@ -551,6 +607,7 @@ export const useEngineStore = defineStore('engine', () => {
     errorMessage,
     init,
     retry,
+    recordThroughputDomLatency,
     teardown,
   }
 })

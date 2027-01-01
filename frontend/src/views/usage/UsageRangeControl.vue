@@ -2,6 +2,8 @@
 // 用量范围控制:SegmentedControl[今日|昨日|近 7 天|近 30 天|自定义]+ 自定义起止日期。
 // 校验(契约 UsageQuery):from≤to、跨度≤366 天;越界 → FormField error 态 + toast.error,不发请求。
 // 移动:block=true 分段控件占满独立一行、子项均分(触控高 ≥44 由组件保证)。
+// 320 挤行修复:超窄屏不缩小字号硬塞,而是布局收敛——分段控件五项按 3+2 两行均分
+// (flex-basis 30% 强制换行,标签完整不 ellipsis),日期字段整行堆叠,应用按钮整行。
 import { computed, ref } from 'vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import FormField from '@/components/FormField.vue'
@@ -131,6 +133,21 @@ function applyCustom(): void {
   .apply-btn {
     height: 44px;
     width: 100%;
+  }
+}
+
+/* 320 超窄:分段控件 3+2 两行均分(布局收敛,不靠缩小字号);字段/按钮保持整行。 */
+@media (max-width: 360px) {
+  .range-control {
+    gap: var(--sp-2);
+  }
+
+  .range-control :deep(.seg) {
+    width: 100%;
+  }
+
+  .range-control :deep(.seg-item) {
+    flex: 1 1 30%;
   }
 }
 </style>

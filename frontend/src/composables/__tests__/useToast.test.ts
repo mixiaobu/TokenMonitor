@@ -1,4 +1,4 @@
-// useToast 单测(v1.0.4 §十一):时长分类/长文案延长与封顶/相同内容合并/同屏上限 3/
+// useToast 单测(§十一):时长分类/长文案延长与封顶/相同内容合并/同屏上限 3/
 // 手动关闭清定时器/悬停暂停与恢复/卸载清理。
 // node 环境:最小 window 桩(useToast 只用 window.setTimeout/clearTimeout)+ 假时钟。
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'

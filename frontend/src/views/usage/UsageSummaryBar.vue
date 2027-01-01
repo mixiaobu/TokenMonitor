@@ -1,14 +1,16 @@
 <script setup lang="ts">
-// 用量摘要 — v1.0.5 契约 §9:六项 总用量 / 输入 / 输出 / 缓存复用 / 请求数 /
-// 单次平均用量(单日范围)或日均用量。MetricGrid 网格(宽屏六列/中屏三列/移动两列三行)。
-// 层级(契约 §9):输入下挂「预填充」用量、缓存复用下挂「缓存命中率」(formatPercentFromRatio);
+// 用量摘要 — 六项:总用量 / 输入 Token / 输出 Token / 缓存复用 / 请求数 /
+// 平均每次用量(单日范围)或日均用量。MetricGrid 网格(宽屏六列/中屏三列/移动两列三行)。
+// 层级:输入 Token 下挂「预填充」用量、缓存复用下挂「缓存命中率」(formatPercentFromRatio);
 // 散落的「实际预填充」单独文字行与常驻「用量统计自 … 开始记录」长句已删——
 // 覆盖范围信息并入「部分统计」徽标弹层(统计开始时间 + 缺失时段,点击固定/悬停临时)。
-// 紧凑值接线(契约 §2.3/§3):Token 类 → formatTokenUsage + ExactValue(exactUnit=Token);
+// 紧凑值接线:Token 类 → formatTokenUsage + ExactValue(exactUnit=Token);
 // 请求数 → formatRequestCount + ExactValue(exactUnit=次);标签已含含义,数字后不重复单位;
-// 平均值计算后一次性做最终精度(禁先 Math.round 再缩写,契约 §2.3)。
+// 平均值计算后一次性做最终精度(禁先 Math.round 再缩写)。
 // 口径诚实:缓存复用 = 输入的子集,不重复堆叠;命中率 Σinput=0 → 不显示副标;
 // summary=null(加载中/失败)→ 全部「—」,不虚构。
+// 数字不可信(aggregates_ok=false,untrusted=true):六个值回退「—」+ 顶部「暂不可用」提示,
+// 不得把降级数字渲染成真实 0;恢复成功后由父级重置 untrusted 自动回填。
 import { computed, ref } from 'vue'
 import ExactValue from '@/components/ui/ExactValue.vue'
 import MetricGrid from '@/components/ui/MetricGrid.vue'
@@ -32,21 +34,31 @@ const props = defineProps<{
   overviewStartedAt?: number | null
   /** 今日缺口明细(/overview today_gaps;空数组=无缺口)。 */
   overviewGaps?: UsageGap[]
+  /** 权威统计查询失败(aggregates_ok=false):数字降级,值回退「—」。 */
+  untrusted?: boolean
 }>()
 
 defineEmits<{ (e: 'retry'): void }>()
 
-const totalTok = computed(() => props.summary?.total_tokens ?? null)
-const inputTok = computed(() => props.summary?.input_tokens ?? null)
-const outputTok = computed(() => props.summary?.output_tokens ?? null)
-const cachedTok = computed(() => props.summary?.cached_tokens ?? null)
-const requestCount = computed(() => props.summary?.request_count ?? null)
+/** 数字不可信门控:所有取值计算统一过此闸(降级数字不渲染)。 */
+const untrusted = computed(() => props.untrusted === true)
+
+const totalTok = computed(() => (untrusted.value ? null : (props.summary?.total_tokens ?? null)))
+const inputTok = computed(() => (untrusted.value ? null : (props.summary?.input_tokens ?? null)))
+const outputTok = computed(() => (untrusted.value ? null : (props.summary?.output_tokens ?? null)))
+const cachedTok = computed(() => (untrusted.value ? null : (props.summary?.cached_tokens ?? null)))
+const requestCount = computed(() =>
+  untrusted.value ? null : (props.summary?.request_count ?? null),
+)
 
 /** 实际预填充(输入下挂副标;legacy 行/通道B兜底 → null → 不显示副标,布局不变)。 */
-const prefillTok = computed(() => props.summary?.prefill_tokens ?? null)
+const prefillTok = computed(() =>
+  untrusted.value ? null : (props.summary?.prefill_tokens ?? null),
+)
 
 /** 缓存复用副标:缓存命中率 = Σcached/Σinput(后端 cache_hit_rate,0-1 分数);不可得 → 不显示。 */
 const cachedSub = computed(() => {
+  if (untrusted.value) return null
   const r = props.summary?.cache_hit_rate
   return r === null || r === undefined ? null : formatPercentFromRatio(r)
 })
@@ -56,15 +68,18 @@ const cachedTitle = computed(() =>
   cachedTok.value === null ? undefined : '缓存复用(含于输入,不重复计数)',
 )
 
-/** 单日范围的单次平均用量 = 总用量 / 请求数;计算后一次性最终精度(不先取整,契约 §2.3)。
+/** 单日范围的平均每次用量 = 总用量 / 请求数;计算后一次性最终精度(不先取整)。
  *  请求数 0 → null → 「—」。 */
 const avgPerReq = computed(() => {
   const s = props.summary
-  return s && s.request_count > 0 ? s.total_tokens / s.request_count : null
+  if (untrusted.value || !s || s.request_count <= 0) return null
+  return s.total_tokens / s.request_count
 })
 
 /** 日均用量(多日范围;后端聚合值,直接紧凑展示)。 */
-const dailyAvg = computed(() => props.summary?.daily_avg_tokens ?? null)
+const dailyAvg = computed(() =>
+  untrusted.value ? null : (props.summary?.daily_avg_tokens ?? null),
+)
 
 // 「部分统计」徽标:今日统计不完整时渲染,点击固定/悬停临时展示覆盖范围明细。
 const partialStatsVisible = computed(
@@ -92,6 +107,9 @@ const gapLines = computed<string[]>(() => {
 
 <template>
   <div class="summary-wrap" :class="{ 'is-loading': props.loading }">
+    <p v-if="untrusted" class="us-untrusted">
+      统计数字暂不可用(权威统计查询失败,非真实 0);下次成功刷新后自动恢复
+    </p>
     <MetricGrid :cols="{ wide: 6, medium: 3, mobile: 2 }">
       <div class="us-cell">
         <div class="us-label">总用量</div>
@@ -105,7 +123,7 @@ const gapLines = computed<string[]>(() => {
 
       <!-- 输入:下挂实际预填充(与摘要同快照;不可得 → 无副标) -->
       <div class="us-cell">
-        <div class="us-label">输入</div>
+        <div class="us-label">输入 Token</div>
         <div class="us-value primary">
           <ExactValue v-if="inputTok !== null" :value="inputTok" exact-unit="Token">
             {{ formatTokenUsage(inputTok) }}
@@ -121,7 +139,7 @@ const gapLines = computed<string[]>(() => {
       </div>
 
       <div class="us-cell">
-        <div class="us-label">输出</div>
+        <div class="us-label">输出 Token</div>
         <div class="us-value primary">
           <ExactValue v-if="outputTok !== null" :value="outputTok" exact-unit="Token">
             {{ formatTokenUsage(outputTok) }}
@@ -152,9 +170,9 @@ const gapLines = computed<string[]>(() => {
         </div>
       </div>
 
-      <!-- 单日 → 单次平均用量;多日 → 日均用量(计算后一次性最终精度) -->
+      <!-- 单日 → 平均每次用量;多日 → 日均用量(计算后一次性最终精度) -->
       <div class="us-cell us-cell-last">
-        <div class="us-label">{{ props.singleDay ? '单次平均用量' : '日均用量' }}</div>
+        <div class="us-label">{{ props.singleDay ? '平均每次用量' : '日均用量' }}</div>
         <div class="us-value primary">
           <ExactValue
             v-if="props.singleDay ? avgPerReq !== null : dailyAvg !== null"
@@ -273,6 +291,14 @@ const gapLines = computed<string[]>(() => {
   height: 24px;
   padding: 0 8px;
   font-size: 12px;
+}
+
+/* 数字不可信提示(aggregates_ok=false):警示色整行,不占指标网格 */
+.us-untrusted {
+  margin: 0 0 var(--sp-2);
+  font-size: 12px;
+  color: var(--warn);
+  overflow-wrap: anywhere;
 }
 
 /* 「部分统计」徽标弹出层(绝对定位小卡,不占布局;悬停/点击展示) */

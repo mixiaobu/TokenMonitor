@@ -1,17 +1,17 @@
 // mapping.go — raw engine JSON → model.* mapping layer (contract §3/§4).
 //
-// Ownership split: D's metrics.Engine maps /metrics engine/live/totals/
-// requests sections into EngineStatus/LiveState/RequestLogRows via the
-// frozen OnMetrics/OnSlots seam; THIS file maps what the collector layer
-// itself serves:
+// Ownership split: the metrics package's Engine maps /metrics
+// engine/live/totals/requests sections into EngineStatus/LiveState/
+// RequestLogRows via the frozen OnMetrics/OnSlots seam; THIS file maps what
+// the collector layer itself serves:
 //
 //   - /metrics hardware + hardware_static → model.SystemStatus (no NVML);
 //   - /metrics requests[] (completed ring, newest 12) → display RequestInfo;
 //   - /metrics live.kv → EngineStatus.KV + live.phase → prefill decode
-//     suppression (§3.10): D's frozen seam exposes neither, and the display
+//     suppression (§3.10): the frozen seam exposes neither, and the display
 //     layer owns "never fabricate a speed that has not started";
 //   - /metrics engine.running / engine.batch_slots / live.queued →
-//     EngineStatus.Concurrency: D's frozen seam does not expose it, and the
+//     EngineStatus.Concurrency: the frozen seam does not expose it, and the
 //     display layer owns "engine.running absent → 不支持, never fabricate";
 //   - /props → version (priority: props basalt.version → engine.version) +
 //     total_slots (BatchSlots fallback);
@@ -67,7 +67,7 @@ func bytesToMB(b *float64) *float64 {
 // ---------------------------------------------------------------------------
 
 // metricsDisplayDoc is the subset of GET /metrics this layer maps itself.
-// The engine/live/totals sections belong to D's metrics.Engine (OnMetrics);
+// The engine/live/totals sections belong to the metrics Engine (OnMetrics);
 // this struct intentionally does not declare them.
 type metricsDisplayDoc struct {
 	Hardware       *hardwareSection       `json:"hardware"`
@@ -204,7 +204,8 @@ type metricsRequest struct {
 // null. modelName is the engine's current model (requests[] carries none).
 // instancePrefix is the "<since>-<commit>:" display anchor (contract §4:
 // ID=<instance>:r_NNNN) — empty before the first totals.since anchor; DB rows
-// keep D's wider "<since>-<commit>-<started>" row ids (polling.go comment).
+// keep the metrics package's wider "<since>-<commit>-<started>" row ids
+// (polling.go comment).
 func mapCompletedRequests(body []byte, modelName string, instancePrefix string, now time.Time) []model.RequestInfo {
 	var doc metricsDisplayDoc
 	if err := json.Unmarshal(body, &doc); err != nil {
@@ -328,7 +329,7 @@ func parseModelIDs(body []byte) ([]string, error) {
 }
 
 // ---------------------------------------------------------------------------
-// EngineStatus enrichment (applied on top of D's metrics.Engine.Status())
+// EngineStatus enrichment (applied on top of the metrics Engine.Status())
 // ---------------------------------------------------------------------------
 
 // liveHints carries the live-section facts the display layer needs that D's
@@ -345,7 +346,7 @@ func parseModelIDs(body []byte) ([]string, error) {
 //     reported anchor, never a fabricated one).
 //   - running/batchSlots/queued: engine.running (load anchor, §2/§9
 //     concurrency.running=active−preempted), engine.batch_slots (slot
-//     capacity) and live.queued → EngineStatus.Concurrency. D's frozen seam
+//     capacity) and live.queued → EngineStatus.Concurrency. The frozen seam
 //     exposes none of them; running absent → Concurrency stays nil (不支持).
 //
 // Hints are refreshed from every successful /metrics body and RETAINED while
@@ -354,7 +355,7 @@ type liveHints struct {
 	phase  string // "" when the section/field is absent
 	kvUsed *int64 // nil = missing/null → KV stays unsupported (§3.14)
 	kvCap  *int64 // nil = null in the wild → max_context fallback
-	// Concurrency anchors (D's frozen seam exposes neither; see struct doc):
+	// Concurrency anchors (the frozen seam exposes neither; see struct doc):
 	running    *int64 // engine.running — nil → Concurrency stays nil (never fabricate)
 	batchSlots *int64 // engine.batch_slots — Concurrency.Slots preference
 	queued     *int64 // live.queued — Concurrency.Queued (same source as LiveState.Queued)
@@ -461,7 +462,8 @@ func enrichEngineStatus(st model.EngineStatus, en enrichment, hints liveHints, o
 		}
 	}
 
-	// 5. KV: live.kv (mapping layer — D's seam does not expose it) + capacity
+	// 5. KV: live.kv (mapping layer — the frozen seam does not expose it) +
+	//    capacity
 	//    fallback chain.
 	if st.KV == nil && kvUsed != nil {
 		st.KV = &model.KVStatus{Used: *kvUsed, Capacity: kvCap}
@@ -478,7 +480,8 @@ func enrichEngineStatus(st model.EngineStatus, en enrichment, hints liveHints, o
 		st.BatchSlots = en.totalSlots
 	}
 
-	// 6. Concurrency (mapping layer — D's seam does not expose it). Applied
+	// 6. Concurrency (mapping layer — the frozen seam does not expose it).
+	//    Applied
 	//    AFTER the BatchSlots chain so Slots can reuse the resolved value.
 	if st.Concurrency == nil && hints.running != nil {
 		conc := model.Concurrency{Running: int(*hints.running)}

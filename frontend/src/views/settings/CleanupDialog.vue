@@ -341,10 +341,10 @@ const keepsSummaryText = computed(() =>
 }
 .dialog-close {
   flex: none;
-  width: 32px;
-  height: 32px;
+  width: var(--ctl-h);
+  height: var(--ctl-h);
   padding: 0;
-  font-size: 14px;
+  font-size: var(--fs-body);
   color: var(--text-3);
 }
 .dialog-body {
@@ -404,7 +404,7 @@ const keepsSummaryText = computed(() =>
 .preview-retry {
   height: 26px;
   padding: 0 10px;
-  font-size: 12.5px;
+  font-size: var(--fs-aux);
   flex: none;
 }
 .clear-all-warning {
@@ -425,6 +425,8 @@ const keepsSummaryText = computed(() =>
 @media (max-width: 767px) {
   .cleanup-overlay {
     padding: var(--sp-3);
+    /* 底部升起时避开 home indicator 安全区 */
+    padding-bottom: calc(var(--sp-3) + env(safe-area-inset-bottom));
     align-items: flex-end; /* 移动端从底部升起,避开键盘遮挡 */
   }
   .cleanup-dialog {

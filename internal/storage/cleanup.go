@@ -1,4 +1,4 @@
-// cleanup.go — Phase 3.5 retention (contract docs/PHASE3.5-CONTRACT.md §五):
+// cleanup.go — retention (contract docs/PHASE3.5-CONTRACT.md §五):
 // expiry of request details vs. history aggregates, strictly INDEPENDENT.
 //
 // The two retention families never interfere: deleting 45-day-old request

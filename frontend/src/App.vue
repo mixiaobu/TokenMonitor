@@ -9,7 +9,7 @@
 // 内容区 padding-bottom = 导航高 + 16px + safe-area,末项不被遮挡;100dvh 适配动态地址栏。
 // 移动顶栏已显示页名,内容区 PageHeader 移动端隐藏 h1,避免重复大标题。
 // 生命周期:mounted → engine.init()(应用级 SSE 单例)+ settings.load();unmounted → engine.teardown()。
-// ToastHost 经 Teleport 挂到 body(v1.0.4 §十二:脱离父容器 stacking context,useToast() 模块级单例驱动);
+// ToastHost 经 Teleport 挂到 body(§十二:脱离父容器 stacking context,useToast() 模块级单例驱动);
 // useDesktopWindow 提供 isDesktopVisible:窗口隐藏时降级 Toast 入场动画。
 import { computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
@@ -35,7 +35,7 @@ const engine = useEngineStore()
 const settings = useSettingsStore()
 const isMobile = useMobile()
 const route = useRoute()
-// 桌面窗口可见性(托盘隐藏/显示,v1.0.4 Agent B):Toast 动画降级钩子。
+// 桌面窗口可见性(托盘隐藏/显示,):Toast 动画降级钩子。
 const { isDesktopVisible } = useDesktopWindow()
 
 /** 顶部/底部导航 4 项(spec §2:概览/用量/系统/设置)。 */

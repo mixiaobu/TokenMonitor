@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// TrendChart — Phase 1.5 spec §3 契约:<TrendChart :option :height? :onResize?>
+// TrendChart — 设计系统 §3 契约:<TrendChart :option :height? :onResize?>
 // 行为契约:
 // - 初始化在 nextTick 且容器有非零尺寸后;容器零尺寸(v-show 隐藏/路由未激活)时
 //   延迟到 ResizeObserver 报告非零尺寸再 init,避免 0×0 canvas;
@@ -8,7 +8,7 @@
 // - 线系列 connectNulls 未显式设置时强制 false(数据缺口不连线);
 // - option 变化 → setOption(notMerge:false, lazyUpdate:true) 增量更新,刷新不整图重建;
 //   series/yAxis 数量减少时对该组件 replaceMerge,防旧序列残留;
-// - 绘图频率限制(v1.0.2 契约 §8):可见且已初始化时 setOption 节流 ≤500ms——
+// - 绘图频率限制(契约 §8):可见且已初始化时 setOption 节流 ≤500ms——
 //   首次变化立即投(前沿),窗口内的后续变化只更新待投槽、窗口结束补投最新(尾部必刷,
 //   不丢最后一次更新);隐藏/零尺寸期间暂存不计时,恢复(尺寸就绪/可见)立即直显最新;
 // - 主题切换:父级以 computed(依赖 useChartTheme(),themeEpoch 驱动)重传新 option,

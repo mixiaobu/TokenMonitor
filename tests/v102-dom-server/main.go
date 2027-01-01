@@ -18,6 +18,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -399,13 +400,62 @@ func main() {
 
 	// 种子历史：最近 N 天每日行（含今天，页面有数据可渲染；暂停采集时
 	// 通道A不会写今日行，缺今日行会让分页断言错位一天）。
+	// v1.0.5 R2（Agent E）：历史日（d>=1）同步种 usage_hourly 桶——
+	// TrendBucketsUnified 的小时桶以存储行为权威（case ① 不受 coverageStart
+	// 限制），无小时行的历史日在 hour 粒度被整体省略（「未观测桶」），用量页
+	// 昨日趋势会与 summary/daily 同屏矛盾（summary 有值、趋势「暂无数据」）。
+	// 今天不种：留给实时通道A按真实请求写，避免叠加污染今日断言。
+	// 种值按余数前置分配，保证 24 小时和 == 每日行（同屏一致）。
 	today := time.Now()
+	seedConn, seedErr := sql.Open("sqlite", filepath.Join(*dataDir, "monitor.db"))
+	if seedErr == nil {
+		seedConn.SetMaxOpenConns(1)
+		seedConn.SetMaxIdleConns(1)
+		if _, pErr := seedConn.Exec(`PRAGMA busy_timeout=5000`); pErr != nil {
+			seedErr = pErr
+		}
+	}
+	if seedErr != nil {
+		log.Printf("种子小时桶连接失败（历史日趋势将为空）: %v", seedErr)
+	}
+	const seedInTotal, seedOutTotal, seedReqTotal = 5000, 2500, 5
+	seedInBase, seedInRem := seedInTotal/24, seedInTotal%24
+	seedOutBase, seedOutRem := seedOutTotal/24, seedOutTotal%24
 	for d := *seedDays; d >= 0; d-- {
 		day := today.AddDate(0, 0, -d).Format("2006-01-02")
 		_ = db.UpsertDailyUsage(storage.DailyUsageRow{
-			Date: day, InputTokens: 5000, OutputTokens: 2500,
-			TotalTokens: 7500, Requests: 5, Completeness: "complete",
+			Date: day, InputTokens: seedInTotal, OutputTokens: seedOutTotal,
+			TotalTokens: seedInTotal + seedOutTotal, Requests: seedReqTotal, Completeness: "complete",
 		})
+		if d == 0 || seedConn == nil {
+			continue
+		}
+		for h := 0; h < 24; h++ {
+			in := seedInBase
+			if h < seedInRem {
+				in++
+			}
+			out := seedOutBase
+			if h < seedOutRem {
+				out++
+			}
+			req := 0
+			if h >= 8 && h < 8+seedReqTotal {
+				req = 1
+			}
+			_, err := seedConn.Exec(`INSERT OR REPLACE INTO usage_hourly
+				(day, hour, input_tokens, output_tokens, cached_tokens, total_tokens,
+				 requests, decode_ms, completeness, prefill_tokens)
+				VALUES (?, ?, ?, ?, 0, ?, ?, 60000, 'complete', NULL)`,
+				day, h, in, out, in+out, req)
+			if err != nil {
+				log.Printf("种子小时桶失败 %s %02d: %v", day, h, err)
+				break
+			}
+		}
+	}
+	if seedConn != nil {
+		_ = seedConn.Close()
 	}
 
 	instanceID := "inst-dom-server"

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// 数据采集分区(v1.0.5 契约 §9):采集间隔以秒为主显示,紧凑下拉选择框
+// 数据采集分区:采集间隔以秒为主显示,紧凑下拉选择框
 // (0.5/1/2/3/5/10 秒预设 + 自定义;自定义时旁侧出现秒输入框,移动端不挤行)。
 // 后端存毫秒(250–60000);保存走全页统一操作条;校验错误内联。
-// 数据保留行内单位(输入框旁「天」),不再单独辅助说明行。
+// 数据保留行内单位(输入框旁「天」),不单独设辅助说明行。
 import { computed, ref, watch } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
 import SettingRow from '@/components/settings/SettingRow.vue'
@@ -100,7 +100,7 @@ function onHardwareCustomInput(e: Event): void {
   if (!Number.isNaN(n)) collectionDraft.value.hardwareIntervalMs = Math.round(n * 1000)
 }
 
-// --- 槽位采集间隔 ---------------------------------------------------------
+// --- 请求采集间隔(槽位/请求状态轮询;用户可见术语「请求采集间隔」) ---------
 const slotsCustomText = ref('')
 
 const slotsShowCustom = computed(
@@ -209,12 +209,12 @@ const historyRetentionText = computed({
       </div>
     </SettingRow>
 
-    <SettingRow label="槽位采集间隔" :error="errors.slotsInterval" width="auto">
+    <SettingRow label="请求采集间隔" :error="errors.slotsInterval" width="auto">
       <div class="interval-control">
         <select
           class="select interval-select"
           :value="slotsShowCustom ? CUSTOM : presetValue(collectionDraft.slotsIntervalMs)"
-          aria-label="槽位采集间隔"
+          aria-label="请求采集间隔"
           :disabled="disabled"
           @change="onSlotsSelect"
         >

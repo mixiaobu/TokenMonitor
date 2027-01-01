@@ -59,7 +59,7 @@ a {
 }
 
 /* ============================================================
-   spec §4 溢出根因守则
+   溢出根因守则
    - grid 轨道一律 minmax(0, 1fr);flex/grid 子项默认 min-width: 0。
    - 禁止 width:100vw;容器宽度用百分比或 max-width:100%。
    - 禁止无换行保障的 white-space:nowrap 行(分段/KPI/图例行必须可换行)。
@@ -81,7 +81,7 @@ a {
   min-width: 0;
 }
 
-/* 白名单单行省略 class:必须配合 title 提供完整值(§4) */
+/* 白名单单行省略 class:必须配合 title 提供完整值 */
 .clip {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -89,7 +89,7 @@ a {
   min-width: 0;
 }
 
-/* 数字统一等宽(spec §1) */
+/* 数字统一等宽 */
 .tnum,
 table,
 input {
@@ -102,13 +102,13 @@ input {
   outline-offset: 2px;
 }
 
-/* 全局按钮基类(hover/active/focus/disabled 状态规范,§4/§1) */
+/* 全局按钮基类(hover/active/focus/disabled 状态规范) */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--sp-2);
-  height: var(--ctl-h); /* §8 控件统一高 */
+  height: var(--ctl-h); /* 控件统一高 */
   padding: 0 14px;
   border-radius: var(--r-btn);
   border: 1px solid transparent;
@@ -131,7 +131,7 @@ input {
 }
 
 .btn:disabled {
-  opacity: 0.55; /* §8 深色禁用态对比度 ≥4.5:1(0.45 时约 4.0:1) */
+  opacity: 0.55; /* 深色禁用态对比度 ≥4.5:1(0.45 时约 4.0:1) */
   cursor: not-allowed;
 }
 
@@ -195,7 +195,7 @@ input {
 /* 全局输入基类 */
 .input,
 .select {
-  height: var(--ctl-h); /* §8 控件统一高 */
+  height: var(--ctl-h); /* 控件统一高 */
   padding: 0 10px;
   border-radius: var(--r-input);
   border: 1px solid var(--border);
@@ -232,49 +232,7 @@ input {
   font-size: var(--fs-aux);
 }
 
-/* 分段切换(legacy class;新代码用 components/ui/SegmentedControl.vue) */
-.segmented {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap; /* §4:可换行,禁止 nowrap 溢出 */
-  background: var(--bg-subtle);
-  border-radius: var(--r-btn);
-  padding: 2px;
-  gap: 4px;
-  max-width: 100%;
-}
-
-.segmented > button {
-  height: 28px;
-  padding: 0 12px;
-  border: none;
-  border-radius: var(--r-input);
-  background: transparent;
-  color: var(--text-2);
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 120ms, color 120ms;
-  white-space: nowrap;
-  min-width: 0;
-}
-
-.segmented > button.active {
-  background: var(--bg-surface);
-  color: var(--text-1);
-  box-shadow: var(--shadow-sm);
-}
-
-.segmented > button:hover:not(.active) {
-  color: var(--text-1);
-}
-
-.segmented > button:active:not(.active) {
-  background: var(--border);
-  color: var(--text-1);
-}
-
-/* 移动端(<768):触控目标 ≥44px(spec §1) */
+/* 移动端(<768):触控目标 ≥44px */
 @media (max-width: 767px) {
   .btn {
     height: var(--touch-min);
@@ -286,16 +244,5 @@ input {
   .select {
     height: var(--touch-min);
     font-size: 14px;
-  }
-
-  .segmented {
-    width: 100%; /* 移动占满独立一行时子项均分 */
-  }
-
-  .segmented > button {
-    flex: 1 1 0;
-    min-width: 0;
-    height: var(--touch-min);
-    font-size: 13px;
   }
 }

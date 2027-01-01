@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// 设置页(v1.0.5 契约 §8/§9):分组 Panel(推理引擎/数据采集/数据管理/网络访问/外观/桌面行为/关于);
-// 容器与其余三页统一(App 内容区 --content-max/--page-pad,不再 960px 限宽);
+// 设置页:分组 Panel(推理引擎/数据采集/数据管理/网络访问/外观/桌面行为/关于);
+// 容器与其余三页统一(App 内容区 --content-max/--page-pad);
 // 宽屏(≥1100px)双列:左 58%(引擎/采集/数据管理)右 42%(网络/外观/桌面行为/关于),
 // 中等与移动单列。统一保存走底部 sticky 操作条;主题即时生效(外观分区);
 // 测试连接独立(引擎分区);清理数据由 CleanupDialog 承担(数据管理分区低调入口)。
@@ -117,11 +117,11 @@ watch(
   padding: var(--sp-2) var(--sp-3);
   margin-bottom: var(--sp-4);
 }
-/* 分组容器:单列流(中等/移动);宽屏 ≥1100px 双列网格(§8)。 */
+/* 分组容器:单列流(中等/移动);宽屏 ≥1100px 双列网格。 */
 .settings-groups {
   display: flex;
   flex-direction: column;
-  gap: var(--gap-module); /* §8 模块间距 */
+  gap: var(--gap-module);
   min-width: 0;
 }
 .settings-col {
@@ -136,13 +136,6 @@ watch(
     /* 左 58% / 右 42%;align-items:start → 卡片不强制拉伸、无大面积空白 */
     grid-template-columns: minmax(0, 58fr) minmax(0, 42fr);
     align-items: start;
-  }
-}
-@media (max-width: 767px) {
-  /* SettingRow 移动 column 布局下 .row-control 会收缩为内容宽,
-   * 此处覆盖保证地址/Key/端口等控件占满一行。 */
-  .settings-page :deep(.setting-row .row-control) {
-    width: 100%;
   }
 }
 </style>

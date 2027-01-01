@@ -18,7 +18,7 @@ export interface CollectionDraft {
   /** 后端仍存毫秒(250–60000);UI 以秒为主显示 */
   engineIntervalMs: number
   hardwareIntervalMs: number
-  /** 槽位采集间隔(ms,250–60000) */
+  /** 请求采集间隔(ms,250–60000;API 字段 slots_interval_ms,轮询槽位/请求状态) */
   slotsIntervalMs: number
   requestRetentionDays: number
   historyRetentionDays: number
@@ -164,7 +164,7 @@ export function revalidate(): void {
   if (ei) e.engineInterval = ei
   const hi = validateIntervalMs(collectionDraft.value.hardwareIntervalMs, '硬件采集间隔')
   if (hi) e.hardwareInterval = hi
-  const si = validateIntervalMs(collectionDraft.value.slotsIntervalMs, '槽位采集间隔')
+  const si = validateIntervalMs(collectionDraft.value.slotsIntervalMs, '请求采集间隔')
   if (si) e.slotsInterval = si
   const rr = validateRetentionDays(collectionDraft.value.requestRetentionDays, '请求记录保留天数')
   if (rr) e.requestRetention = rr

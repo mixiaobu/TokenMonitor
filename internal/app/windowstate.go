@@ -1,6 +1,6 @@
 package app
 
-// 窗口尺寸位置记忆(任务书 §11)。
+// 窗口尺寸位置记忆。
 //
 // 存储:%APPDATA%\TokenMonitor\window-state.json(与 config.json 同目录,
 // 由 config.Store.Dir() 给出;测试用临时 Store 时自动隔离)。
@@ -105,8 +105,8 @@ type WorkArea struct {
 func (w WorkArea) Width() int  { return w.Right - w.Left }
 func (w WorkArea) Height() int { return w.Bottom - w.Top }
 
-// clampWindowToWorkArea 把窗口位置收敛到工作区可见范围内(任务书 §11:
-// 显示器断开/分辨率变化后窗口不能跑到屏幕外)。规则:
+// clampWindowToWorkArea 把窗口位置收敛到工作区可见范围内(显示器断开/
+// 分辨率变化后窗口不能跑到屏幕外)。规则:
 //   - 窗口能完整放进工作区:位置收敛到 [Left, Right-w] × [Top, Bottom-h];
 //   - 放不下(工作区比窗口小):锚到工作区左上角(标题栏始终可见)。
 //

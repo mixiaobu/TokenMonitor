@@ -1,4 +1,4 @@
-// reconciliation.go — Phase 3.5 §六 cross-channel reconciliation: the same
+// reconciliation.go — §六 cross-channel reconciliation: the same
 // window counted TWICE, once per accounting channel, so the UI can show how
 // much of channel A's cumulative truth channel B's detail actually captured.
 //

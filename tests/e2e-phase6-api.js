@@ -324,18 +324,16 @@ try {
     info('B.设置热更新', '运行前端口即 9192,跳过重监听测试', '');
   }
 
-  // B7a. 端口占用(Node 占用器,libuv 默认 SO_REUSEADDR)→ Windows 平台特性探测
+  // B7a. 端口占用(Node 占用器,libuv 默认 SO_REUSEADDR)→ 契约 R2 §9 严格语义:
+  //      Windows SO_REUSEADDR 占用器不阻止 Go bind → 200 + 热切换成功是正确
+  //      行为(409 仅当新监听器真实 bind 失败,见 B7b 独占占用器)。
   blocker = net.createServer(() => {});
   await new Promise((res, rej) => { blocker.once('error', rej); blocker.listen(9193, '0.0.0.0', res); });
   const pBusyNode = await put('/api/v1/settings', { network: { port: 9193 } });
-  if (pBusyNode.status === 409 && pBusyNode.json && pBusyNode.json.error && pBusyNode.json.error.code === 'port_in_use') {
-    check('B.设置热更新', 'Node 占用 9193 → PUT port=9193 → 409 port_in_use', true, emsg(pBusyNode));
-  } else {
-    info('B.设置热更新', '[平台] Node 占用(SO_REUSEADDR)未阻止 Go 重监听 → 实际切到了 9193', `${st(pBusyNode)} note=${pBusyNode.json && pBusyNode.json.note}`);
-    // 应用已(可能)切到 9193:探测并记录
-    const moved = await pollUntil(async () => (await get('/api/v1/health', { base: 'http://127.0.0.1:9193', timeout: 2000 })).status === 200, { timeout: 5000, interval: 400 });
-    if (moved) { BASE = 'http://127.0.0.1:9193'; expectedPort = 9193; }
-  }
+  const movedNode = await pollUntil(async () => (await get('/api/v1/health', { base: 'http://127.0.0.1:9193', timeout: 2000 })).status === 200, { timeout: 5000, interval: 400 });
+  const b7aOk = pBusyNode.status === 200 && movedNode && pBusyNode.json && pBusyNode.json.restart_required === false;
+  check('B.设置热更新', 'Node 占用(SO_REUSEADDR) 9193 → PUT port=9193 → 200 热切换成功(契约 R2 §9)', b7aOk, `${st(pBusyNode)} moved=${movedNode} note=${pBusyNode.json && pBusyNode.json.note}`);
+  if (movedNode) { BASE = 'http://127.0.0.1:9193'; expectedPort = 9193; }
   blocker.close(); blocker = null;
   await sleep(300);
   // 回到 9191(若 B7a 切走了)
@@ -346,10 +344,16 @@ try {
     else { const fb = await probeBase(); if (fb) { BASE = fb; } info('B.设置热更新', 'B7a 后回切轮询超时,用探测结果', fb || '无'); }
   }
 
-  // B7b. 端口占用(.NET TcpListener 独占,无 SO_REUSEADDR,等价 Go 占用语义)
-  //     → 真实 socket 级验证 409 路径(单测的占用器是 Go net.Listen,与 Go 应用同语义)
+  // B7b. 端口占用(.NET TcpListener,Loopback + ExclusiveAddressUse=true →
+  //      SO_EXCLUSIVEADDRUSE)→ 真实 socket 级验证 409 路径。契约 R2 §9:409 =
+  //      新监听器真实 bind 失败;Windows 上独占标志只挡**同一端点**——通配
+  //      0.0.0.0 持有者不阻止 127.0.0.1 绑定(2027-01-01 tmp/bindprobe 实测)。
+  //      端口用 9194(独立于 B7a 的 9193):B7a 的 Node 通配持有者 close() 会因
+  //      keep-alive 连接滞留,无 REUSEADDR 的 .NET 特定地址绑定在同端口上会
+  //      静默失败,就绪探测又被滞留的通配持有者欺骗(实测根因)。
   const psScript = [
-    '$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, 9193)',
+    '$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 9194)',
+    '$l.IPProperties.ExclusiveAddressUse = $true',
     '$l.Start()',
     'Start-Sleep -Seconds 120',
     '$l.Stop()',
@@ -358,7 +362,7 @@ try {
     dotNetBlocker = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { stdio: 'ignore' });
     const ready = await pollUntil(async () => {
       const ok = await new Promise(res => {
-        const c = net.connect({ host: '127.0.0.1', port: 9193, timeout: 1000 });
+        const c = net.connect({ host: '127.0.0.1', port: 9194, timeout: 1000 });
         c.once('connect', () => { c.destroy(); res(true); });
         c.once('error', () => { c.destroy(); res(false); });
         c.once('timeout', () => { c.destroy(); res(false); });
@@ -368,16 +372,18 @@ try {
     if (!ready) {
       info('B.设置热更新', '.NET 独占占用器 20s 未就绪(powershell 冷启动?),跳过 409 真实验证', '');
     } else {
-      const pBusy = await put('/api/v1/settings', { network: { port: 9193 } });
+      await sleep(500); // 让占用器稳定后再 PUT
+      const pBusy = await put('/api/v1/settings', { network: { port: 9194 } });
       if (pBusy.status === 409 && pBusy.json && pBusy.json.error && pBusy.json.error.code === 'port_in_use') {
-        check('B.设置热更新', '.NET 独占占用 9193 → PUT port=9193 → 409 port_in_use', true, emsg(pBusy));
+        check('B.设置热更新', '.NET 独占占用 9194 → PUT port=9194 → 409 port_in_use', true, emsg(pBusy));
         const stillAlive = await get('/api/v1/health');
         const gPort = await get('/api/v1/settings');
         check('B.设置热更新', '409 后原监听仍在 + 配置已回滚(port 仍为原值)', stillAlive.status === 200 && gPort.json && gPort.json.settings.network.port === orig.network.port, `${st(stillAlive)} port=${gPort.json && gPort.json.settings ? gPort.json.settings.network.port : '?'}`);
       } else {
-        info('B.设置热更新', '[平台] .NET 独占占用也未阻止 Go 重监听(409 路径仅单测覆盖)', `${st(pBusy)} note=${pBusy.json && pBusy.json.note}`);
-        const moved = await pollUntil(async () => (await get('/api/v1/health', { base: 'http://127.0.0.1:9193', timeout: 2000 })).status === 200, { timeout: 5000, interval: 400 });
-        if (moved) { BASE = 'http://127.0.0.1:9193'; expectedPort = 9193; }
+        // 严格语义(R2 §9):独占持有者下应当 409;moved 即违规(不放宽)。
+        check('B.设置热更新', '.NET 独占占用 9194 → PUT port=9194 → 409 port_in_use', false, `${st(pBusy)} note=${pBusy.json && pBusy.json.note}(独占持有者未阻止 bind?)`);
+        const moved = await pollUntil(async () => (await get('/api/v1/health', { base: 'http://127.0.0.1:9194', timeout: 2000 })).status === 200, { timeout: 5000, interval: 400 });
+        if (moved) { BASE = 'http://127.0.0.1:9194'; expectedPort = 9194; }
       }
     }
   } catch (e) {

@@ -1,6 +1,6 @@
-// 单位格式化测试 — 覆盖 v1.0.1 契约 §5 全部示例向量与边界
+// 单位格式化测试 — 覆盖全部示例向量与边界
 // （0/999/999999/999999999/1e12/null/NaN/负数/超安全整数/截断不进位/去尾零/千位分隔），
-// 以及 v1.0.2 契约 §8 严格向量（吞吐 <10000 直显 2 位小数截断、999999/1048576/131072 截断族）。
+// 以及严格向量（吞吐 <10000 直显 2 位小数截断、999999/1048576/131072 截断族）。
 import { describe, expect, it } from 'vitest'
 import {
   formatBytes,
@@ -16,6 +16,7 @@ import {
   formatPower,
   formatRequestCount,
   formatThroughput,
+  formatThroughputAxis,
   formatTokenCapacity,
   formatTokenUsage,
   formatTokenUsageAxis,
@@ -193,10 +194,35 @@ describe('图表轴变体', () => {
     expect(formatTokenUsageAxis(12567)).toBe('12.56K')
     expect(formatTokenUsageAxis(null)).toBe('—')
   })
+
+  it('formatThroughputAxis 无单位:阈值双侧 + 截断与 formatThroughput 一致', () => {
+    // <10000:千分位全显(≤2 位小数向下截断、去尾零)
+    expect(formatThroughputAxis(0)).toBe('0')
+    expect(formatThroughputAxis(999)).toBe('999')
+    expect(formatThroughputAxis(2184.569)).toBe('2,184.56') // 截断非四舍五入
+    expect(formatThroughputAxis(9999)).toBe('9,999')
+    expect(formatThroughputAxis(9999.99)).toBe('9,999.99')
+    // ≥10000:缩写无空格(K/M/B/T 同阈值同截断)
+    expect(formatThroughputAxis(10000)).toBe('10K')
+    expect(formatThroughputAxis(12567)).toBe('12.56K')
+    expect(formatThroughputAxis(999999)).toBe('999.99K') // 绝不 1M
+    expect(formatThroughputAxis(1250000)).toBe('1.25M')
+    // 非法输入与符号
+    expect(formatThroughputAxis(null)).toBe('—')
+    expect(formatThroughputAxis(NaN)).toBe('—')
+    expect(formatThroughputAxis(Infinity)).toBe('—')
+    expect(formatThroughputAxis(-15000)).toBe('-15K')
+    // 与 formatThroughput 主体一致(仅去单位:紧凑档去空格与 tok/s)
+    for (const v of [1, 999, 9999, 10000, 12567, 1250000]) {
+      expect(formatThroughputAxis(v)).toBe(
+        formatThroughput(v).replace(/ (\w) tok\/s$/, '$1').replace(/ tok\/s$/, ''),
+      )
+    }
+  })
 })
 
 // ---------------------------------------------------------------------------
-// v1.0.5 契约 §2.4 边界测试表：每家族覆盖基础档 + 临界进位双侧 + 非法输入。
+// 契约 §2.4 边界测试表：每家族覆盖基础档 + 临界进位双侧 + 非法输入。
 // 期望值全部为精确字符串（表驱动），任何进位/单位/分隔符回归都会在此暴露。
 // ---------------------------------------------------------------------------
 
@@ -295,7 +321,7 @@ describe('§2.4 边界表：formatThroughput', () => {
   })
 })
 
-describe('§2.4 边界表：formatBytes（基础档 B，v1.0.5 修复丢单位）', () => {
+describe('§2.4 边界表：formatBytes（基础档 B，修复丢单位）', () => {
   const TABLE: [number | bigint | string | null, string][] = [
     [0, '0 B'],
     [1, '1 B'],
@@ -324,7 +350,7 @@ describe('§2.4 边界表：formatBytes（基础档 B，v1.0.5 修复丢单位�
   })
 })
 
-describe('§2.4 边界表：formatMemFromMB（基础档 MiB，v1.0.5 修复丢单位）', () => {
+describe('§2.4 边界表：formatMemFromMB（基础档 MiB，修复丢单位）', () => {
   const TABLE: [number | bigint | string | null, string][] = [
     [0, '0 MiB'],
     [1, '1 MiB'], // 契约：1→1 MiB

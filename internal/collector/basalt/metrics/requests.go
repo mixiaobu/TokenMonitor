@@ -110,8 +110,8 @@ func (t *requestTracker) update(entries []requestEntry, instanceID, modelName st
 // at the earliest archived value with the same commit, but moves the top-level
 // `started` — so the anchor moves and post-restart r_0001 gets a fresh,
 // collision-free row id. An ENGINE-process restart (gaps.engine_start change)
-// does not reset the requests[] id space at all (§3-8 / Agent A source
-// analysis), so the anchor correctly stays put there. The tracker's
+// does not reset the requests[] id space at all (§3-8), so the anchor correctly
+// stays put there. The tracker's
 // resetIDSpace re-emission on server restart is then idempotent-safe.
 func buildRequestRow(e requestEntry, instanceID, modelName string) storage.RequestLogRow {
 	row := storage.RequestLogRow{

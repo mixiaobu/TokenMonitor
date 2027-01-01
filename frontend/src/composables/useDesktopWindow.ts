@@ -1,4 +1,4 @@
-// 桌面窗口可见性(v1.0.4 托盘/窗口生命周期) — 模块级单例:多消费者共享一套事件订阅。
+// 桌面窗口可见性(托盘/窗口生命周期) — 模块级单例:多消费者共享一套事件订阅。
 // 主信号:Go 侧 runtime.EventsEmit(ctx, "app:window-state", "visible"|"hidden"),
 //   隐藏/显示转换时发;初始隐藏(start_minimized)场景 Go 会在 ~2s 后补发一次。
 // 兜底:wails v2.17.4 全模块不发 window:blur/focus,而 WebView2 窗口隐藏/最小化会翻

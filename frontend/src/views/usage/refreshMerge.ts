@@ -1,4 +1,4 @@
-// 用量页事件驱动刷新的合并/去重原语(纯逻辑,不依赖 Vue/网络;契约 v1.0.2 §2/§3/§5/§6)。
+// 用量页事件驱动刷新的合并/去重原语(纯逻辑,不依赖 Vue/网络;契约 §2/§3/§5/§6)。
 // 独立关注点,各自可单测:
 // 1. createInvalidationBuffer —— 全量失效三态合并(粘滞,不被后续普通事件降级)
 //    + 聚合标志合并(aggregates_changed:任一事件非显式 false → 聚合有变);
@@ -19,7 +19,7 @@ export interface UsageUpdatedLike {
    *  缺省(旧后端/未上线)→ 视为有变(保守刷新);显式 false → 聚合未变
    *  (如仅清理请求记录:明细变了,每日/小时聚合不变)。 */
   aggregates_changed?: boolean
-  /** 本帧覆盖范围内是否发生过清理(v1.0.2 §3 用例③裁定,B 生产;
+  /** 本帧覆盖范围内是否发生过清理(§3 用例③裁定,B 生产;
    *  合并帧 OR 语义:窗口内任一帧为清理即 true)。缺省(旧后端)→ 视为非清理。
    *  true → 强制类(无论第几页/何种排序重取,与「②清理失效」字面一致)。 */
   cleanup?: boolean
@@ -204,7 +204,7 @@ export function createDedupRunner(task: () => Promise<void>) {
 }
 
 // ---------------------------------------------------------------------------
-// 更新类型判定(契约 v1.0.2 §3):七类更新 → 强制类/增量类。
+// 更新类型判定(契约 §3):七类更新 → 强制类/增量类。
 // ①普通增量 ②清理失效 ③漏帧校准 ④SSE 重连 ⑤服务端重启 ⑥自然日切换 ⑦回前台校准。
 // 强制类(②③④⑤⑥⑦):无论当前第几页、何种排序,重取当前查询条件的有效数据;
 // 增量类(①):保持「第一页 + 默认最新排序」守卫,不干扰阅读历史。
@@ -289,7 +289,6 @@ export interface AggregationRefreshPlan {
  * - 仅清理请求记录:aggregates_changed=false(affected_dates 可为空)→
  *   聚合不刷(每日汇总保留),historyChanged 驱动明细,status 按全量失效刷;
  * - 旧后端字段缺省(undefined)→ 缓冲按「有变」处理,行为与升级前一致(保守)。
- * v1.0.3:今日小时趋势并入单一用量趋势(按范围自动粒度),refreshHourly/rangeHasToday 移除。
  */
 export function planAggregationRefresh(input: AggregationRefreshInput): AggregationRefreshPlan {
   const aggregatesRefresh = input.aggregatesChanged

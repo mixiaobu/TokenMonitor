@@ -2,13 +2,13 @@
 
 package app
 
-// 窗口状态的 Win32 采样/恢复(任务书 §11)。
+// 窗口状态的 Win32 采样/恢复。
 //
 // 为什么绕开 runtime.WindowGetSize/Position 而自己调 Win32:
 //   - wails v2.17.4 的 WindowGetPosition 返回物理像素,WindowSetPosition 却会
 //     额外加上当前显示器工作区的 Left/Top(controlbase.go SetPos),副屏/负坐标
 //     下存取不对称;
-//   - 任务书要求显示器断开/分辨率变化时把窗口收敛回可见范围,需要自己取
+//   - 显示器断开/分辨率变化时需要把窗口收敛回可见范围,必须自己取
 //     MONITORINFO 工作区;
 //   - 物理像素 + GetDpiForWindow 可以精确控制「逻辑尺寸跨显示器一致」。
 // 进程已声明 PerMonitorV2 DPI 感知(build/windows/wails.exe.manifest),
@@ -85,8 +85,8 @@ type wsMonitorInfoW struct {
 
 // windowSession 持有一扇窗口的状态记忆会话。newWindowSession 创建;
 // Restore/Start 在 OnStartup(窗口已创建)里调用;Shutdown 在 OnBeforeClose
-// 里同步落盘并停轮询;隐藏收托再恢复显示时 Resume 重启轮询(v1.0.4 窗口
-// 状态机:隐藏只落盘不停记忆)。全部方法线程安全、可重复调用、失败静默降级。
+// 里同步落盘并停轮询;隐藏收托再恢复显示时 Resume 重启轮询(隐藏只落盘
+// 不停记忆)。全部方法线程安全、可重复调用、失败静默降级。
 type windowSession struct {
 	path string // window-state.json 绝对路径
 

@@ -69,6 +69,11 @@ func (d *DB) QueryCount() int64 { return d.queryCount.Load() }
 // interval so the reading reflects only that interval).
 func (d *DB) ResetQueryCount() { d.queryCount.Store(0) }
 
+// Stats 报告底层连接池统计（database/sql 原样）。slowlog 用 WaitDuration
+// 前后差值归因「DB 池等待」：本库为单连接池（SetMaxOpenConns(1)），等待
+// 即其他操作（采集写入/其他读取）占住唯一连接（v1.0.5R2 §4 卡顿归因）。
+func (d *DB) Stats() sql.DBStats { return d.db.Stats() }
+
 // Close closes the database.
 func (d *DB) Close() error { return d.db.Close() }
 
