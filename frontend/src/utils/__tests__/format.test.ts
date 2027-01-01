@@ -4,9 +4,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   formatBytes,
-  formatDuration,
   formatExactInteger,
   formatFrequency,
+  formatIntervalMs,
+  formatLatencyMs,
   formatMemFromMB,
   formatMemRatio,
   formatModelParams,
@@ -18,6 +19,7 @@ import {
   formatTokenCapacity,
   formatTokenUsage,
   formatTokenUsageAxis,
+  formatUptimeMs,
 } from '../format'
 
 describe('formatTokenUsage（十进制 1000 进位）', () => {
@@ -184,20 +186,333 @@ describe('formatExactInteger', () => {
   })
 })
 
-describe('formatDuration', () => {
-  it('自适应时长与边界', () => {
-    expect(formatDuration(500)).toBe('500 ms')
-    expect(formatDuration(65000)).toBe('1m 5s')
-    expect(formatDuration(-1)).toBe('—')
-    expect(formatDuration(null)).toBe('—')
-  })
-})
-
 describe('图表轴变体', () => {
   it('formatTokenUsageAxis 无空格紧凑', () => {
     expect(formatTokenUsageAxis(999999)).toBe('999.99K') // 绝不 1M
     expect(formatTokenUsageAxis(1234567890)).toBe('1.23B')
     expect(formatTokenUsageAxis(12567)).toBe('12.56K')
     expect(formatTokenUsageAxis(null)).toBe('—')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// v1.0.5 契约 §2.4 边界测试表：每家族覆盖基础档 + 临界进位双侧 + 非法输入。
+// 期望值全部为精确字符串（表驱动），任何进位/单位/分隔符回归都会在此暴露。
+// ---------------------------------------------------------------------------
+
+describe('§2.4 边界表：formatTokenUsage / formatModelParams / formatRequestCount（基础档裸数）', () => {
+  // 表项：[输入, 期望]。三家族共用同一 decimal 1000 进位实现，逐值同断言。
+  const TABLE: [number | bigint | string | null, string][] = [
+    [0, '0'],
+    [1, '1'],
+    [0.5, '0.5'],
+    [518.7, '518.7'],
+    [999, '999'], // 基础档上侧：裸数
+    [1000, '1 K'], // 临界进位：1000 → K
+    [1023, '1.02 K'], // 十进制家族基础档为 <1000：1023 → 1.02 K
+    [1024, '1.02 K'],
+    [1536, '1.53 K'],
+    [32768, '32.76 K'],
+    [65536, '65.53 K'],
+    [131072, '131.07 K'],
+    [999999, '999.99 K'], // 绝不 1 M
+    [1000000, '1 M'],
+    [1048576, '1.04 M'],
+    [1234567890, '1.23 B'],
+    [9007199254740992n, '9007.19 T'], // 2^53 bigint
+    ['12345678901234567890', '12345678.9 T'], // 超 2^53 字符串
+    [null, '—'],
+    [NaN, '—'],
+    [Infinity, '—'],
+    [-1500, '-1.5 K'],
+  ]
+  it.each(TABLE)('formatTokenUsage %#', (input, expected) => {
+    expect(formatTokenUsage(input)).toBe(expected)
+  })
+  it.each(TABLE)('formatModelParams %#', (input, expected) => {
+    expect(formatModelParams(input)).toBe(expected)
+  })
+  it.each(TABLE)('formatRequestCount %#', (input, expected) => {
+    expect(formatRequestCount(input)).toBe(expected)
+  })
+})
+
+describe('§2.4 边界表：formatTokenCapacity（1024 进位，基础档裸数）', () => {
+  const TABLE: [number | bigint | string | null, string][] = [
+    [0, '0'],
+    [1, '1'],
+    [0.5, '0.5'],
+    [518.7, '518.7'],
+    [999, '999'],
+    [1000, '1,000'], // <1024：裸数千位分隔
+    [1023, '1,023'],
+    [1024, '1 K'], // 临界进位
+    [1536, '1.5 K'],
+    [32768, '32 K'],
+    [65536, '64 K'],
+    [131072, '128 K'],
+    [999999, '976.56 K'],
+    [1000000, '976.56 K'],
+    [1048576, '1 M'],
+    [1234567890, '1.14 G'],
+    [9007199254740992n, '8388608 G'], // 2^53 / 2^30 = 2^23
+    [null, '—'],
+    [NaN, '—'],
+    [Infinity, '—'],
+    [-1500, '-1.46 K'], // 1500/1024 = 1.4648 截断
+  ]
+  it.each(TABLE)('formatTokenCapacity %#', (input, expected) => {
+    expect(formatTokenCapacity(input)).toBe(expected)
+  })
+})
+
+describe('§2.4 边界表：formatThroughput', () => {
+  const TABLE: [number | bigint | string | null, string][] = [
+    [0, '0 tok/s'],
+    [1, '1 tok/s'],
+    [0.5, '0.5 tok/s'],
+    [518.7, '518.7 tok/s'],
+    [999, '999 tok/s'],
+    [1000, '1,000 tok/s'],
+    [1023, '1,023 tok/s'],
+    [1024, '1,024 tok/s'],
+    [1536, '1,536 tok/s'],
+    [32768, '32.76 K tok/s'], // ≥10000 缩写
+    [65536, '65.53 K tok/s'],
+    [131072, '131.07 K tok/s'],
+    [999999, '999.99 K tok/s'],
+    [1000000, '1 M tok/s'],
+    [1048576, '1.04 M tok/s'],
+    [1234567890, '1.23 B tok/s'],
+    [9007199254740992n, '9007.19 T tok/s'],
+    [null, '—'],
+    [NaN, '—'],
+    [Infinity, '—'],
+    [-1500, '-1,500 tok/s'], // <10000 直显带千位分隔
+  ]
+  it.each(TABLE)('formatThroughput %#', (input, expected) => {
+    expect(formatThroughput(input)).toBe(expected)
+  })
+})
+
+describe('§2.4 边界表：formatBytes（基础档 B，v1.0.5 修复丢单位）', () => {
+  const TABLE: [number | bigint | string | null, string][] = [
+    [0, '0 B'],
+    [1, '1 B'],
+    [0.5, '0.5 B'],
+    [518.7, '518.7 B'],
+    [999, '999 B'], // 契约修复向量：缺单位 → 999 B
+    [1000, '1,000 B'],
+    [1023, '1,023 B'], // 基础档上侧
+    [1024, '1 KiB'], // 临界进位
+    [1536, '1.5 KiB'],
+    [32768, '32 KiB'],
+    [65536, '64 KiB'],
+    [131072, '128 KiB'],
+    [999999, '976.56 KiB'],
+    [1000000, '976.56 KiB'],
+    [1048576, '1 MiB'],
+    [1234567890, '1.14 GiB'],
+    [9007199254740992n, '8192 TiB'], // 2^53 / 2^40 = 2^13
+    [null, '—'],
+    [NaN, '—'],
+    [Infinity, '—'],
+    [-1500, '-1.46 KiB'],
+  ]
+  it.each(TABLE)('formatBytes %#', (input, expected) => {
+    expect(formatBytes(input)).toBe(expected)
+  })
+})
+
+describe('§2.4 边界表：formatMemFromMB（基础档 MiB，v1.0.5 修复丢单位）', () => {
+  const TABLE: [number | bigint | string | null, string][] = [
+    [0, '0 MiB'],
+    [1, '1 MiB'], // 契约：1→1 MiB
+    [0.5, '0.5 MiB'],
+    [518.7, '518.7 MiB'], // 契约修复向量：原返回 518.7 缺单位
+    [999, '999 MiB'],
+    [1000, '1,000 MiB'],
+    [1023, '1,023 MiB'], // 契约：1023→1,023 MiB
+    [1024, '1 GiB'], // 契约：1024→1 GiB
+    [1536, '1.5 GiB'], // 契约：1536→1.5 GiB
+    [32768, '32 GiB'], // 契约：32768→32 GiB
+    [65536, '64 GiB'],
+    [131072, '128 GiB'],
+    [999999, '976.56 GiB'],
+    [1000000, '976.56 GiB'],
+    [1048576, '1 TiB'],
+    [1234567890, '1177.37 TiB'],
+    [262144, '256 GiB'], // 契约：262144→256 GiB
+    [9007199254740992n, '8589934592 TiB'], // 2^53 / 2^20 = 2^33
+    [null, '—'],
+    [NaN, '—'],
+    [Infinity, '—'],
+    [-1500, '-1.46 GiB'],
+  ]
+  it.each(TABLE)('formatMemFromMB %#', (input, expected) => {
+    expect(formatMemFromMB(input)).toBe(expected)
+  })
+})
+
+describe('§2.4 边界表：formatPower / formatFrequency / formatPercent', () => {
+  const POWER_TABLE: [number | null, string][] = [
+      [0, '0 W'],
+      [1, '1 W'],
+      [0.5, '0.5 W'],
+      [518.7, '518.7 W'],
+      [999, '999 W'],
+      [1000, '1 kW'], // 临界进位
+      [1023, '1.02 kW'],
+      [1024, '1.02 kW'],
+      [1536, '1.53 kW'], // 1.536 向下截断
+      [32768, '32.76 kW'],
+      [999999, '999.99 kW'], // 绝不 1 MW
+      [1000000, '1 MW'],
+      [1048576, '1.04 MW'],
+      [1234567890, '1234.56 MW'],
+      [null, '—'],
+      [NaN, '—'],
+    [-1500, '-1.5 kW'],
+  ]
+  it.each(POWER_TABLE)('formatPower %#', (input, expected) => {
+    expect(formatPower(input)).toBe(expected)
+  })
+
+  const FREQ_TABLE: [number | null, string][] = [
+      [0, '0 MHz'],
+      [1, '1 MHz'],
+      [0.5, '0.5 MHz'],
+      [518.7, '518.7 MHz'],
+      [999, '999 MHz'],
+      [1000, '1 GHz'], // 临界进位
+      [1023, '1.02 GHz'],
+      [1024, '1.02 GHz'],
+      [1536, '1.53 GHz'],
+      [32768, '32.76 GHz'],
+      [999999, '999.99 GHz'],
+      [1000000, '1000 GHz'],
+      [1048576, '1048.57 GHz'],
+      [1234567890, '1234567.89 GHz'],
+      [null, '—'],
+      [NaN, '—'],
+    [-1500, '-1.5 GHz'],
+  ]
+  it.each(FREQ_TABLE)('formatFrequency %#', (input, expected) => {
+    expect(formatFrequency(input)).toBe(expected)
+  })
+
+  const PERCENT_TABLE: [number | null, string][] = [
+      [0, '0%'],
+      [1, '1%'],
+      [0.5, '0.5%'],
+      [518.7, '518.7%'],
+      [999, '999%'],
+      [1000, '1000%'],
+      [1023, '1023%'],
+      [1024, '1024%'],
+      [1536, '1536%'],
+      [32768, '32768%'],
+      [999999, '999999%'],
+      [1000000, '1000000%'],
+      [1048576, '1048576%'],
+      [1234567890, '1234567890%'],
+      [98.4170913696289, '98.41%'], // 契约 §10：禁裸浮点
+      [null, '—'],
+      [NaN, '—'],
+    [-1500, '-1500%'],
+  ]
+  it.each(PERCENT_TABLE)('formatPercent %#', (input, expected) => {
+    expect(formatPercent(input)).toBe(expected)
+  })
+})
+
+describe('§2.4 边界表：formatExactInteger / formatMemRatio', () => {
+  const EXACT_TABLE: [number | bigint | string | null, string][] = [
+      [0, '0'],
+      [1, '1'],
+      [0.5, '0'],
+      [518.7, '518'],
+      [999, '999'],
+      [1000, '1,000'],
+      [1023, '1,023'],
+      [1024, '1,024'],
+      [1536, '1,536'],
+      [32768, '32,768'],
+      [65536, '65,536'],
+      [131072, '131,072'],
+      [999999, '999,999'],
+      [1000000, '1,000,000'],
+      [1048576, '1,048,576'],
+      [1234567890, '1,234,567,890'],
+      [9007199254740992n, '9,007,199,254,740,992'],
+      ['12345678901234567890', '12,345,678,901,234,567,890'],
+      [null, '—'],
+      [NaN, '—'],
+      [Infinity, '—'],
+    [-1500, '-1,500'],
+  ]
+  it.each(EXACT_TABLE)('formatExactInteger %#', (input, expected) => {
+    expect(formatExactInteger(input)).toBe(expected)
+  })
+
+  it('formatMemRatio（按总量选档、统一单位；基础档 MiB）', () => {
+    expect(formatMemRatio(518.7, 999)).toBe('518.7 / 999 MiB')
+    expect(formatMemRatio(999, 1023)).toBe('999 / 1,023 MiB')
+    expect(formatMemRatio(518.7, 1024)).toBe('0.5 / 1 GiB') // 总量进位 → GiB 统一档
+    expect(formatMemRatio(24944.64, 32768)).toBe('24.36 / 32 GiB')
+    expect(formatMemRatio(0, 32768)).toBe('0 / 32 GiB')
+    expect(formatMemRatio(null, null)).toBe('—')
+  })
+})
+
+describe('§2.2 时间三函数', () => {
+  it('formatIntervalMs（采集配置间隔）', () => {
+    expect(formatIntervalMs(500)).toBe('0.5 秒') // 契约示例
+    expect(formatIntervalMs(2000)).toBe('2 秒') // 契约示例
+    expect(formatIntervalMs(2500)).toBe('2.5 秒') // 契约示例
+    expect(formatIntervalMs(250)).toBe('0.2 秒')
+    expect(formatIntervalMs(999)).toBe('0.9 秒') // 1 位向下截断
+    expect(formatIntervalMs(0)).toBe('0 秒')
+    expect(formatIntervalMs(60000)).toBe('60 秒') // 合法范围上限
+    expect(formatIntervalMs(-1)).toBe('—')
+    expect(formatIntervalMs(null)).toBe('—')
+    expect(formatIntervalMs(NaN)).toBe('—')
+    expect(formatIntervalMs(Infinity)).toBe('—')
+  })
+
+  it('formatLatencyMs（请求延迟/耗时）', () => {
+    expect(formatLatencyMs(156)).toBe('156 ms') // 契约示例
+    expect(formatLatencyMs(0)).toBe('0 ms')
+    expect(formatLatencyMs(999)).toBe('999 ms')
+    expect(formatLatencyMs(1000)).toBe('1 s') // 去尾零
+    expect(formatLatencyMs(1200)).toBe('1.2 s') // 契约示例
+    expect(formatLatencyMs(1250)).toBe('1.2 s') // 1 位向下截断
+    expect(formatLatencyMs(59999)).toBe('59.9 s')
+    expect(formatLatencyMs(60000)).toBe('1m') // 秒 0 省略
+    expect(formatLatencyMs(205000)).toBe('3m 25s') // 契约示例
+    expect(formatLatencyMs(3599999)).toBe('59m 59s')
+    expect(formatLatencyMs(3600000)).toBe('1h')
+    expect(formatLatencyMs(5400000)).toBe('1h 30m')
+    expect(formatLatencyMs(7200000)).toBe('2h') // 分 0 省略
+    expect(formatLatencyMs(-5)).toBe('—')
+    expect(formatLatencyMs(null)).toBe('—')
+    expect(formatLatencyMs(NaN)).toBe('—')
+    expect(formatLatencyMs(Infinity)).toBe('—')
+  })
+
+  it('formatUptimeMs（运行时长）', () => {
+    expect(formatUptimeMs(0)).toBe('0 分钟') // 真实 0 保留
+    expect(formatUptimeMs(500)).toBe('0 分钟')
+    expect(formatUptimeMs(3540000)).toBe('59 分钟')
+    expect(formatUptimeMs(3600000)).toBe('1 小时') // 分 0 省略
+    expect(formatUptimeMs(5400000)).toBe('1 小时 30 分钟')
+    expect(formatUptimeMs(7200000)).toBe('2 小时')
+    expect(formatUptimeMs(86340000)).toBe('23 小时 59 分钟')
+    expect(formatUptimeMs(86400000)).toBe('1 天') // 小时 0 省略
+    expect(formatUptimeMs(129600000)).toBe('1 天 12 小时') // 契约示例（36h）
+    expect(formatUptimeMs(-1)).toBe('—')
+    expect(formatUptimeMs(null)).toBe('—')
+    expect(formatUptimeMs(NaN)).toBe('—')
+    expect(formatUptimeMs(Infinity)).toBe('—')
   })
 })

@@ -118,12 +118,3 @@ export function completenessTone(c: string | null | undefined): 'ok' | 'warn' | 
   if (c === 'complete') return 'ok'
   return 'neutral'
 }
-
-/** 毫秒耗时人性化:≥1000ms → "x.x s";否则 "N ms"(请求表 TTFT/耗时列共用)。
- *  保留原因(v1.0.2 §8 裁定):TTFT 需亚秒精度(1.5 s 不得取整成 2 s),
- *  formatDuration 只到整数秒,会丢信息——故不并入统一时长函数。 */
-export function fmtMsHuman(ms: number | null | undefined): string {
-  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return '—'
-  if (ms >= 1000) return `${(ms / 1000).toFixed(1)} s`
-  return `${Math.round(ms)} ms`
-}

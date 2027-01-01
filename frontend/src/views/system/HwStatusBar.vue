@@ -1,26 +1,25 @@
 <script setup lang="ts">
-// 硬件采集状态条:仅真实模式渲染(SystemStatus.status 非空;
-// demo 模式后端置 nil → 父级不渲染本组件,两源不混)。
-// 内容:三子系统状态点(GPU / CPU / 内存,各自独立可降级;正常态不加说明文字,
-// 异常态 title 给出简洁原因)+ 最近错误(last_error,ellipsis+title)
-// + 采集间隔 +「重新检测」按钮 → 父级 reinitSystem()(只刷新 status,不清历史曲线)。
-// 采样时间由页脚「硬件数据采集于」统一展示,本条不重复。
+// 硬件采集状态条(v1.0.5 契约 §9 精简):仅异常态渲染——
+// 正常态由父级 v-if 判定后不占行(减绿点与文字,不重复状态圆点);
+// 异常态(任一子系统失败或存在最近错误)展示:三子系统状态点
+// (异常者 title 给出简洁原因)+ 最近错误(last_error,ellipsis+title)。
+// 「重新检测」统一收敛到系统页页头操作区(正常态亦可用),本条不再承载按钮;
+// 采集间隔与设置页「硬件采集间隔」重复,不再展示。
 import StatusDot from '@/components/StatusDot.vue'
 import type { HardwareStatusInfo } from '@/api/types'
 
 defineProps<{
   status: HardwareStatusInfo
-  /** 重新检测请求进行中(按钮禁用 + 文案)。 */
-  busy?: boolean
 }>()
-
-defineEmits<{ reinit: [] }>()
 </script>
 
 <template>
   <div class="hw-status" role="status">
     <div class="hw-status-dots">
-      <span class="hw-status-item" :title="status.nvml_available ? undefined : '未获取到 GPU 数据,可重新检测'">
+      <span
+        class="hw-status-item"
+        :title="status.nvml_available ? undefined : '未获取到 GPU 数据,可重新检测'"
+      >
         <StatusDot :state="status.nvml_available ? 'online' : 'offline'" label="GPU" />
       </span>
       <span class="hw-status-item" :title="status.cpu_ok ? undefined : 'CPU 数据采样失败'">
@@ -34,13 +33,6 @@ defineEmits<{ reinit: [] }>()
     <p v-if="status.last_error" class="hw-status-error clip" :title="status.last_error">
       {{ status.last_error }}
     </p>
-
-    <div class="hw-status-meta">
-      <span>间隔 {{ status.interval_ms }}ms</span>
-      <button type="button" class="btn btn-secondary" :disabled="busy" @click="$emit('reinit')">
-        {{ busy ? '重新检测…' : '重新检测' }}
-      </button>
-    </div>
   </div>
 </template>
 
@@ -74,21 +66,5 @@ defineEmits<{ reinit: [] }>()
   min-width: 0;
   margin: 0;
   color: var(--danger);
-}
-.hw-status-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--sp-2) var(--sp-3);
-  margin-left: auto;
-  min-width: 0;
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
-}
-@media (max-width: 767px) {
-  /* 移动端:元信息不右推,自然折行堆叠 */
-  .hw-status-meta {
-    margin-left: 0;
-  }
 }
 </style>

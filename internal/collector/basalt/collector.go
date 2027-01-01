@@ -19,6 +19,7 @@ package basalt
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -262,6 +263,12 @@ type BasaltCollector struct {
 	dirtyDates  map[string]struct{}
 	todayDate   string
 
+	// todayCache：最后一次成功的 aggregateToday 结果（v1.0.5 契约 §7.3：
+	// 查询失败保留最后有效值，禁止错误覆盖已确认统计——托盘/SSE 读路径
+	// 绝不因瞬时 DB 故障显示零值）。guarded by c.mu（纯内存字段，锁内无 DB）。
+	todayCache    model.TodayStats
+	todayCacheSet bool
+
 	// usageevent 发布器（v1.0.1 契约 §2）：统计事务提交后排队的
 	// usage_updated 事变经它发布；nil（未接线）→ 不发布。
 	// guarded by c.mu，见 polling.go 的 queue/drain。
@@ -491,18 +498,35 @@ func (c *BasaltCollector) liveSnapshotLocked(now time.Time) model.LiveSnapshot {
 }
 
 // Today implements collector.Collector: monitor.db same-day aggregate via
-// the single aggregate source (contract §3.4, same as usage/summary). Engine
-// cumulative totals are NEVER written here (user red line) — only real
-// per-request rows committed through D's OnMetrics feed this table.
+// the single aggregate source (contract §3.4 + v1.0.5 契约 §7.3, same sources
+// as usage/summary). Engine cumulative totals are NEVER written here (user
+// red line) — only real per-request rows committed through D's OnMetrics feed
+// this table.
 //
 // The SQLite query runs with c.mu RELEASED (Phase 5 audit, Agent A): holding
 // the collector mutex across a DB read blocked every polling driver and every
 // other reader (EngineStatus/Snapshot/LiveState) for the query's duration.
+// 查询失败（§7.3：失败 ≠ 真实 0）时保留最后一次成功结果——托盘/SSE 读路径
+// 绝不因瞬时 DB 故障显示零值、覆盖已确认统计。
 func (c *BasaltCollector) Today() model.TodayStats {
 	c.mu.Lock()
 	db := c.db
 	c.mu.Unlock()
-	return aggregateToday(db)
+	stats, ok := aggregateToday(db)
+	if ok {
+		c.mu.Lock()
+		c.todayCache, c.todayCacheSet = stats, true
+		c.mu.Unlock()
+		return stats
+	}
+	// 查询失败：保留最后有效值；从未成功过才落零值（此时调用方无从区分，
+	// 与旧行为一致——错误语义的标记字段由 REST 侧 aggregates_ok 承载）。
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.todayCacheSet {
+		return c.todayCache
+	}
+	return stats
 }
 
 // aggregateToday runs the same-day aggregate. It touches NO other collector
@@ -516,41 +540,66 @@ func (c *BasaltCollector) Today() model.TodayStats {
 // 通道B (request_log) while the REST side read 通道A (daily_usage) and the two
 // disagreeing whenever the channels diverge.
 //
-// 通道B (request_log, via Aggregate) is kept for two reasons, exactly as in
-// buildSummary: (1) the fallback for days that have no daily_usage row yet;
-// (2) AvgDecodeTokS ALWAYS comes from 通道B, because daily_usage does not store
-// Σdecode_ms and the weighted average cannot be reconstructed from a stored day
-// row (the same contract deviation buildSummary documents, PHASE3.5 §七).
-func aggregateToday(db *storage.DB) model.TodayStats {
+// 平均生成速度（v1.0.5 契约 §7.3 来源统一）：唯一权威来源 = 持久聚合
+// （usage_hourly/decode_ms 口径，UsageHourlyAgg 今日桶），与 buildSummary
+// 完全同口径；request_log 聚合（Aggregate）仅用于无 daily_usage 日行的
+// Token 兜底与单请求展示。旧版「AvgDecodeTokS 恒取通道B」的契约偏差就此
+// 消除（daily_usage 不存 Σdecode_ms，但 usage_hourly 存——范围聚合可重构）。
+//
+// ok（v1.0.5 契约 §7.3 错误语义）：权威查询（通道A日行/通道B聚合/持久聚合）
+// 全部成功 → true；任一失败 → false 且 stats 为降级/零值——调用方据此保留
+// 最后有效值，禁止错误覆盖已确认历史。DailyRow 的 sql.ErrNoRows 是正常
+// 「无日行」（走通道B兜底），不算失败。
+func aggregateToday(db *storage.DB) (model.TodayStats, bool) {
 	if db == nil {
-		return model.TodayStats{}
+		return model.TodayStats{}, false
 	}
 	now := time.Now()
-	// 通道B aggregate: needed for AvgDecodeTokS and the fallback path. On error
-	// treat as empty — WeightedAvgDecodeTokS on a zero AggTotals is nil-safe.
+	today := now.Format("2006-01-02")
+	ok := true
+
+	// 通道B聚合：Token 兜底路径专用；失败不再静默按空处理（§7.3）。
 	from, to := storage.TodayBounds(now)
 	agg, aggErr := db.Aggregate(from, to)
 	if aggErr != nil {
-		log.Printf("basalt: today aggregate: %v", aggErr)
+		log.Printf("basalt: today 通道B聚合失败: %v", aggErr)
+		ok = false
 	}
-	stats := model.TodayStats{AvgDecodeTokS: agg.WeightedAvgDecodeTokS()}
+
+	// 平均生成速度：持久聚合（usage_hourly/decode_ms）唯一权威来源（§7.3）。
+	stats := model.TodayStats{}
+	hAgg, hErr := db.UsageHourlyAgg(today, today)
+	if hErr != nil {
+		log.Printf("basalt: today 持久聚合失败: %v", hErr)
+		ok = false
+	} else {
+		stats.AvgDecodeTokS = hAgg.WeightedAvgDecodeTokS()
+	}
+
 	// 通道A (daily_usage) wins for the token fields — aligns with REST
 	// buildSummary so overview.today == summary.today by construction.
-	if row, err := db.DailyRow(now.Format("2006-01-02")); err == nil {
+	row, err := db.DailyRow(today)
+	switch {
+	case err == nil:
 		stats.TotalTokens = row.TotalTokens
 		stats.InputTokens = row.InputTokens
 		stats.OutputTokens = row.OutputTokens
 		stats.CachedTokens = row.CachedTokens
 		stats.RequestCount = row.Requests
-		return stats
+		return stats, ok
+	case err != sql.ErrNoRows:
+		log.Printf("basalt: today 通道A日行查询失败: %v", err)
+		ok = false
 	}
-	// 通道B fallback: no daily_usage row for today yet.
-	stats.TotalTokens = agg.TotalTokens
-	stats.InputTokens = agg.InputTokens
-	stats.OutputTokens = agg.OutputTokens
-	stats.CachedTokens = agg.CachedTokens
-	stats.RequestCount = agg.RequestCount
-	return stats
+	// 通道B fallback: no daily_usage row for today yet（或通道A查询失败）。
+	if aggErr == nil {
+		stats.TotalTokens = agg.TotalTokens
+		stats.InputTokens = agg.InputTokens
+		stats.OutputTokens = agg.OutputTokens
+		stats.CachedTokens = agg.CachedTokens
+		stats.RequestCount = agg.RequestCount
+	}
+	return stats, ok
 }
 
 // ThroughputWindow implements collector.Collector: filters D's local 1h ring
@@ -605,11 +654,28 @@ func (c *BasaltCollector) Snapshot() collector.Snapshot {
 		Live:       c.liveStateLocked(),
 		Throughput: c.throughputWindowLocked(time.Hour),
 	}
+	// 快照内 requests 的采样时刻 = /slots 最近成功轮询（契约 v1.0.5 §5）。
+	if !c.lastSlots.IsZero() {
+		snap.RequestsSampledAt = c.lastSlots.UnixMilli()
+	}
 	db := c.db
 	c.mu.Unlock()
 	if snap.Requests == nil {
 		snap.Requests = []model.RequestInfo{}
 	}
-	snap.Today = aggregateToday(db)
+	// 今日统计与 Today() 同语义：查询失败保留最后有效值（§7.3）。
+	today, ok := aggregateToday(db)
+	if ok {
+		c.mu.Lock()
+		c.todayCache, c.todayCacheSet = today, true
+		c.mu.Unlock()
+	} else {
+		c.mu.Lock()
+		if c.todayCacheSet {
+			today = c.todayCache
+		}
+		c.mu.Unlock()
+	}
+	snap.Today = today
 	return snap
 }

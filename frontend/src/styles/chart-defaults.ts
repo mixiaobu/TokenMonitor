@@ -10,5 +10,6 @@ export {
   minuteBoundaryFormatter,
   minuteLabelStep,
   dedupMinuteLabelFormatter,
+  bucketIsFuture,
 } from '../utils/chart-defaults'
 export type { ChartColors } from '../utils/chart-defaults'

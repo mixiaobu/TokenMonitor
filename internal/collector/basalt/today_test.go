@@ -82,7 +82,7 @@ func TestAggregateTodayPrefersChannelA(t *testing.T) {
 
 	// THE regression assertion: aggregateToday returns 通道A (daily_usage), not
 	// 通道B. Pre-fix this returned RequestCount=3 / TotalTokens=1515.
-	stats := aggregateToday(db)
+	stats, _ := aggregateToday(db)
 	if stats.RequestCount != 1 {
 		t.Errorf("aggregateToday RequestCount = %d, want 1 (通道A daily_usage; 通道B would give 3)",
 			stats.RequestCount)

@@ -3,7 +3,7 @@
 // min/max、时间轴格式、全部模式双 Y 轴与 series。颜色一律来自 useChartTheme 的 CSS 变量 palette。
 import type { ThroughputPoint } from '@/api/types'
 import { baseLineOption, minuteBoundaryFormatter, minuteLabelStep } from '@/utils/chart-defaults'
-import { formatThroughput, formatTokenUsageAxis } from '@/utils/format'
+import { fmtTime, formatThroughput, formatTokenUsageAxis } from '@/utils/format'
 
 /** 图表切换(契约 v1.0.3 §6):生成 / 预填充 / 全部。 */
 export type ThroughputMode = 'decode' | 'prefill' | 'all'
@@ -32,6 +32,8 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
   const { points, mode, palette, nowTs, windowMs } = args
   const base = baseLineOption() as Record<string, any>
 
+  // 数据语义(v1.0.5 契约 §10):确认空闲 → 数据源给 0(实线连续,formatThroughput(0)="0 tok/s");
+  // 采集失败/未知 → null(断线,connectNulls=false,Tooltip「—」);生成中 → 实际值。
   const decodeData = points.map(p => [p.ts, p.decode_tok_s])
   const prefillData = points.map(p => [p.ts, p.prefill_tok_s])
 
@@ -122,6 +124,8 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
     tooltip: {
       ...(typeof base.tooltip === 'object' && base.tooltip !== null ? base.tooltip : {}),
       trigger: 'axis',
+      // 时间轴 Tooltip 标题语义化(HH:mm:ss),禁裸时间戳
+      axisValueFormatter: (v: unknown) => (typeof v === 'number' ? fmtTime(v) : '—'),
       valueFormatter: (v: unknown) => (typeof v === 'number' ? formatThroughput(v) : '—'),
     },
     legend:

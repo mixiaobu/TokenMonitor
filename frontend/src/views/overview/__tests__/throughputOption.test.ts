@@ -4,7 +4,7 @@
 // nil decode → [ts, null] gap 标记 + connectNulls=false(断线不画 0)。
 import { describe, expect, it } from 'vitest'
 import { buildThroughputOption, type ThroughputMode } from '../throughputOption'
-import { formatThroughput } from '@/utils/format'
+import { fmtTime, formatThroughput } from '@/utils/format'
 
 // 最小 DOM 桩:readChartColors 在调用时读 documentElement 的 CSS 变量(import 无模块级 DOM 依赖)。
 const g = globalThis as unknown as Record<string, unknown>
@@ -86,5 +86,34 @@ describe('buildThroughputOption(术语与断线,契约 v1.0.3 §6/§2)', () => {
     expect(fmt(120.5)).toBe(formatThroughput(120.5))
     expect(fmt(null)).toBe('—')
     expect(fmt(undefined)).toBe('—')
+  })
+
+  it('Tooltip 时间轴标题:fmtTime 语义化(HH:mm:ss),非数值 → 「—」', () => {
+    const opt = build('decode')
+    const fmt = opt.tooltip.axisValueFormatter as (v: unknown) => string
+    expect(fmt(0)).toBe(fmtTime(0))
+    expect(fmt('x')).toBe('—')
+  })
+
+  it('确认空闲 0 → 数据保留 0(实线连续),Tooltip「0 tok/s」;未知 null → gap 断线', () => {
+    const opt = buildThroughputOption({
+      points: [
+        { ts: 1000, decode_tok_s: 0, prefill_tok_s: 0 }, // 确认空闲 → 0
+        { ts: 2000, decode_tok_s: null, prefill_tok_s: null }, // 采集失败/未知 → null
+        { ts: 3000, decode_tok_s: 66.6, prefill_tok_s: null }, // 生成中 → 实际值
+      ],
+      mode: 'decode',
+      palette,
+      nowTs: 3000,
+      windowMs: 5 * 60 * 1000,
+    }) as Record<string, any>
+    expect(opt.series[0].data).toEqual([
+      [1000, 0],
+      [2000, null],
+      [3000, 66.6],
+    ])
+    expect(opt.series[0].connectNulls).toBe(false)
+    const fmt = opt.tooltip.valueFormatter as (v: unknown) => string
+    expect(fmt(0)).toBe('0 tok/s')
   })
 })

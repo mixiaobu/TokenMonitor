@@ -18,8 +18,11 @@
 //   卸载 dispose + seq 守卫:dispose 后在途响应不再写 ref(契约 §4)。
 // 跨天(§4):dayEpoch 变化 → 预设范围按新 serverToday 滑动重算(自定义不变)+ 强制校准。
 // usage/status 端点未上线(404)→ 缺口明细不可得占位,不白屏不报错。
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
+
+// keep-alive include 匹配用显式组件名(App.vue 缓存清单)
+defineOptions({ name: 'UsageView' })
 import Panel from '@/components/ui/Panel.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import { useMobile } from '@/composables/useMobile'
@@ -56,6 +59,10 @@ const engineStore = useEngineStore()
 
 /** 卸载标志(契约 §4):dispose 后所有在途响应一律不写 ref(seq 守卫之外的第二道闸)。 */
 let viewDisposed = false
+// keep-alive 激活态(契约 §11:不可见/离开页面不高频更新):停用期间事件驱动刷新
+// 全部跳过(增量缓冲保留),激活时一次强制校准补账;首次激活不重复校准(首屏已加载)。
+let viewActive = true
+let everActivated = false
 
 const rangeKey = ref<RangeKey>('today')
 const query = ref<UsageQuery>({ range: 'today' })
@@ -213,7 +220,7 @@ const scheduler = createMergeScheduler({
 })
 
 function scheduleIncrementalRefresh(event: UsageUpdatedEvent): void {
-  if (document.hidden) return // 隐藏时跳过;回前台立即强制校准兜底
+  if (document.hidden || !viewActive) return // 隐藏/停用时跳过;回前台/激活时强制校准兜底
   invalidationBuffer.merge(event)
   if (event.completeness !== undefined) pendingCompleteness = event.completeness
   // 校准期间的事件只缓冲:校准完成后由 settleCalibration 统一开一次增量窗口(去重)。
@@ -227,7 +234,7 @@ function flushIncrementalRefresh(): void {
   const completenessChanged =
     pendingCompleteness !== undefined && pendingCompleteness !== statusCompleteness
   pendingCompleteness = undefined
-  if (document.hidden) return // 隐藏期间放弃合并;回前台强制校准兜底
+  if (document.hidden || !viewActive) return // 隐藏/停用时放弃合并;回前台/激活时校准兜底
   const { from, to } = effectiveDates.value
   // 交集判定:全量失效,或任一具体日期落在查询范围内(日期字符串字典序=时间序)。
   const intersects = intersectsQueryRange(snap, from, to)
@@ -259,7 +266,7 @@ function forceDetailTokens(): void {
  * 避免 requests-only 清理重取 summary/trend/status。
  */
 function forcedRefresh(): void {
-  if (document.hidden) return // 隐藏时跳过;回前台校准兜底
+  if (document.hidden || !viewActive) return // 隐藏/停用时跳过;回前台/激活时校准兜底
   scheduler.cancel() // 校准与增量去重:取消待合并窗口,禁止「立即全量 + 延迟重复增量」
   invalidationBuffer.take()
   pendingCompleteness = undefined
@@ -296,7 +303,7 @@ watch(
     const prevRevision = lastObservedRevision
     const revision = engineStore.usageRevision
     lastObservedRevision = revision
-    if (document.hidden) return
+    if (document.hidden || !viewActive) return
     const event = engineStore.lastUsageEvent
     if (!event) {
       if (prevRevision <= 0) return // 首连基线(hello 首次下发):首屏加载已覆盖,不校准
@@ -349,20 +356,41 @@ watch(
 
 // 回前台立即校准一次(⑦;不等 60s 兜底),与 SSE 回前台重连语义一致。
 function onVisibilityChange(): void {
-  if (!document.hidden && !viewDisposed) forcedRefresh()
+  if (!document.hidden && viewActive && !viewDisposed) forcedRefresh()
+}
+
+/** 低频校准定时器:激活期间单实例运行(停用即停,契约 §11 定时器/不可见页面)。 */
+function startCalibration(): void {
+  if (calibrationTimer !== undefined) return
+  calibrationTimer = window.setInterval(() => {
+    if (!document.hidden && viewActive && !viewDisposed) forcedRefresh()
+  }, CALIBRATION_MS)
+}
+function stopCalibration(): void {
+  if (calibrationTimer !== undefined) window.clearInterval(calibrationTimer)
+  calibrationTimer = undefined
 }
 
 onMounted(() => {
-  calibrationTimer = window.setInterval(() => {
-    if (!document.hidden && !viewDisposed) forcedRefresh()
-  }, CALIBRATION_MS)
   document.addEventListener('visibilitychange', onVisibilityChange)
+})
+
+// keep-alive(App.vue 缓存清单):首次激活仅启动校准(首屏加载已在 setup 完成);
+// 再次激活强制校准补账停用期间累积的变化(增量缓冲由 forcedRefresh 接管)。
+onActivated(() => {
+  viewActive = true
+  if (everActivated && !viewDisposed) forcedRefresh()
+  everActivated = true
+  startCalibration()
+})
+onDeactivated(() => {
+  viewActive = false
+  stopCalibration()
 })
 
 onUnmounted(() => {
   viewDisposed = true // 在途响应到达后一律不写 ref(契约 §4)
-  if (calibrationTimer !== undefined) window.clearInterval(calibrationTimer)
-  calibrationTimer = undefined
+  stopCalibration()
   scheduler.dispose()
   invalidationBuffer.reset()
   pendingCompleteness = undefined

@@ -23,13 +23,15 @@ const testing = ref(false)
 const testResult = ref<TestResult | null>(null)
 const testError = ref<string | null>(null)
 
+// 已设置 → hint 显示掩码;未设置 → 无 hint(「未设置」仅由 placeholder 承载一次,不重复)。
 const keyHint = computed(() => {
   const s = store.settings
-  if (!s) return ''
-  return s.engine.api_key_set
-    ? `已设置(${s.engine.api_key_masked});留空保持不变`
-    : '未设置'
+  if (!s?.engine.api_key_set) return ''
+  return `已设置(${s.engine.api_key_masked})`
 })
+const keyPlaceholder = computed(() =>
+  store.settings?.engine.api_key_set ? '留空保持不变' : '未设置',
+)
 
 async function runTest(): Promise<void> {
   testing.value = true
@@ -105,13 +107,13 @@ const capabilityLabels = computed(() => {
       />
     </SettingRow>
 
-    <SettingRow label="API Key" :hint="keyHint" width="wide">
+    <SettingRow label="API Key" :hint="keyHint || undefined" width="wide">
       <div class="key-row">
         <input
           v-model="engineDraft.apiKey"
           class="input input-mono"
           :type="showKey ? 'text' : 'password'"
-          placeholder="未设置"
+          :placeholder="keyPlaceholder"
           autocomplete="off"
           :disabled="disabled"
         />

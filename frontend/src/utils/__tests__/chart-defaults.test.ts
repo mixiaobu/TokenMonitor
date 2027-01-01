@@ -14,6 +14,7 @@ import {
   lineSeriesDefaults,
   minuteBoundaryFormatter,
   minuteLabelStep,
+  bucketIsFuture,
 } from '../chart-defaults'
 
 use([LineChart, GridComponent, SVGRenderer])
@@ -159,5 +160,13 @@ describe('gibAxisFormatter', () => {
     expect(f(32768)).toBe('32 GiB')
     expect(f(1536)).toBe('1.5 GiB')
     expect(f(null as unknown as number)).toBe('—')
+  })
+})
+
+describe('bucketIsFuture(用量趋势未来桶判定,契约 v1.0.5 §10)', () => {
+  it('桶起始晚于 now → 未来桶;等于/早于 now → 已发生(进行中桶照常显示)', () => {
+    expect(bucketIsFuture(1001, 1000)).toBe(true)
+    expect(bucketIsFuture(1000, 1000)).toBe(false) // 当前进行中桶属已发生
+    expect(bucketIsFuture(999, 1000)).toBe(false)
   })
 })

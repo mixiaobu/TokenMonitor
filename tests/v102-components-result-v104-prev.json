@@ -1,0 +1,482 @@
+{
+  "generatedAt": "2026-12-31T08:37:42.450Z",
+  "results": [
+    {
+      "id": 1,
+      "title": "第 3 页清理：强制重取当前页 + total==0 钳回第 1 页空态",
+      "status": "PASS",
+      "error": null,
+      "consoleErrors": [],
+      "checks": [
+        {
+          "name": "清理前：45 天 → 4 页，位于第 3 页",
+          "dep": "none",
+          "pass": true,
+          "expect": "3 / 4",
+          "got": "3 / 4"
+        },
+        {
+          "name": "第 3 页初始 14 行（today-28..today-41）",
+          "dep": "none",
+          "pass": true,
+          "expect": "14 行，首行 today-28",
+          "got": "14 行，首行 2026-12-03"
+        },
+        {
+          "name": "强制重取发生在第 3 页（daily?page=3 请求）",
+          "dep": "A",
+          "pass": true,
+          "expect": "≥1 个 page=3 请求",
+          "got": "[\"?from=2026-11-17&to=2026-12-31&page=3&page_size=14&sort=date&order=desc\",\"?from=2026-11-17&to=2026-12-31&page=1&page_size=14&sort=date&order=desc\",\"?from=2026-11-17&to=2026-12-31&page=1&page_size=14&sort=date&order=desc\"]"
+        },
+        {
+          "name": "total==0 钳回第 1 页（1 / 1）",
+          "dep": "none",
+          "pass": true,
+          "expect": "1 / 1",
+          "got": "1 / 1"
+        },
+        {
+          "name": "空态显示（该日期范围暂无数据）",
+          "dep": "none",
+          "pass": true,
+          "expect": "可见",
+          "got": "true"
+        },
+        {
+          "name": "清理响应 revision>0",
+          "dep": "none",
+          "pass": true,
+          "expect": ">0",
+          "got": "1"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "升序排序清理：强制重取绕过排序守卫、保留升序",
+      "status": "PASS",
+      "error": null,
+      "consoleErrors": [],
+      "checks": [
+        {
+          "name": "升序第 1 页 = 最旧 14 天（today-44 起）",
+          "dep": "none",
+          "pass": true,
+          "expect": "首行 today-44",
+          "got": "首行 2026-11-17"
+        },
+        {
+          "name": "强制重取保留升序（order=asc 请求；旧实现升序守卫会跳过）",
+          "dep": "A",
+          "pass": true,
+          "expect": "≥1 个 order=asc 请求",
+          "got": "[\"?from=2026-11-17&to=2026-12-31&page=1&page_size=14&sort=date&order=asc\"]"
+        },
+        {
+          "name": "清理后第 1 页空态",
+          "dep": "none",
+          "pass": true,
+          "expect": "0 行 + 空态",
+          "got": "0 行"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "清理后当前页不存在：历史 30d 清理 → 第 4 页钳到第 3 页",
+      "status": "PASS",
+      "error": null,
+      "consoleErrors": [],
+      "checks": [
+        {
+          "name": "清理前：45 天 → 4 页，位于第 4 页（3 行）",
+          "dep": "none",
+          "pass": true,
+          "expect": "4 / 4",
+          "got": "4 / 4"
+        },
+        {
+          "name": "日期特定清理触发第 4 页重取（daily?page=4）",
+          "dep": "A",
+          "pass": true,
+          "expect": "≥1 个 page=4 请求（清理失效 = 强制类）",
+          "got": "[\"?from=2026-11-17&to=2026-12-31&page=4&page_size=14&sort=date&order=desc\",\"?from=2026-11-17&to=2026-12-31&page=3&page_size=14&sort=date&order=desc\"]"
+        },
+        {
+          "name": "钳到最后有效页（剩 30 天 → 3 页，当前页 3）",
+          "dep": "A",
+          "pass": true,
+          "expect": "3 / 3",
+          "got": "3 / 3"
+        },
+        {
+          "name": "第 3 页仅余 2 行（today-28/today-29；已删 15 天不残留）",
+          "dep": "A",
+          "pass": true,
+          "expect": "2 行：today-28, today-29",
+          "got": "2 行：2026-12-03,2026-12-02"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "清空全部旧请求不再显示 + 仅清理请求记录不清空每日汇总",
+      "status": "PASS",
+      "error": null,
+      "consoleErrors": [],
+      "checks": [
+        {
+          "name": "清理前：请求表 45 行 → 3 页",
+          "dep": "none",
+          "pass": true,
+          "expect": "1 / 3",
+          "got": "1 / 3"
+        },
+        {
+          "name": "强制重取发生在第 2 页（requests?page=2）",
+          "dep": "A",
+          "pass": true,
+          "expect": "≥1 个 page=2 请求",
+          "got": "[\"?from=2026-12-31&to=2026-12-31&page=2&page_size=20&sort=started_at&order=desc\",\"?from=2026-12-31&to=2026-12-31&page=1&page_size=20&sort=started_at&order=desc\",\"?from=2026-12-31&to=2026-12-31&page=1&page_size=20&sort=started_at&order=desc\"]"
+        },
+        {
+          "name": "total==0 钳回第 1 页 + 旧请求不再显示",
+          "dep": "none",
+          "pass": true,
+          "expect": "1 / 1",
+          "got": "1 / 1"
+        },
+        {
+          "name": "请求表空态",
+          "dep": "none",
+          "pass": true,
+          "expect": "可见",
+          "got": "true"
+        },
+        {
+          "name": "汇总随全量清理归零（强制路径，与聚合标志无关）",
+          "dep": "none",
+          "pass": true,
+          "expect": "0",
+          "got": "0"
+        },
+        {
+          "name": "④b requests 清理事件 aggregates_changed=false",
+          "dep": "B",
+          "pass": true,
+          "expect": "aggregates_changed=false",
+          "got": "false"
+        },
+        {
+          "name": "④b 聚合资源不重取（summary/trend/hourly = 0 次）",
+          "dep": "B",
+          "pass": true,
+          "expect": "0 次（每日汇总保留）",
+          "got": "[]"
+        },
+        {
+          "name": "④b 请求明细表重取（request_history_changed）",
+          "dep": "none",
+          "pass": true,
+          "expect": "≥1 次",
+          "got": "2"
+        },
+        {
+          "name": "④b 汇总 DOM 值不变",
+          "dep": "none",
+          "pass": true,
+          "expect": "0",
+          "got": "0"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "快速连续完成多请求：合并刷新、明细完整、不丢行",
+      "status": "PASS",
+      "error": null,
+      "consoleErrors": [],
+      "checks": [
+        {
+          "name": "12 条快速完成后总数 57（3 页）",
+          "dep": "none",
+          "pass": true,
+          "expect": "1 / 3（57 行）",
+          "got": "1 / 3"
+        },
+        {
+          "name": "新完成请求置顶（第 1 行 input=120 / total=180）",
+          "dep": "none",
+          "pass": true,
+          "expect": "input=120, total=180",
+          "got": "input=120, total=180"
+        },
+        {
+          "name": "刷新次数有界（12 事件服务端合并 + 客户端窗口 ≤ 4 次）",
+          "dep": "none",
+          "pass": true,
+          "expect": "≤4",
+          "got": "2"
+        },
+        {
+          "name": "无页面错误",
+          "dep": "none",
+          "pass": true,
+          "expect": "0",
+          "got": ""
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "后端正常合并连续 revision：合并不触发假缺口校准",
+      "status": "PASS",
+      "error": null,
+      "consoleErrors": [],
+      "checks": [
+        {
+          "name": "20 连发合并为少量帧（≤4）",
+          "dep": "none",
+          "pass": true,
+          "expect": "1..4 帧",
+          "got": "3"
+        },
+        {
+          "name": "末帧 rev = 预热基线+20（基线 1）",
+          "dep": "none",
+          "pass": true,
+          "expect": "21",
+          "got": "21"
+        },
+        {
+          "name": "直通首帧 from_revision = rev（单事件语义，B 落地探测）",
+          "dep": "B",
+          "pass": true,
+          "expect": "from=rev（1）",
+          "got": "from=1 rev=1"
+        },
+        {
+          "name": "合并帧覆盖起点贴近缺口前（末帧 from ≤ 预热基线+2）",
+          "dep": "B",
+          "pass": true,
+          "expect": "≤3",
+          "got": "3"
+        },
+        {
+          "name": "无假缺口：burst 不触发 requests 重取（校准才触发；旧实现 rev 跳变会误判）",
+          "dep": "B",
+          "pass": true,
+          "expect": "0 次",
+          "got": "0 次 []"
+        },
+        {
+          "name": "汇总收敛（DOM ≈ 最近 summary REST）",
+          "dep": "none",
+          "pass": true,
+          "expect": "10500",
+          "got": "10500"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "客户端真实漏失 revision：真缺口触发校准、统计恢复正确",
+      "status": "PASS",
+      "error": null,
+      "consoleErrors": [],
+      "checks": [
+        {
+          "name": "丢帧生效（15 提交 → 送达 11 / 丢弃 5）",
+          "dep": "none",
+          "pass": true,
+          "expect": "丢弃 ≥4",
+          "got": "丢 5 送 11"
+        },
+        {
+          "name": "真缺口被识别（≥3 次 rev 跳变 + from>applied+1）",
+          "dep": "B",
+          "pass": true,
+          "expect": "≥3",
+          "got": "真缺口 5，合并覆盖 0"
+        },
+        {
+          "name": "真缺口触发校准（requests 重取 ≥ 真缺口次数的一半）",
+          "dep": "none",
+          "pass": true,
+          "expect": "≥3",
+          "got": "6"
+        },
+        {
+          "name": "统计恢复正确：DOM ≈ REST 且末帧 rev == 提交 rev",
+          "dep": "none",
+          "pass": true,
+          "expect": "DOM≈REST 且末帧 rev==16",
+          "got": "DOM=9750 REST=9750 末帧=16 提交=16"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "断线后恢复历史分页：重连强制校准、第 2 页数据更新",
+      "status": "PASS",
+      "error": null,
+      "consoleErrors": [],
+      "checks": [
+        {
+          "name": "断线前：第 2 页（4 页中）",
+          "dep": "none",
+          "pass": true,
+          "expect": "2 / 4",
+          "got": "2 / 4"
+        },
+        {
+          "name": "SSE 重连（新 hello 到达）",
+          "dep": "none",
+          "pass": true,
+          "expect": ">1",
+          "got": "2"
+        },
+        {
+          "name": "断线期间提交未丢失（revision 前进）",
+          "dep": "none",
+          "pass": true,
+          "expect": ">4",
+          "got": "9"
+        },
+        {
+          "name": "重连强制校准重取第 2 页（daily?page=2；契约 §3 ④）",
+          "dep": "A",
+          "pass": true,
+          "expect": "≥1 个 page=2 请求",
+          "got": "[\"?from=2026-11-17&to=2026-12-31&page=2&page_size=14&sort=date&order=desc\"]"
+        },
+        {
+          "name": "第 2 页显示断线期间更新的数据（today-20 = 999,999）",
+          "dep": "A",
+          "pass": true,
+          "expect": "today-20 行总 Token = 999,999",
+          "got": "行含 today-20=true，总 Token=999,999"
+        },
+        {
+          "name": "恢复后汇总收敛（DOM ≈ REST）",
+          "dep": "none",
+          "pass": true,
+          "expect": "1331199",
+          "got": "1330000"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "卸载时仍有在途 HTTP：响应晚到不写 ref、不报错、无残留请求",
+      "status": "PASS",
+      "error": null,
+      "consoleErrors": [],
+      "checks": [
+        {
+          "name": "summary 请求已发出（在途）",
+          "dep": "none",
+          "pass": true,
+          "expect": "≥1",
+          "got": "1"
+        },
+        {
+          "name": "卸载后无页面错误（晚到响应不写 ref）",
+          "dep": "none",
+          "pass": true,
+          "expect": "0",
+          "got": ""
+        },
+        {
+          "name": "卸载后无残留 usage 请求（≤1 次收尾）",
+          "dep": "none",
+          "pass": true,
+          "expect": "≤1",
+          "got": "[]"
+        },
+        {
+          "name": "概览页正常渲染（路由标题）",
+          "dep": "none",
+          "pass": true,
+          "expect": "概览 · TokenMonitor",
+          "got": "概览 · TokenMonitor"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "快速切换四菜单：无错误、SSE 不重建、无请求风暴",
+      "status": "PASS",
+      "error": null,
+      "consoleErrors": [],
+      "checks": [
+        {
+          "name": "8 次快速切换无页面错误",
+          "dep": "none",
+          "pass": true,
+          "expect": "0",
+          "got": ""
+        },
+        {
+          "name": "SSE 连接不随视图切换重建（≤ +1 容差）",
+          "dep": "none",
+          "pass": true,
+          "expect": "≤2",
+          "got": "1 → 1"
+        },
+        {
+          "name": "请求总量有界（<250，无风暴）",
+          "dep": "none",
+          "pass": true,
+          "expect": "<250",
+          "got": "34"
+        },
+        {
+          "name": "回到用量页渲染完整（DOM ≈ REST）",
+          "dep": "none",
+          "pass": true,
+          "expect": "9600",
+          "got": "9600"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "多客户端同看用量页：广播一致、各自收敛",
+      "status": "PASS",
+      "error": null,
+      "consoleErrors": [],
+      "checks": [
+        {
+          "name": "各客户端帧数接近（极差 ≤2：12/12/12）",
+          "dep": "none",
+          "pass": true,
+          "expect": "极差 ≤2 且 ≥5 帧",
+          "got": "12/12/12"
+        },
+        {
+          "name": "服务端广播 1:1（窗口写出总数 ≈ 各客户端接收之和：36 vs 12+12+12）",
+          "dep": "none",
+          "pass": true,
+          "expect": "差 ≤4",
+          "got": "写出 36，接收和 36"
+        },
+        {
+          "name": "各客户端 DOM ≈ 自身 REST ≈ 跨客户端一致",
+          "dep": "none",
+          "pass": true,
+          "expect": "三端一致",
+          "got": "DOM=10350/10350/10350 REST=10350/10350/10350"
+        },
+        {
+          "name": "多客户端无页面错误",
+          "dep": "none",
+          "pass": true,
+          "expect": "0",
+          "got": "0"
+        }
+      ]
+    }
+  ]
+}

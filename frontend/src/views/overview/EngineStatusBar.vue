@@ -1,75 +1,47 @@
 <script setup lang="ts">
-// 引擎状态行 — design-system §5(1):单行(min-height 44px,底 1px border)。
-// 在线:StatusDot online + 模型名(截断+tooltip)+ 引擎名/版本 + lapilli/量化/上下文
-//        + 耗时 + 并发请求(读 engine.concurrency,不硬编码);右侧 KV 容量。
-//        干净在线不渲染状态文字(点即状态);降级/离线态显示彩色状态文字。
-// 离线:StatusDot offline + last_error(截断+tooltip)+ 自 offline_since 的离线时长。
-// 术语(契约 v1.0.3 §6):运行→耗时;并发→并发请求。
-// 单位:uptime_s=秒(×1000→fmtDuration);offline_since=Unix 毫秒(直接相减);
-//       started_at 单位跨采集器不一致,弃用。
-// 全部字段由 store.engine 响应式驱动(SSE engine/snapshot 事件),无页面内一次性复制。
+// 模型信息区 — v1.0.5 契约 §9 层级化展示:
+// 行1:状态点 + 状态文字(干净在线不渲染文字,点即状态)+ 模型名(16px/600,长名换行不截断);
+// 行2:元数据对——Basalt 及版本 / Lapilli 及版本 / 量化 / 运行时长 / 上下文 / KV 状态
+//      (12px text-2,「·」分隔;不可得一律「—」,不虚构)。引擎版本成对展示,不再只显版本号。
+// 并发请求已移入核心指标区(TodaySummary),此处不再展示(去重,契约 §9)。
+// 新鲜度(§5):engineStale = 引擎采样节奏(liveStale 同源:吞吐 tick 逐拍推进,
+//      空闲期不误判停摆;旧后端回退 engineStateAt)+ 引擎采集间隔 + offset 校正
+//      (useFreshness 内部完成;间隔热更新自动同步,无需重连 SSE)→ 过期显示「更新停摆」。
+// 单位:uptime_s=秒(×1000 → formatUptimeMs);offline_since=Unix 毫秒(与当前时刻相减,
+//      随 1s 时钟推进);started_at 单位跨采集器不一致,弃用。
 import { computed } from 'vue'
 import StatusDot from '@/components/StatusDot.vue'
-import { formatDuration, formatTokenCapacity } from '@/utils/format'
+import { formatTokenCapacity, formatUptimeMs } from '@/utils/format'
+import { useFreshness } from '@/composables/useFreshness'
 import { useNowTick } from '@/composables/useNowTick'
 import { useOverviewData } from './useOverviewData'
 
 const { engine, engineOnline } = useOverviewData()
+const { engineStale } = useFreshness()
 const now = useNowTick()
 
-/** 模型名:title 截断提示用;缺失回退引擎名(name 契约非空)。 */
+/** 模型名:缺失回退引擎名(name 契约非空)。长名换行展示(overflow-wrap),不截断成一串。 */
 const modelName = computed(() => engine.value?.model ?? engine.value?.name ?? '')
 
-/** 引擎名/版本(「Basalt · 0.1.0」);版本缺失只显引擎名。 */
-const engineLabel = computed(() => {
-  const e = engine.value
-  if (!e) return ''
-  return [e.name, e.version].filter(Boolean).join(' · ')
-})
-
-/** 耗时:uptime_s(秒)×1000 → formatDuration;不可得 →「耗时 —」。 */
+/** 运行时长:uptime_s(秒)×1000 → formatUptimeMs(运行时长术语);不可得 →「运行时长 —」。 */
 const uptimeText = computed(() => {
   const u = engine.value?.uptime_s
   if (u !== null && u !== undefined && Number.isFinite(u) && u >= 0) {
-    return `耗时 ${formatDuration(u * 1000)}`
+    return `运行时长 ${formatUptimeMs(u * 1000)}`
   }
-  if (engine.value) return '耗时 —'
+  if (engine.value) return '运行时长 —'
   return ''
 })
 
-/** 并发请求 running/slots(不硬编码,从数据读);不可得 →「并发请求 —」,绝不虚构。 */
-const concurrencyText = computed(() => {
-  const c = engine.value?.concurrency
-  if (!c || c.slots === null || c.slots === undefined) return '并发请求 —'
-  return `并发请求 ${c.running}/${c.slots}`
-})
-
-/** 并发请求 title:运行/槽位 + 排队数非零时披露(不撑破单行)。 */
-const concurrencyTitle = computed(() => {
-  const c = engine.value?.concurrency
-  if (!c) return ''
-  const base = `并发请求 ${c.running} / 槽位 ${c.slots}`
-  return c.queued > 0 ? `${base} · 排队 ${c.queued}` : base
-})
-
-/** KV 容量:「KV 类型 · used / capacity」(1024 进制 Token 容量档),不可得→「—」。 */
+/** KV 状态:「KV 类型 · used / capacity」(1024 进制 Token 容量档),不可得 →「—」。 */
 const kvText = computed(() => {
-  const kv = engine.value?.kv
-  const type = engine.value?.kv_type ?? '—'
+  const e = engine.value
+  if (!e) return ''
+  const kv = e.kv
   const usage = kv
     ? `${formatTokenCapacity(kv.used)} / ${kv.capacity !== null && kv.capacity !== undefined ? formatTokenCapacity(kv.capacity) : '—'}`
     : '—'
-  return `KV ${type} · ${usage}`
-})
-
-/** lapilli 版本(实测字段,不可得 → —)。 */
-const lapilliText = computed(() => `lapilli ${engine.value?.lapilli_version ?? '—'}`)
-/** 量化方式(实测字段,不可得 → —)。 */
-const quantText = computed(() => `量化 ${engine.value?.quant ?? '—'}`)
-/** 上下文长度(1024 进制 Token 容量档,不可得 → —)。 */
-const contextText = computed(() => {
-  const v = engine.value?.max_context
-  return `上下文 ${formatTokenCapacity(v)}`
+  return `KV ${e.kv_type ?? '—'} · ${usage}`
 })
 
 /** 连接态分类:干净在线(text=「在线」)时模板不渲染状态文字,仅点;其余态渲染彩色文字。 */
@@ -95,73 +67,103 @@ const statusView = computed(() => {
 /** 干净在线:不渲染状态文字。 */
 const showStatusText = computed(() => statusView.value.text !== '在线')
 
-/** 离线时长:自 offline_since(Unix 毫秒,直接相减),随 1s 时钟推进。 */
+/** 离线时长:自 offline_since(Unix 毫秒)与当前时刻相减,随 1s 时钟推进。 */
 const offlineText = computed(() => {
   const since = engine.value?.offline_since
   if (since === null || since === undefined) return ''
-  return `离线 ${formatDuration(Math.max(0, now.value - since))}`
+  return `离线 ${formatUptimeMs(Math.max(0, now.value - since))}`
 })
 
-/** last_error:12px text-3,截断+tooltip;空 → 不显示。 */
+/** last_error:截断 + title 完整值;空 → 不显示。 */
 const lastError = computed(() => engine.value?.last_error?.trim() || '')
+
+interface MetaItem {
+  text: string
+  title?: string
+  warn?: boolean
+}
+
+/** 行2 元数据(顺序固定;引擎未到达 → 空)。过期标记/离线信息按状态追加。 */
+const metaItems = computed<MetaItem[]>(() => {
+  const e = engine.value
+  if (!e) return []
+  const items: MetaItem[] = []
+  // 引擎名+版本成对(「Basalt 0.11.0」);后端 name 缺省回退引擎类型名(Basalt 为唯一
+  // 引擎类型,契约 §9 要求名称+版本成对,不得只显版本号);版本缺失只显引擎名。
+  const engineName = e.name || 'Basalt'
+  const pair = [engineName, e.version].filter(Boolean).join(' ')
+  if (pair) items.push({ text: pair })
+  items.push({ text: `Lapilli ${e.lapilli_version ?? '—'}` })
+  items.push({ text: `量化 ${e.quant ?? '—'}` })
+  if (uptimeText.value) items.push({ text: uptimeText.value })
+  items.push({ text: `上下文 ${formatTokenCapacity(e.max_context)}` })
+  items.push({ text: kvText.value })
+  // 新鲜度标记(§5):采样长时间未推进(过期判定含 offset 校正与间隔热同步)。
+  if (engineStale.value) {
+    items.push({
+      text: '更新停摆',
+      warn: true,
+      title: '引擎状态长时间未更新(采样停摆);当前值为最近一次成功采样的结果',
+    })
+  }
+  if (!engineOnline.value) {
+    if (lastError.value) items.push({ text: lastError.value, title: lastError.value })
+    if (offlineText.value) items.push({ text: offlineText.value })
+  }
+  return items
+})
 </script>
 
 <template>
-  <div class="model-bar">
-    <span class="item status-item">
-      <StatusDot :state="statusView.dot" />
+  <div class="model-info">
+    <div class="mi-row1">
+      <span class="mi-status">
+        <StatusDot :state="statusView.dot" />
+      </span>
       <span v-if="showStatusText" class="status-text" :class="statusView.cls">
         {{ statusView.text }}
       </span>
-    </span>
+      <span v-if="engine" class="mi-model">{{ modelName }}</span>
+    </div>
 
-    <template v-if="engine">
-      <span class="item model" :title="modelName">{{ modelName }}</span>
-      <template v-if="engineLabel">
-        <span class="item sep" aria-hidden="true">·</span>
-        <span class="item sub tnum">{{ engineLabel }}</span>
+    <div v-if="metaItems.length > 0" class="mi-row2">
+      <template v-for="(item, i) in metaItems" :key="i">
+        <span v-if="i > 0" class="sep" aria-hidden="true">·</span>
+        <span class="mi-item tnum" :class="{ warn: item.warn }" :title="item.title || undefined">
+          {{ item.text }}
+        </span>
       </template>
-      <!-- 实测引擎信息:不可得一律 — -->
-      <span class="item sub tnum">{{ lapilliText }}</span>
-      <span class="item sub tnum">{{ quantText }}</span>
-      <span class="item sub tnum">{{ contextText }}</span>
-      <span v-if="uptimeText" class="item sub tnum">{{ uptimeText }}</span>
-      <span class="item sub tnum" :title="concurrencyTitle || undefined">{{ concurrencyText }}</span>
-      <span v-if="!engineOnline && lastError" class="item error" :title="lastError">
-        {{ lastError }}
-      </span>
-      <span v-if="offlineText" class="item sub tnum">{{ offlineText }}</span>
-    </template>
-
-    <span class="item kv tnum">{{ kvText }}</span>
+    </div>
   </div>
 </template>
 
 <style scoped>
-/* 单行(min-height 44px,底 1px border,design-system §5(1));窄屏自然换行,不溢出 */
-.model-bar {
+/* 层级化两行:行1 状态+模型名;行2 元数据对。窄屏自然换行,不溢出。 */
+.model-info {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 14px;
-  min-height: 44px;
-  padding: 6px 0 8px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 0 10px;
   border-bottom: 1px solid var(--border);
   min-width: 0;
 }
-.item {
+.mi-row1 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   min-width: 0;
 }
-.status-item {
+.mi-status {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   flex: none;
 }
 .status-text {
   font-size: 13px;
   font-weight: 600;
   color: var(--ok);
+  white-space: nowrap;
 }
 .status-text.offline {
   color: var(--danger);
@@ -173,47 +175,37 @@ const lastError = computed(() => engine.value?.last_error?.trim() || '')
   color: var(--text-2);
   font-weight: 400;
 }
-/* 模型名:16px/600;可截断(ellipsis + title),不撑破容器 */
-.model {
+/* 模型名:16px/600;长名合理换行(overflow-wrap),不截断、不挤成小字 */
+.mi-model {
+  min-width: 0;
   font-size: 16px;
   font-weight: 600;
   color: var(--text-1);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
-  flex: 0 1 auto;
+  overflow-wrap: anywhere;
+}
+/* 元数据行:12px text-2,「·」分隔;换行自然 */
+.mi-row2 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: var(--fs-aux);
+  color: var(--text-2);
+  min-width: 0;
+}
+.mi-item {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mi-item.warn {
+  color: var(--warn);
+  cursor: help;
 }
 .sep {
-  font-size: 13px;
   color: var(--text-3);
   flex: none;
 }
-.sub {
-  font-size: 13px;
-  color: var(--text-2);
-}
-.kv {
-  font-size: 12px;
-  color: var(--text-3);
-  margin-left: auto;
-}
-/* 长错误信息:可截断 + title 完整值 */
-.error {
-  font-size: 12px;
-  color: var(--text-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  flex: 0 1 auto;
-}
 .tnum {
   font-variant-numeric: tabular-nums;
-}
-/* 窄屏:KV 不再 margin-left:auto 独占,跟随自然换行 */
-@media (max-width: 767px) {
-  .kv {
-    margin-left: 0;
-  }
 }
 </style>

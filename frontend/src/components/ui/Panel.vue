@@ -25,7 +25,7 @@ defineProps<{ title?: string }>()
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--r-container);
-  padding: var(--sp-4); /* 桌面 16px(16–20 区间) */
+  padding: var(--pad-card); /* §8 卡片内距 18px */
   min-width: 0;
 }
 .panel-head {
@@ -40,7 +40,7 @@ defineProps<{ title?: string }>()
   margin-top: var(--sp-3);
 }
 .panel-title {
-  font-size: var(--fs-section); /* 15–16px(spec §1 模块标题) */
+  font-size: var(--title-module); /* §8 模块标题 15px */
   font-weight: 600;
   color: var(--text-1);
   min-width: 0;

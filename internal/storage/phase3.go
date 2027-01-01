@@ -285,7 +285,8 @@ func (d *DB) FirstRecordedAt() (int64, error) {
 // ---------------------------------------------------------------------------
 
 // RecordGap records one accounting coverage gap. kind ∈ monitor_restart |
-// engine_restart | ring_overflow | counter_reset | timer_miss | unattributed.
+// engine_restart | ring_overflow | counter_reset | timer_miss | unattributed |
+// scope_anomaly（v1.0.5 契约 §7.2：窗口增量 cached > prompt 的口径异常标记）.
 func (d *DB) RecordGap(kind, instanceID, day string, startTS, endTS, affected int64, note string, now time.Time) (int64, error) {
 	res, err := d.db.Exec(`INSERT INTO usage_gaps
 		(kind, instance_id, day, start_ts, end_ts, affected_estimate, note, recorded_at)
@@ -478,6 +479,54 @@ func (d *DB) CountRequestsByInstance(instanceID string) (int64, error) {
 	var n int64
 	err := d.db.QueryRow(`SELECT COUNT(*) FROM request_log WHERE engine_instance_id = ?`, instanceID).Scan(&n)
 	return n, err
+}
+
+// ---------------------------------------------------------------------------
+// usage_hourly 范围聚合（平均生成速度的权威来源，v1.0.5 契约 §7.3）
+// ---------------------------------------------------------------------------
+
+// HourlyRangeAgg 是一段本地日期范围内 usage_hourly 持久聚合的加权和。
+// 平均生成速度的唯一权威来源（v1.0.5 契约 §7.3）：持久聚合（usage_hourly/
+// decode_ms 口径）对明细缺失/环形溢出/仅清理请求/明细过期/长期历史都稳健
+// ——request_log 聚合只用于单请求展示与无日行时的 Token 兜底。
+type HourlyRangeAgg struct {
+	OutputTokens int64 // Σoutput_tokens（窗口内全部小时桶）
+	DecodeMS     int64 // Σdecode_ms（引擎累计口径；demo 栈为 request_log 派生）
+	// DecodeBuckets = decode_ms > 0 的小时桶数（持久口径下的「有效样本数」，
+	// 对应 DTO decode_sample_count）。
+	DecodeBuckets int64
+	// Rows = 命中的 usage_hourly 行数（0 = 窗口内无持久聚合数据——平均生成
+	// 速度按「暂不可用」处理，绝不伪造 0）。
+	Rows int64
+}
+
+// WeightedAvgDecodeTokS 是持久口径的加权平均生成速度
+// （Σoutput / (Σdecode_ms/1000)，freeze doc §3.3 加权规则）；
+// Σdecode_ms ≤ 0 或 Σoutput ≤ 0（无有效解码样本）→ nil——调用方渲染
+// 「—」，绝不 0 填充。
+func (a HourlyRangeAgg) WeightedAvgDecodeTokS() *float64 {
+	if a.DecodeMS <= 0 || a.OutputTokens <= 0 {
+		return nil
+	}
+	v := Round1(float64(a.OutputTokens) / (float64(a.DecodeMS) / 1000))
+	return &v
+}
+
+// UsageHourlyAgg 聚合 [fromDay, toDay]（闭区间，YYYY-MM-DD）内全部
+// usage_hourly 行。查询错误原样返回（v1.0.5 契约 §7.3：查询失败 ≠ 真实 0，
+// 调用方据此标记「暂不可用」而非落零值）。
+func (d *DB) UsageHourlyAgg(fromDay, toDay string) (HourlyRangeAgg, error) {
+	var agg HourlyRangeAgg
+	err := d.db.QueryRow(`SELECT COALESCE(SUM(output_tokens), 0),
+		COALESCE(SUM(decode_ms), 0),
+		COALESCE(SUM(CASE WHEN decode_ms > 0 THEN 1 ELSE 0 END), 0),
+		COUNT(*)
+		FROM usage_hourly WHERE day >= ? AND day <= ?`, fromDay, toDay).
+		Scan(&agg.OutputTokens, &agg.DecodeMS, &agg.DecodeBuckets, &agg.Rows)
+	if err != nil {
+		return HourlyRangeAgg{}, err
+	}
+	return agg, nil
 }
 
 // ---------------------------------------------------------------------------

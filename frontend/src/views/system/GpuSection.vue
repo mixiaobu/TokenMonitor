@@ -1,17 +1,32 @@
 <script setup lang="ts">
-// GPU Section:每 GPU 一个 Section(父级 v-for 渲染 N 张,key 优先 UUID,不硬编码卡数)。
-// 标题「GPU N · 型号」(长名单行截断 + title)+ 驱动模式 Badge。
-// 参数网格:桌面 6 列 / 平板 3 列 / 移动 2 列,全断点整除;
-// null → 「—」(不反复解释;仅 TCC 无风扇 / 无功率传感器两类具体原因附小字);
+// GPU Section(v1.0.5 契约 §9):每 GPU 一个 Section(父级 v-for 渲染 N 张,key 优先 UUID)。
+// 三层结构:
+//   第一层核心:GPU 利用率/显存占用/GPU 温度/实时功率——显存主显「已用 / 总量」成对
+//     (formatMemRatio,如 31.49 / 32 GiB)+ 辅助显存占用率(98.41%);
+//   第二层次要:核心频率/显存频率/显存读写利用率/风扇转速/性能状态/可用显存;
+//   第三层静态详情:UUID/PCI 总线/驱动版本,默认折叠(「详情」入口展开);
+//     驱动版本收纳于折叠内,多卡相同驱动不每卡重复占空间。
+// 缺失值统一「—」+ title 提示不可用原因(不再渲染「TCC 模式无风扇传感器」类推断文案行);
 // 单卡 error → 红字错误行承载原因,格子不再重复。
+// 标题「GPU N · 型号」(长名单行截断 + title)+ 驱动模式标识(TCC/WDDM)。
 // 双图表并排:利用率 % | 显存占用率 %(180px 直折线,时间范围由页面顶部统一控制,缺口断线不补 0)。
-// 身份区 KVRow:UUID / PCI总线 / 驱动(长值截断 + title)。字段由父级 store.system 响应式驱动。
-import { computed } from 'vue'
+// 字段由父级 store.system 响应式驱动。
+import { computed, ref } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
 import Badge from '@/components/Badge.vue'
 import KVRow from '@/components/KVRow.vue'
+import MetricGrid from '@/components/ui/MetricGrid.vue'
+import MetricTile from '@/components/ui/MetricTile.vue'
 import MiniTrend from './MiniTrend.vue'
-import { formatFrequency, formatMemFromMB, formatPercent, formatPower, fmtTempC, NA } from './na-format'
+import {
+  formatFrequency,
+  formatMemFromMB,
+  formatMemRatio,
+  formatPercent,
+  formatPower,
+  fmtTempC,
+  NA,
+} from './na-format'
 import type { TrendWindow } from './trend-utils'
 import type { GPUStatus, SystemStatus } from '@/api/types'
 
@@ -22,7 +37,7 @@ const props = withDefaults(
 )
 const isStale = computed(() => props.stale)
 
-/** 标题:GPU N · 真实名称(从数据读,不写死,§5.2)。 */
+/** 标题:GPU N · 真实名称(从数据读,不写死)。 */
 const fullTitle = computed(() => `GPU ${props.gpu.index} · ${props.gpu.name ?? NA}`)
 
 /** 显存占用率(容量口径,与显存读写利用率 mem_util 相异):后端 mem_percent 优先,
@@ -36,49 +51,102 @@ const memPercent = computed<number | null>(() => {
   return null
 })
 
-interface Param {
+/** 第三层静态详情折叠开关(默认折叠)。 */
+const showDetails = ref(false)
+
+interface CoreTile {
   label: string
   value: string
-  note?: string
+  /** 辅助行文本(显存占用率);空不渲染。 */
+  aux?: string
+  /** 值为「—」时的不可用原因(title 提示;缺失不伪造数值)。 */
+  naTitle?: string
 }
 
-/** 参数格:值已是格式化字符串;null(「—」)→ 不伪造数值、不泛化解释;
- *  仅两类具体原因附小字(TCC 无风扇 / 无功率传感器)。
- *  单卡 error 时错误行已承载完整原因,格子不重复 note。 */
-function p(label: string, value: string, kind: 'fan' | 'power' | 'generic' = 'generic'): Param {
-  if (value !== NA || props.gpu.error) return { label, value }
-  if (kind === 'fan' && props.gpu.driver_mode === 'TCC') return { label, value, note: 'TCC 模式无风扇传感器' }
-  if (kind === 'power') return { label, value, note: '无功率传感器' }
-  return { label, value }
-}
-
-/** 参数网格 12 项:桌面 6 / 平板 3 / 移动 2 列,各断点整除。
- *  术语按契约 §6 硬件部分:显存占用率/已用显存/总显存/可用显存/GPU温度/
- *  实时功率/风扇转速/显存读写利用率(NVML memory utilization,容量占用率与之相异)。 */
-const params = computed<Param[]>(() => {
+/** 第一层核心指标(4 项):移动端两列(MetricGrid sm-cols=2)。 */
+const coreTiles = computed<CoreTile[]>(() => {
   const g = props.gpu
   // 新鲜度门控:过期 → 动态值一律「—」(沿用不可得语汇,不新增标签)。
   const dv = (s: string): string => (isStale.value ? NA : s)
   return [
-    p('利用率', dv(formatPercent(g.util))),
-    p('已用显存', dv(formatMemFromMB(g.mem_used_mb))),
-    p('总显存', dv(formatMemFromMB(g.mem_total_mb))),
-    p('显存占用率', dv(formatPercent(memPercent.value))),
-    p('GPU温度', dv(fmtTempC(g.temp_c))),
-    p('核心频率', dv(formatFrequency(g.core_clock_mhz))),
-    p('显存频率', dv(formatFrequency(g.mem_clock_mhz))),
-    p('显存读写利用率', dv(formatPercent(g.mem_util))),
-    p('风扇转速', dv(formatPercent(g.fan_percent)), 'fan'),
-    p('实时功率', dv(formatPower(g.power_w)), 'power'),
-    p('可用显存', dv(formatMemFromMB(g.mem_free_mb))),
-    p('性能状态', g.perf_state ?? NA),
+    {
+      label: 'GPU 利用率',
+      value: dv(formatPercent(g.util)),
+      naTitle: g.util == null ? '利用率数据不可得' : undefined,
+    },
+    {
+      label: '显存占用',
+      value: dv(formatMemRatio(g.mem_used_mb, g.mem_total_mb)),
+      aux: isStale.value || memPercent.value == null ? undefined : formatPercent(memPercent.value),
+      naTitle: g.mem_used_mb == null ? '显存数据不可得' : undefined,
+    },
+    {
+      label: 'GPU 温度',
+      value: dv(fmtTempC(g.temp_c)),
+      naTitle: g.temp_c == null ? '温度数据不可得' : undefined,
+    },
+    {
+      label: '实时功率',
+      value: dv(formatPower(g.power_w)),
+      naTitle: g.power_w == null ? '无功率传感器' : undefined,
+    },
+  ]
+})
+
+interface Param {
+  label: string
+  value: string
+  /** 值为「—」时的不可用原因(title 提示)。 */
+  naTitle?: string
+}
+
+/** 第二层次要参数(6 项):缺失统一「—」+ title 原因(TCC 风扇/功率传感器等具体原因入提示)。 */
+const params = computed<Param[]>(() => {
+  const g = props.gpu
+  const dv = (s: string): string => (isStale.value ? NA : s)
+  return [
+    {
+      label: '核心频率',
+      value: dv(formatFrequency(g.core_clock_mhz)),
+      naTitle: g.core_clock_mhz == null ? '频率数据不可得' : undefined,
+    },
+    {
+      label: '显存频率',
+      value: dv(formatFrequency(g.mem_clock_mhz)),
+      naTitle: g.mem_clock_mhz == null ? '频率数据不可得' : undefined,
+    },
+    {
+      label: '显存读写利用率',
+      value: dv(formatPercent(g.mem_util)),
+      naTitle: g.mem_util == null ? '读写利用率数据不可得' : undefined,
+    },
+    {
+      label: '风扇转速',
+      value: dv(formatPercent(g.fan_percent)),
+      naTitle:
+        g.fan_percent == null
+          ? g.driver_mode === 'TCC'
+            ? 'TCC 模式无风扇传感器'
+            : '风扇数据不可得'
+          : undefined,
+    },
+    {
+      label: '性能状态',
+      value: g.perf_state ?? NA,
+      naTitle: g.perf_state == null ? '性能状态不可得' : undefined,
+    },
+    {
+      label: '可用显存',
+      value: dv(formatMemFromMB(g.mem_free_mb)),
+      naTitle: g.mem_free_mb == null ? '可用显存数据不可得' : undefined,
+    },
   ]
 })
 </script>
 
 <template>
   <Panel>
-    <!-- 标题:GPU N · 真实名称(长名单行截断 + title 完整值)+ 驱动模式徽章 -->
+    <!-- 标题:GPU N · 真实名称(长名单行截断 + title 完整值)+ 驱动模式标识 -->
     <div class="gpu-head">
       <h2 class="gpu-title clip" :title="fullTitle">{{ fullTitle }}</h2>
       <Badge v-if="gpu.driver_mode" tone="neutral" :text="gpu.driver_mode" />
@@ -87,19 +155,42 @@ const params = computed<Param[]>(() => {
     <!-- 单卡错误态(故障隔离):红字一行,其余卡不受影响 -->
     <p v-if="gpu.error" class="gpu-error" :title="gpu.error">{{ gpu.error }}</p>
 
-    <!-- 身份区:UUID/PCI 总线/驱动,长值截断 + title 完整值 -->
-    <div class="gpu-kv">
-      <KVRow label="UUID" :value="gpu.uuid ?? NA" />
-      <KVRow label="PCI总线" :value="gpu.pci_bus_id ?? NA" />
-      <KVRow label="驱动" :value="gpu.driver_version ?? NA" />
-    </div>
+    <!-- 第一层:核心指标(与 CPU/内存 Section 同一 MetricTile 视觉风格;移动两列) -->
+    <MetricGrid :cols="{ wide: 4, medium: 4, mobile: 2 }">
+      <MetricTile
+        v-for="t in coreTiles"
+        :key="t.label"
+        :label="t.label"
+        :value="t.value"
+        :title="t.naTitle"
+      >
+        <span v-if="t.aux" class="core-aux tnum">{{ t.aux }}</span>
+      </MetricTile>
+    </MetricGrid>
 
-    <!-- 参数网格:桌面 6 列 KV 网格(非卡片);null → 「—」 -->
+    <!-- 第二层:次要参数(桌面 6 列单行 / 平板 3 列 / 移动 2 列,全断点整除) -->
     <div class="param-grid">
-      <div v-for="pm in params" :key="pm.label" class="param-cell">
+      <div v-for="pm in params" :key="pm.label" class="param-cell" :title="pm.naTitle">
         <span class="param-label">{{ pm.label }}</span>
         <span class="param-value tnum">{{ pm.value }}</span>
-        <span v-if="pm.note" class="param-note">{{ pm.note }}</span>
+      </div>
+    </div>
+
+    <!-- 第三层:静态详情(UUID/PCI 总线/驱动版本),默认折叠 -->
+    <div class="gpu-details">
+      <button
+        type="button"
+        class="details-toggle"
+        :aria-expanded="showDetails"
+        @click="showDetails = !showDetails"
+      >
+        详情
+        <span class="chevron" :class="{ open: showDetails }">▾</span>
+      </button>
+      <div v-if="showDetails" class="details-body">
+        <KVRow label="UUID" :value="gpu.uuid ?? NA" />
+        <KVRow label="PCI 总线" :value="gpu.pci_bus_id ?? NA" />
+        <KVRow label="驱动版本" :value="gpu.driver_version ?? NA" />
       </div>
     </div>
 
@@ -140,10 +231,10 @@ const params = computed<Param[]>(() => {
   align-items: center;
   gap: var(--sp-2);
   min-width: 0;
-  margin-bottom: var(--sp-3);
+  margin-bottom: var(--sp-4);
 }
 .gpu-title {
-  font-size: var(--fs-section);
+  font-size: var(--title-module);
   font-weight: 600;
   color: var(--text-1);
   flex: 0 1 auto;
@@ -158,17 +249,12 @@ const params = computed<Param[]>(() => {
   white-space: nowrap;
   min-width: 0;
 }
-.gpu-kv {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  margin-bottom: var(--sp-3);
-}
-/* 参数网格:桌面 6 列(≥1024)/ 平板 3 列(768–1023)/ 移动 2 列(<768),全断点整除 */
+/* 参数网格:核心指标下方层级间距;桌面 6 列单行(≥1024)/ 平板 3 列 / 移动 2 列,全断点整除 */
 .param-grid {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: var(--sp-3) var(--sp-4);
+  margin-top: var(--sp-4);
   min-width: 0;
 }
 .param-cell {
@@ -190,13 +276,44 @@ const params = computed<Param[]>(() => {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-/* null 原因小字(「—」下方,12px text-3;不伪造数值,§D6) */
-.param-note {
+/* 核心指标辅助行(显存占用率 %):值下方 12.5px text-3 */
+.core-aux {
   flex-basis: 100%;
+  margin-top: 2px;
   font-size: var(--fs-aux);
-  line-height: 1.3;
   color: var(--text-3);
-  overflow-wrap: anywhere;
+  min-width: 0;
+}
+/* 第三层:静态详情折叠入口 */
+.gpu-details {
+  margin-top: var(--sp-4);
+  min-width: 0;
+}
+.details-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  border: none;
+  background: transparent;
+  color: var(--brand);
+  font-size: var(--fs-aux);
+  cursor: pointer;
+  padding: var(--sp-1) 0;
+  min-height: 32px;
+}
+.details-toggle:hover {
+  text-decoration: underline;
+}
+.chevron {
+  display: inline-block;
+  transition: transform 150ms;
+}
+.chevron.open {
+  transform: rotate(180deg);
+}
+.details-body {
+  margin-top: var(--sp-2);
+  min-width: 0;
 }
 .charts {
   margin-top: var(--sp-4);

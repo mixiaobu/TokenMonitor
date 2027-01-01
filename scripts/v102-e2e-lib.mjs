@@ -404,7 +404,7 @@ export async function setDetailTab(page, tab) {
 
 /** 摘要「总 Token」单元格当前 DOM 值（紧凑档/千分位解析为数字）。 */
 export async function summaryTotalDom(page) {
-  const txt = await page.locator('.summary-wrap .us-cell').first().locator('.stat-line .value').textContent();
+  const txt = await page.locator('.summary-wrap .us-cell').first().locator('.us-value').textContent();
   return parseDomNumber(txt);
 }
 

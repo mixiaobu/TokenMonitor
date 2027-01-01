@@ -45,6 +45,9 @@ type SSEHub struct {
 	// clients baseline their revision filter from it after (re)connect.
 	// Nil → 0. Set once at wiring, read by connection goroutines.
 	usageRevision func() int64
+	// slotsInterval feeds the hello frame's slots_interval_ms (v1.0.5 契约 §5:
+	// 前端 requests 新鲜度按请求采集间隔判定)。Nil → hello 省略该字段。
+	slotsInterval func() int
 	// pingInterval is the heartbeat cadence. Defaults to ssePingInterval
 	// (15s, contract §2); tests shorten it to observe heartbeats quickly.
 	// Assigned at construction (and by same-package tests before the first
@@ -101,6 +104,17 @@ func NewSSEHub(intervals func() (int, int), demoMode func() bool, snapshot func(
 func (h *SSEHub) SetUsageRevisionProvider(f func() int64) {
 	h.mu.Lock()
 	h.usageRevision = f
+	h.mu.Unlock()
+}
+
+// SetSlotsIntervalProvider wires the hello frame's slots_interval_ms source
+// (v1.0.5 契约 §5): the request-collection interval (collection.
+// slots_interval_ms), which the frontend uses for the requests-freshness
+// threshold instead of the engine interval. Nil-safe: without a provider the
+// hello frame omits the field and clients keep their fallback.
+func (h *SSEHub) SetSlotsIntervalProvider(f func() int) {
+	h.mu.Lock()
+	h.slotsInterval = f
 	h.mu.Unlock()
 }
 
@@ -176,6 +190,7 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Lock()
 	usageRev := h.usageRevision
+	slotsInterval := h.slotsInterval
 	h.mu.Unlock()
 	rev := int64(0)
 	if usageRev != nil {
@@ -195,6 +210,13 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"engine_interval_ms":   engineMS,
 		"hardware_interval_ms": hardwareMS,
 		"usage_revision":       rev,
+	}
+	// slots_interval_ms (v1.0.5 契约 §5): requests 新鲜度按请求采集间隔判定。
+	// 未接线 provider 时省略字段,前端保持兜底默认。
+	if slotsInterval != nil {
+		if ms := slotsInterval(); ms > 0 {
+			hello["slots_interval_ms"] = ms
+		}
 	}
 	if data, err := json.Marshal(hello); err == nil {
 		_, _ = fmt.Fprint(w, encodeFrame("hello", data))

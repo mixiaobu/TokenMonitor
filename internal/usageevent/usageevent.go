@@ -58,6 +58,10 @@ type Notifier struct {
 
 	mu       sync.RWMutex
 	listener collector.Listener
+	// todaySink 是「已提交统计快照」缓存的更新入口（契约 v1.0.5 §6）：
+	// 事件携带的 today 与权威 DB 值同源（提交完成后的 aggregateToday 结果），
+	// 缓存直接采纳即与权威值同口径、零额外 DB 读。启动接线一次，之后只读。
+	todaySink func(model.TodayStats)
 	// emitMu 串行化「取号 + 广播」：采集器的 tick 循环与轮询循环可能并发
 	// 排空提交队列，若取号与广播分离，并发广播会乱序（客户端看到 31 在 32
 	// 之后）。广播为非阻塞发送（select+default），持锁成本可忽略。
@@ -75,6 +79,15 @@ func (n *Notifier) SetListener(l collector.Listener) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.listener = l
+}
+
+// SetTodaySink 接线「已提交统计快照」缓存更新（契约 v1.0.5 §6）：
+// 每次发布携带 today 时同步采纳（与 SSE 监听器无关——缓存更新不依赖
+// 是否有 SSE 客户端）。nil 解除接线。启动阶段调用一次。
+func (n *Notifier) SetTodaySink(f func(model.TodayStats)) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.todaySink = f
 }
 
 // CurrentRevision 返回已发布的最大 revision（0 = 尚未发布）。
@@ -106,7 +119,12 @@ func (n *Notifier) NotifyUsageUpdated(f api.UsageUpdateFields) int64 {
 func (n *Notifier) Emit(f UsageUpdatedFields) int64 {
 	n.mu.RLock()
 	l := n.listener
+	sink := n.todaySink
 	n.mu.RUnlock()
+	// 快照缓存更新不依赖监听器接线（无 SSE 客户端时缓存照常推进）。
+	if sink != nil && f.Today != nil {
+		sink(*f.Today)
+	}
 	if l == nil {
 		return 0
 	}

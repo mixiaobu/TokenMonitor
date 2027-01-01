@@ -283,7 +283,8 @@ try {
     if (probe.status === 200) { lanHost = host; break; }
   }
   if (!lanHost) {
-    check('B.设置热更新', '403 远程限制(找不到可用 LAN 地址)', false, `lan_urls=${lanUrls.join(',')}`);
+    // lan_urls 为空(如隔离实例 lan_enabled=false)时无 LAN 主机可探—— SKIP 而非 FAIL。
+    info('B.设置热更新', '[SKIP] 无可用 LAN 地址(lan_urls 空),403 远程限制不可探', `lan_urls=${lanUrls.join(',')}`);
   } else {
     const LB = 'http://' + lanHost;
     const rTheme = await put('/api/v1/settings', { appearance: { theme: 'dark' } }, { base: LB });
@@ -568,7 +569,7 @@ try {
   // F2. 引擎离线模拟:base_url → 死端口,观察 online=false,再恢复
   const deadUrl = 'http://127.0.0.1:9';
   const pDead = await put('/api/v1/settings', { engine: { base_url: deadUrl } });
-  check('F.错误态', 'PUT base_url=死端口 → 200 + note 含「采集器已按新设置重建」', pDead.status === 200 && /重建/.test((pDead.json && pDead.json.note) || ''), `${st(pDead)} note=${pDead.json && pDead.json.note}`);
+  check('F.错误态', 'PUT base_url=死端口 → 200 + note 含「采集设置已生效」', pDead.status === 200 && /已生效/.test((pDead.json && pDead.json.note) || ''), `${st(pDead)} note=${pDead.json && pDead.json.note}`);
   const offline = await pollUntil(async () => {
     const r = await get('/api/v1/engine/status', { timeout: 5000 });
     return r.json && r.json.engine && r.json.engine.online === false ? r.json.engine : null;

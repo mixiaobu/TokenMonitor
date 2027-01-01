@@ -93,8 +93,12 @@ type stack struct {
 	mockDB    *storage.DB
 	monitorDB *storage.DB
 	hub       *collector.CollectorHub
-	sse       *server.SSEHub
-	srv       *server.Server
+	// todayCache 是「已提交统计快照」共享缓存(契约 §6:托盘零 DB)。
+	// 更新触发:usageevent 提交路径(采纳事件 today)/跨天惰性刷新/
+	// Collector 热重建与保留期清理(Invalidate)/启动种子。Run 交给 Desktop。
+	todayCache *collector.TodayCache
+	sse        *server.SSEHub
+	srv        *server.Server
 	// proxyTarget is the current desktop-proxy upstream. It is an atomic
 	// pointer because a hot re-listen (server.Relisten) swaps the listening
 	// port under a running ReverseProxy: the OnRelisten hook stores a fresh
@@ -147,7 +151,8 @@ func Run(opts Options) error {
 
 	// v1.0.4 窗口状态机 + 托盘 + tooltip 轮询(实现见 desktop_window.go)。
 	// 交接给 stack.desktop:调试端点(GET/POST /api/v1/debug/window)经此读取。
-	desktop := newDesktop(opts.Store, st.hub, wsSession)
+	// todayCache(契约 §6)交给托盘:tooltip 今日用量零 DB 读取。
+	desktop := newDesktop(opts.Store, st.hub, wsSession, st.todayCache)
 	st.desktop.Store(desktop)
 
 	err = wails.Run(&options.App{
@@ -264,6 +269,17 @@ func buildStack(opts Options) (st *stack, err error) {
 	hub := collector.NewCollectorHub(col)
 	st.hub = hub
 
+	// 今日统计快照缓存(契约 §6):权威口径 = hub.Today()(采集器 aggregateToday,
+	// 与 REST/SSE 同一计算源);读取路径(托盘)零 DB。提交侧经 usageevent sink
+	// 直接采纳事件 today(同源同口径,零额外 DB 读)。
+	todayCache := collector.NewTodayCache(func(time.Time) model.TodayStats {
+		return hub.Today()
+	})
+	st.todayCache = todayCache
+	usageNotifier.SetTodaySink(func(stats model.TodayStats) {
+		todayCache.Set(stats, time.Now())
+	})
+
 	// App context — hoisted above the hardware wiring so the hardware
 	// collector can start at wiring time. Shutdown order is unchanged:
 	// cancel() → hub.Stop() → stopHardware() → srv.Shutdown → DB closes.
@@ -332,6 +348,9 @@ func buildStack(opts Options) (st *stack, err error) {
 		// guarantees no goroutine/NVML leak across toggles.
 		ensureHardware(s)
 		hub.SetCollector(newCollector(s))
+		// 采集器热重建(契约 §6 触发点):今日统计的权威口径随数据源变化,
+		// 失效快照缓存,下一次读取惰性按新采集器刷新。
+		todayCache.Invalidate()
 	}
 
 	// SSE hub: hello/snapshot on connect, 15s ping, throttled collector
@@ -360,6 +379,11 @@ func buildStack(opts Options) (st *stack, err error) {
 	// 作为客户端基线（服务重启 revision 归 1 时，客户端基线随 hello 重置）。
 	usageNotifier.SetListener(sseHub)
 	sseHub.SetUsageRevisionProvider(usageNotifier.CurrentRevision)
+	// hello 帧携带请求采集间隔(契约 v1.0.5 §5):前端 requests 新鲜度按它判定。
+	// Get() 为廉价读(网络字段是快照,不重算枚举);hello 每连接一次,可接受。
+	sseHub.SetSlotsIntervalProvider(func() int {
+		return opts.Store.Get().Collection.SlotsIntervalMS
+	})
 	st.sse = sseHub
 
 	// Desktop-proxy target: the Wails window reverse-proxies to the built-in
@@ -426,8 +450,11 @@ func buildStack(opts Options) (st *stack, err error) {
 	hub.Start(ctx, intervals)
 
 	// Seed the snapshot cache so REST/SSE readers have data before the first
-	// collector tick lands.
-	hub.SetSnapshot(col.Snapshot())
+	// collector tick lands. 同一份快照的 today 同步作为统计快照缓存的种子
+	// (契约 §6 触发点:软件启动)——零额外 DB 读。
+	seedSnap := col.Snapshot()
+	hub.SetSnapshot(seedSnap)
+	todayCache.Set(seedSnap.Today, time.Now())
 
 	// HTTP service starts BEFORE the Wails window (architecture.md §7).
 	go func() {
@@ -455,6 +482,9 @@ func buildStack(opts Options) (st *stack, err error) {
 			if err := monitorDB.Prune(s.Collection.RequestRetentionDays, s.Collection.HistoryRetentionDays, time.Now()); err != nil {
 				log.Printf("保留期清理失败 (monitor.db): %v", err)
 			}
+			// 保留期清理可能删除今日行(契约 §6 触发点:清理):失效统计快照
+			// 缓存,下一次读取按权威口径刷新。
+			todayCache.Invalidate()
 		}
 		prune()
 		t := time.NewTicker(time.Hour)

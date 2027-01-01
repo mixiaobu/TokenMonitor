@@ -16,7 +16,6 @@ export {
   formatFrequency,
   formatPercent,
   formatPercentFromRatio,
-  formatDuration,
 } from '@/utils/format'
 
 /** 不可得值：em dash（不可得值一律「—」，不得伪造数值）。 */

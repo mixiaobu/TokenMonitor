@@ -461,7 +461,7 @@ func (c *BasaltCollector) chBApplyList(env chBEnvelope, now time.Time) {
 // 不过滤（与「从未观测」行为一致，保守放行）。调用方持 c.mu。
 //
 // 时间基准（wmAt）在首次成功读取时冻结（watermarkAtMS）：checkpoint.
-// UpdatedAt 会随通道A 每轮采样推进（advanceCheckpointTx 取 MAX），直接
+// UpdatedAt 会随通道A 每轮采样推进（advanceCheckpointBaselineTx 取 MAX），直接
 // 读取它则「started_at 晚于水位时刻」对本轮之前的请求永远不成立；冻结为
 // 会话基准后，晚于该时刻启动的请求不可能是水位计数过的那条 → 引擎 id
 // 复用，放行。清理删除了行之后，行级 started_at 基准同样不可得，时间

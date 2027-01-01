@@ -62,11 +62,17 @@ const tooltipPollInterval = 2 * time.Second
 // OnStartup/OnBeforeClose 与托盘回调驱动;方法可从任意 goroutine 调用
 // (wails runtime 调用线程安全,状态用原子变量)。
 type Desktop struct {
-	store *config.Store
-	hub   *collector.CollectorHub
-	ws    *windowSession
+	store      *config.Store
+	hub        *collector.CollectorHub
+	ws         *windowSession
+	todayCache *collector.TodayCache // 已提交统计快照(契约 §6:tooltip 今日用量零 DB)
 
 	state atomic.Int32 // winVisible / winHidden / winExiting
+
+	// destroyed 标记窗口运行时已销毁(wails.Run 返回/shutdown):此后不再调用
+	// runtime 函数(§11:窗口销毁后停止 runtime/ExecJS 调用)。与 state 分离——
+	// Exiting 是状态机终态,destroyed 是资源终态;延迟回调据此短路。
+	destroyed atomic.Bool
 
 	tray *tray.Tray // nil = 创建失败(关闭收托退化为直接退出,任务书 §七)
 
@@ -85,12 +91,14 @@ type Desktop struct {
 }
 
 // newDesktop 创建协调器。startHidden 取自 Store.StartMinimizedToTray()。
-func newDesktop(store *config.Store, hub *collector.CollectorHub, ws *windowSession) *Desktop {
+// todayCache 为 nil 时 tooltip 今日用量回退 hub 快照(测试桩可用)。
+func newDesktop(store *config.Store, hub *collector.CollectorHub, ws *windowSession, todayCache *collector.TodayCache) *Desktop {
 	pollCtx, pollCancel := context.WithCancel(context.Background())
 	return &Desktop{
 		store:       store,
 		hub:         hub,
 		ws:          ws,
+		todayCache:  todayCache,
 		startHidden: store.StartMinimizedToTray(),
 		pollCtx:     pollCtx,
 		pollCancel:  pollCancel,
@@ -130,12 +138,14 @@ func (d *Desktop) Start(ctx context.Context) {
 		d.state.Store(winHidden)
 		d.emitWindowState(ctx, "hidden")
 		// WebView2 页面加载完成前发出的事件可能被丢弃:延迟补发一次当前状态
-		// (仅当仍处隐藏,避免与恢复显示竞争)。
+		// (仅当仍处隐藏,避免与恢复显示竞争)。destroyed/Exiting 守卫:窗口
+		// 运行时销毁或已决定退出后不再调用 runtime(§11 生命周期)。
 		go func() {
 			time.Sleep(2 * time.Second)
-			if d.state.Load() == winHidden {
-				d.emitWindowState(ctx, "hidden")
+			if d.destroyed.Load() || d.state.Load() != winHidden {
+				return
 			}
+			d.emitWindowState(ctx, "hidden")
 		}()
 	}
 
@@ -161,10 +171,17 @@ func (d *Desktop) OnBeforeClose(ctx context.Context) bool {
 
 // hideWindow 隐藏窗口收托(OnBeforeClose 收托分支与调试端点 hide 共用):
 // 同步落盘几何 + WindowHide + 状态置 Hidden + 通知前端。
+//
+// 状态用 CAS 而非无条件 Store:托盘 Exit 并发时 quitApp 可能已把状态 CAS 到
+// Exiting,无条件 Store 会把它覆盖回 Hidden → 下一次 OnBeforeClose 误判收托,
+// 应用卡在「退出被拦截」状态。CAS 失败(已是 Exiting)则跳过状态转换与事件。
 func (d *Desktop) hideWindow(ctx context.Context) {
 	d.ws.Shutdown()
 	runtime.WindowHide(ctx)
-	d.state.Store(winHidden)
+	if !d.state.CompareAndSwap(winVisible, winHidden) &&
+		!d.state.CompareAndSwap(winHidden, winHidden) {
+		return // 已是 Exiting:退出流程优先,不再发 hidden 事件
+	}
 	d.emitWindowState(ctx, "hidden")
 }
 
@@ -174,8 +191,8 @@ func (d *Desktop) hideWindow(ctx context.Context) {
 // 隐藏 → 显示(并恢复几何轮询);最小化 → 恢复;已显示 → 激活前台。所有路径
 // 都做一次 250ms 置顶闪烁抓注意力(闪烁逻辑收敛在此,别处不再做)。
 func (d *Desktop) RestoreWindow(ctx context.Context) {
-	if d.state.Load() == winExiting {
-		return // 已在退出:不再做窗口操作
+	if d.destroyed.Load() || d.state.Load() == winExiting {
+		return // 已销毁/已在退出:不再做窗口操作(§11:销毁后不调 runtime)
 	}
 	// CAS 保证隐藏→显示的转换与事件只发生一次(并发激活不重复发事件)。
 	if d.state.CompareAndSwap(winHidden, winVisible) {
@@ -196,6 +213,9 @@ func (d *Desktop) RestoreWindow(ctx context.Context) {
 // 放行(唯一退出拦截点)。幂等:重复调用(连点 Exit / WM_QUERYENDSESSION 与
 // Exit 并发)无副作用。
 func (d *Desktop) quitApp(ctx context.Context) {
+	if d.destroyed.Load() {
+		return // 窗口运行时已销毁:不再调用 runtime.Quit(§11)
+	}
 	if !d.state.CompareAndSwap(winVisible, winExiting) &&
 		!d.state.CompareAndSwap(winHidden, winExiting) {
 		return // 已是 Exiting:幂等返回
@@ -210,8 +230,8 @@ func (d *Desktop) controlWindow(action string) bool {
 	d.ctxMu.Lock()
 	ctx := d.wailsCtx
 	d.ctxMu.Unlock()
-	if ctx == nil {
-		return false // OnStartup 之前:窗口运行时未就绪
+	if ctx == nil || d.destroyed.Load() {
+		return false // OnStartup 之前/已销毁:窗口运行时不可用
 	}
 	state := d.state.Load()
 	if state == winExiting {
@@ -238,14 +258,19 @@ func (d *Desktop) controlWindow(action string) bool {
 	return false // 端点已做白名单校验,这里兜底
 }
 
-// shutdown 在 wails.Run 返回后执行:停 tooltip 轮询 + 释放托盘句柄。
-// 幂等(与 shutdownStack 同一约定);其余资源由 shutdownStack 释放。
+// shutdown 在 wails.Run 返回后执行:停 tooltip 轮询 + 释放托盘句柄 + 标记
+// 窗口运行时销毁(此后 tray 回调残留触发/延迟 goroutine 均不再调 runtime,
+// §11)。幂等(与 shutdownStack 同一约定);其余资源由 shutdownStack 释放。
 func (d *Desktop) shutdown() {
+	d.destroyed.Store(true)
 	d.pollCancel()
 	if d.tray != nil {
 		d.tray.Remove() // 托盘包保证幂等
 		d.tray = nil
 	}
+	d.ctxMu.Lock()
+	d.wailsCtx = nil // 销毁后调试端点/残留回调拿不到失效 ctx
+	d.ctxMu.Unlock()
 }
 
 // openBrowser 用默认浏览器打开当前监听地址(任务书 §三)。地址从 Store.Get()
@@ -271,17 +296,25 @@ func (d *Desktop) pollTooltip(ctx context.Context) {
 	}
 }
 
-// updateTooltip 从 hub 内存缓存组装 TooltipData 并推送(零 DB 查询;托盘不
-// 独立请求 Basalt/NVML)。今日用量取 hub.Today()(DB 权威值,与 SSE 快照同
-// 口径);引擎离线/字段缺失由托盘包按离线文案处理。
+// updateTooltip 从内存缓存组装 TooltipData 并推送(契约 §6:本路径零
+// DB/HTTP/NVML/历史重算)。今日用量取「已提交统计快照」缓存——提交侧
+// (usageevent)直接采纳事件 today(与权威 DB 同口径),跨天/失效时由 Get
+// 惰性刷新;缓存不可得时回退 hub 快照的 today(同为内存缓存)。引擎离线/
+// 字段缺失由托盘包按离线文案处理。
 func (d *Desktop) updateTooltip() {
 	if d.tray == nil {
 		return
 	}
 	snap := d.hub.Snapshot()
+	todayTokens := snap.Today.TotalTokens
+	if d.todayCache != nil {
+		if stats, ok := d.todayCache.Get(time.Now()); ok {
+			todayTokens = stats.TotalTokens
+		}
+	}
 	data := tray.TooltipData{
 		EngineOnline: snap.Engine.Online,
-		TodayUsage:   d.hub.Today().TotalTokens,
+		TodayUsage:   todayTokens,
 		DecodeTps:    snap.Live.DecodeTokS,
 		PrefillTps:   snap.Live.PrefillTokS,
 		SlotsTotal:   snap.Engine.BatchSlots,

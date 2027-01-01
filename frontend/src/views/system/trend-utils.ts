@@ -3,7 +3,7 @@
 // @/composables/useChartTheme(响应式色板 ChartColors),只读引用。
 import type { ComputedRef } from 'vue'
 import { baseLineOption, lineSeriesDefaults, dedupMinuteLabelFormatter, minuteLabelStep, gibAxisFormatter } from '@/utils/chart-defaults'
-import { fmtHourMin, fmtTempC } from '@/utils/format'
+import { fmtHourMin, fmtTempC, formatPercent, formatPower, formatFrequency } from '@/utils/format'
 import type { ChartColors } from '@/composables/useChartTheme'
 
 export type TrendWindow = '5m' | '15m' | '1h'
@@ -16,10 +16,11 @@ export const WINDOW_MS: Record<TrendWindow, number> = {
 
 // 窗口分段标签用紧凑记法(5m/15m/1h):各分区头部控件窄,移动 320px 视口也单行放下;
 // HistoryPanel 移除后本常量为分区内嵌图表唯一窗口控件来源。
+// v1.0.5 契约 §9:时间选择文案与概览统一为「5 分钟/15 分钟/1 小时」(值不变)。
 export const WINDOW_OPTIONS: { value: TrendWindow; label: string }[] = [
-  { value: '5m', label: '5m' },
-  { value: '15m', label: '15m' },
-  { value: '1h', label: '1h' },
+  { value: '5m', label: '5 分钟' },
+  { value: '15m', label: '15 分钟' },
+  { value: '1h', label: '1 小时' },
 ]
 
 export interface HistPoint {
@@ -50,9 +51,10 @@ export interface TrendOptionConfig {
   name: string
   /** 折线色(取色板字段,主题切换响应式)。 */
   color: (palette: ChartColors) => string
-  /** Y 轴单位:'pct' → 0–100 + % 后缀;'c' → °C 后缀(gpu_temp,冻结 §4);
-   *  'gib' → MB 数据按 GiB 轴标签/tooltip(spec §1 禁止 MB 轴);'none' → 默认。 */
-  unit: 'pct' | 'c' | 'gib' | 'none'
+  /** Y 轴/Tooltip 单位语义(§10:Tooltip 禁裸浮点,按单位语义格式化):
+   *  'pct' → 0–100 + %;'c' → °C;'watt' → W/kW;'mhz' → MHz/GHz;
+   *  'gib' → MB 数据按 GiB 轴标签(spec §1 禁止 MB 轴);'none' → 默认。 */
+  unit: 'pct' | 'c' | 'watt' | 'mhz' | 'gib' | 'none'
 }
 
 /**
@@ -77,6 +79,13 @@ export function buildTrendOption(
   const labelStep = minuteLabelStep(spanMs)
   const baseYAxis = (base.yAxis ?? {}) as Record<string, any>
   const baseAxisLabel = (baseYAxis.axisLabel ?? {}) as Record<string, any>
+  // Tooltip 语义 formatter(§10):百分比/温度/功率/频率按各自函数格式化,null → 「—」。
+  const tipFormatters: Record<string, (val: unknown) => string> = {
+    pct: (val: unknown) => (typeof val === 'number' ? formatPercent(val) : '—'),
+    c: (val: unknown) => (typeof val === 'number' ? fmtTempC(val) : '—'),
+    watt: (val: unknown) => (typeof val === 'number' ? formatPower(val) : '—'),
+    mhz: (val: unknown) => (typeof val === 'number' ? formatFrequency(val) : '—'),
+  }
   let yAxis: Record<string, any>
   if (cfg.unit === 'pct') {
     yAxis = {
@@ -101,13 +110,9 @@ export function buildTrendOption(
   }
   const baseTooltip = (base.tooltip ?? {}) as Record<string, any>
   let tooltip = baseTooltip
+  const tipFormatter = tipFormatters[cfg.unit]
   if (cfg.unit === 'gib') tooltip = { ...baseTooltip, valueFormatter: gibAxisFormatter() }
-  else if (cfg.unit === 'c')
-    tooltip = {
-      ...baseTooltip,
-      valueFormatter: (val: unknown) =>
-        typeof val === 'number' ? fmtTempC(val) : '—',
-    }
+  else if (tipFormatter) tooltip = { ...baseTooltip, valueFormatter: tipFormatter }
   const baseXAxis = base.xAxis as Record<string, any>
   return {
     ...base,

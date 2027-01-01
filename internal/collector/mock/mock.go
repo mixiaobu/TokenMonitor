@@ -1144,8 +1144,10 @@ func (m *Mock) liveSnapshotLocked() model.LiveSnapshot {
 	return snap
 }
 
-// Today computes today's stats from request_log via the SAME aggregate used
-// by usage/summary (contract §3.4).
+// Today computes today's stats: token fields from the request_log aggregate
+// (contract §3.4), average decode speed from the persistent aggregation —
+// the SAME sources as the real stack's aggregateToday / REST buildSummary
+// (v1.0.5 契约 §7.3 来源统一).
 func (m *Mock) Today() model.TodayStats {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1159,11 +1161,20 @@ func (m *Mock) todayLocked() model.TodayStats {
 	if err != nil {
 		return model.TodayStats{}
 	}
-	return model.TodayStats{
+	stats := model.TodayStats{
 		TotalTokens: agg.TotalTokens, InputTokens: agg.InputTokens,
 		OutputTokens: agg.OutputTokens, CachedTokens: agg.CachedTokens,
-		RequestCount: agg.RequestCount, AvgDecodeTokS: agg.WeightedAvgDecodeTokS(),
+		RequestCount: agg.RequestCount,
 	}
+	// 平均生成速度与正式栈同口径：持久聚合（usage_hourly Σoutput/Σdecode_ms）。
+	// demo 栈 usage_hourly 由 refreshHourlyTx 从同源 request_log 派生，两口径
+	// 数值等价（逐桶 int64 截断），统一后消除 demo/正式栈 ≤0.1 的 Round1
+	// 边界差。查询失败 → nil（暂不可用，绝不 0 填充）。
+	today := now.Format("2006-01-02")
+	if hAgg, herr := m.db.UsageHourlyAgg(today, today); herr == nil {
+		stats.AvgDecodeTokS = hAgg.WeightedAvgDecodeTokS()
+	}
+	return stats
 }
 
 func (m *Mock) ThroughputWindow(window time.Duration) []model.ThroughputPoint {

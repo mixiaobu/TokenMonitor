@@ -97,6 +97,12 @@ type overviewResponse struct {
 	// TodayGaps: today's usage_gaps rows (empty array when none) — the badge
 	// popover lists them as 缺口时间 without a second request.
 	TodayGaps []model.UsageGap `json:"today_gaps"`
+	// —— v1.0.5 契约 §7.3 错误语义（查询失败 ≠ 真实 0）——
+	// AggregatesOK: 省略或 true = 权威统计查询全部成功，数字可信（零用量
+	// 即真实 0）；false = 至少一个权威查询失败，本响应数字为降级结果——UI
+	// 应显示「暂不可用」或保留最后有效值+过期标记，不得把失败渲染成真实 0，
+	// 也不得覆盖已确认历史。指针 + omitempty：向前兼容（缺失即视为可信）。
+	AggregatesOK *bool `json:"aggregates_ok,omitempty"`
 }
 
 type engineStatusResponse struct {
@@ -118,6 +124,11 @@ type throughputResponse struct {
 type summaryResponse struct {
 	DemoMode bool               `json:"demo_mode"`
 	Summary  model.UsageSummary `json:"summary"`
+	// AggregatesOK: v1.0.5 契约 §7.3 错误语义——省略或 true = 权威统计查询
+	// 全部成功（零用量即真实 0）；false = 至少一个权威查询失败，summary 数字
+	// 为降级结果，UI 显示「暂不可用」或保留最后有效值+过期标记，不得渲染成
+	// 真实 0 / 覆盖已确认历史。指针 + omitempty：向前兼容。
+	AggregatesOK *bool `json:"aggregates_ok,omitempty"`
 }
 
 type trendResponse struct {

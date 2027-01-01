@@ -158,7 +158,7 @@ func (h *Handler) overview(w http.ResponseWriter, _ *http.Request) {
 		WriteError(w, http.StatusInternalServerError, CodeInternal, "今日范围计算失败: "+err.Error())
 		return
 	}
-	summary := h.buildSummary(ur, fms, tme)
+	summary, statsOK := h.buildSummary(ur, fms, tme)
 	today := todayStatsFromSummary(summary)
 	resp := overviewResponse{
 		DemoMode:          h.demoMode(),
@@ -167,6 +167,7 @@ func (h *Handler) overview(w http.ResponseWriter, _ *http.Request) {
 		Live:              h.deps.Hub.LiveState(),
 		UsageStartedAt:    summary.FirstRecordedAt,
 		UsageCompleteness: summary.Completeness,
+		AggregatesOK:      aggregatesOKPtr(statsOK),
 	}
 	// 今日缺口明细(「部分统计」浮层用);无缺口→空数组而非 null。
 	if gaps, gerr := h.activeDB().GapsForDay(todayStr); gerr == nil {
@@ -320,30 +321,55 @@ func (h *Handler) usageSummary(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
 		return
 	}
-	summary := h.buildSummary(ur, fms, tme)
-	WriteJSON(w, http.StatusOK, summaryResponse{DemoMode: h.demoMode(), Summary: summary})
+	summary, statsOK := h.buildSummary(ur, fms, tme)
+	WriteJSON(w, http.StatusOK, summaryResponse{DemoMode: h.demoMode(), Summary: summary, AggregatesOK: aggregatesOKPtr(statsOK)})
 }
 
-// buildSummary assembles usage/summary:
+// buildSummary assembles usage/summary(v1.0.5 契约 §七 + §7.3 来源统一):
 //
 //   - 通道A(daily_usage 增量聚合)为主源:窗口内存在日行时,token/请求/缓存/
 //     prefill 全部取自这些行(同一快照),cache_hit_rate = Σcached/Σinput 在
 //     同一行集上计算(§一:整数口径,非逐日平均)。
-//   - 通道B(request_log 聚合)兜底:窗口内没有任何日行时。若通道B有行而通道A
-//     未覆盖窗口 → completeness="unknown"(通道A无法背书,§二词表)。
-//   - avg_decode_tok_s / decode_sample_count 恒取通道B加权聚合:daily_usage
-//     不存 Σdecode_ms,加权平均无法从日行重构(契约偏差,已在报告注明)。
+//   - 通道B(request_log 聚合)仅作 Token 兜底:窗口内没有任何日行时。若通道B
+//     有行而通道A未覆盖窗口 → completeness="unknown"(通道A无法背书,§二词表)。
+//   - 平均生成速度(avg_decode_tok_s/decode_sample_count)唯一权威来源 = 持久
+//     聚合(usage_hourly/decode_ms 口径,UsageHourlyAgg);request_log 聚合只用
+//     于单请求展示与 Token 兜底(§7.3——解决旧版「加权平均恒取通道B」的契约
+//     偏差)。持久聚合对明细缺失/环形溢出/仅清理请求/明细过期/长期历史稳健。
 //
+// 返回的 ok 报告权威查询(通道A日行/通道B聚合/持久聚合)是否全部成功:
+// v1.0.5 契约 §7.3「查询失败 ≠ 真实 0」——任一失败 → ok=false,handler 据此
+// 发 aggregates_ok=false(数字降级/零值,UI 显示暂不可用或保留最后有效值+
+// 过期标记,绝不把失败渲染成真实 0,也不覆盖已确认历史)。
 // overview.today 同样走这里,I1(overview == summary)由构造保证。
-func (h *Handler) buildSummary(ur usageRange, fms, tme int64) model.UsageSummary {
+func (h *Handler) buildSummary(ur usageRange, fms, tme int64) (model.UsageSummary, bool) {
 	db := h.activeDB()
 	summary := model.UsageSummary{Range: ur.Kind, From: ur.From, To: ur.To}
-	// 通道B聚合:decode 指标与兜底路径都需要;失败按空处理(保持 200 兼容)。
+	ok := true
+
+	// 通道B聚合:Token 兜底与兜底路径指标;失败不再静默按空处理(§7.3)。
 	agg, aggErr := db.Aggregate(fms, tme)
-	summary.AvgDecodeTokS = agg.WeightedAvgDecodeTokS()
-	summary.DecodeSampleCount = agg.DecodeSampleCount()
+	if aggErr != nil {
+		log.Printf("usage/summary 通道B聚合失败: %v", aggErr)
+		ok = false
+	}
+
+	// 平均生成速度:持久聚合(usage_hourly/decode_ms)唯一权威来源(§7.3)。
+	hAgg, hErr := db.UsageHourlyAgg(ur.From, ur.To)
+	switch {
+	case hErr != nil:
+		log.Printf("usage/summary 持久聚合失败: %v", hErr)
+		ok = false
+	default:
+		summary.AvgDecodeTokS = hAgg.WeightedAvgDecodeTokS()
+		summary.DecodeSampleCount = hAgg.DecodeBuckets
+	}
 
 	a, aErr := dailyWindowSum(db, ur.From, ur.To, ur.Days)
+	if aErr != nil {
+		log.Printf("usage/summary 通道A日行查询失败: %v", aErr)
+		ok = false
+	}
 	switch {
 	case aErr == nil && a.rows > 0:
 		// —— 通道A驱动(契约 §七)——
@@ -359,7 +385,7 @@ func (h *Handler) buildSummary(ur usageRange, fms, tme int64) model.UsageSummary
 			summary.CacheHitRate = &rate
 		}
 		summary.Completeness = windowCompleteness(a)
-	case aggErr == nil:
+	case aErr == nil && aggErr == nil:
 		// —— 通道B兜底(窗口内无通道A日行)——
 		summary.TotalTokens = agg.TotalTokens
 		summary.InputTokens = agg.InputTokens
@@ -377,16 +403,44 @@ func (h *Handler) buildSummary(ur usageRange, fms, tme int64) model.UsageSummary
 		} else {
 			summary.Completeness = "empty"
 		}
+	case aErr != nil && aggErr == nil:
+		// 通道A查询失败但通道B可用:Token 仍走B兜底(ok 已为 false),
+		// 通道A无法背书覆盖率 → unknown(不伪装成「无记录」)。
+		summary.TotalTokens = agg.TotalTokens
+		summary.InputTokens = agg.InputTokens
+		summary.OutputTokens = agg.OutputTokens
+		summary.CachedTokens = agg.CachedTokens
+		summary.RequestCount = agg.RequestCount
+		summary.PrefillTokens = nil
+		summary.DailyAvgTokens = storage.Round1(float64(agg.TotalTokens) / float64(ur.Days))
+		summary.CacheHitRate = agg.CacheHitRate()
+		summary.Completeness = "unknown"
 	default:
+		// 通道A与通道B双双失败(或 A 无日行且 B 失败):零值 + ok=false ——
+		// handler 发 aggregates_ok=false,UI 显示「暂不可用」
+		// (绝不伪装真实 0/无记录)。
 		summary.Completeness = "empty"
 	}
 	if summary.Completeness == "" {
 		summary.Completeness = "empty"
 	}
+	// FirstRecordedAt 是装饰性锚点(「统计开始时间」):失败不进 ok,
+	// 保持 0(UI 不展示),与数字权威性解耦。
 	if first, err := db.FirstRecordedAt(); err == nil {
 		summary.FirstRecordedAt = first
 	}
-	return summary
+	return summary, ok
+}
+
+// aggregatesOKPtr 把查询成功标记转成 DTO 指针(v1.0.5 契约 §7.3):
+// true → nil(字段省略,向前兼容——老客户端忽略,缺失即视为可信);
+// false → &false(至少一个权威查询失败,数字不可信)。
+func aggregatesOKPtr(ok bool) *bool {
+	if ok {
+		return nil
+	}
+	v := false
+	return &v
 }
 
 // todayStatsFromSummary 把日汇总投影为今日快照字段。overview.today 与
@@ -489,7 +543,10 @@ func (h *Handler) usageTrend(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
 		return
 	}
-	points, err := h.activeDB().TrendBuckets(fms, tme, gran)
+	// 趋势权威口径(v1.0.5 契约 §7.3 延伸):通道A持久聚合优先、request_log
+	// 兜底仅限监控覆盖窗口内的无存储行桶、首观测前的回填桶省略——趋势与
+	// summary/daily 同屏一致(新装回填矛盾修复,详见 TrendBucketsUnified)。
+	points, err := h.activeDB().TrendBucketsUnified(fms, tme, gran)
 	if err != nil {
 		// 用户文案不透传 SQL/堆栈;内部错误进日志。
 		log.Printf("usage/trend 聚合失败: %v", err)
@@ -678,10 +735,17 @@ func (h *Handler) usageStatus(w http.ResponseWriter, _ *http.Request) {
 	if h.deps.RealDB != nil {
 		monitorDBPath = h.deps.RealDB.Path()
 	}
+	// mock_db 同款守卫：正式栈 Deps.DB 恒 nil（仅 Options.DemoDB 置位时打开
+	// mock.db），nil 接收者调 Path() 会 panic（net/http 按连接 recover——
+	// 端点每次请求都失败但进程不死）。缺省语义：空串 = 无 demo 库。
+	mockDBPath := ""
+	if h.deps.DB != nil {
+		mockDBPath = h.deps.DB.Path()
+	}
 	resp := model.UsageStatusResponse{
 		DataDir:         s.About.DataDir,
 		MonitorDB:       monitorDBPath,
-		MockDB:          h.deps.DB.Path(),
+		MockDB:          mockDBPath,
 		DemoMode:        demo,
 		SchemaVersion:   schemaVersion,
 		FirstRecordedAt: firstRecordedAt,

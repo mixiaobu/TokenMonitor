@@ -3,10 +3,12 @@
 // 每 GPU:名称行 + 利用率 ProgressBar + 显存 ProgressBar(成对统一单位)+ 温度;GPU 间 1px 分割。
 // CPU(名称 ellipsis+title / 核心线程 / 利用率条)、内存(名称 + 已用成对条)。
 // null → 「—」(不可得字段不显示伪值;风扇等详情在系统页)。
-// 术语(契约 v1.0.3 §6):硬件概况/GPU温度/物理核心/逻辑处理器。
+// 术语(契约 v1.0.3 §6):硬件概况/GPU 温度/物理核心/逻辑处理器。
 // 头部 actions 硬件采集状态点随 SSE system 事件的 system.status 更新;
 // 硬件采集独立于 Basalt 引擎——引擎离线时本卡片照常更新。
 // 显存条占比优先后端 mem_percent(容量口径),缺失→used/total 派生。
+// 显存条 v1.0.5(契约 §9):默认品牌色——高占用(≥95%)不渲染严重告警,仅明确异常用警告色;
+// 值文本保留精确数据:formatMemRatio「31.49 / 32 GiB」+ 辅助百分比。
 // 新鲜度(契约 v1.0.2 §7):硬件采集停摆超阈值 → 实时动态值(利用率/显存/温度)「—」,
 // 核心数/线程数等静态信息与历史曲线不受影响。
 // 全部字段由 store.system 响应式驱动(SSE system/snapshot 事件)。
@@ -27,6 +29,17 @@ function pctText(v: number | null | undefined): string {
 }
 function memText(used: number | null | undefined, total: number | null | undefined): string {
   return hardwareStale.value ? '—' : formatMemRatio(used, total)
+}
+/** 显存值文本:精确成对数据(formatMemRatio「31.49 / 32 GiB」)+ 辅助百分比(契约 §9)。
+ *  高占用不另渲染告警——条色默认品牌色(tone=brand),仅文本/条如实呈现占比。 */
+function memValueWithPct(
+  used: number | null | undefined,
+  total: number | null | undefined,
+  pct: number | null,
+): string {
+  const ratio = memText(used, total)
+  if (ratio === '—') return '—'
+  return pct === null ? ratio : `${ratio} · ${formatPercent(pct)}`
 }
 function pctOrNull(v: number | null | undefined): number | null {
   return hardwareStale.value ? null : (v ?? null)
@@ -132,12 +145,12 @@ const loadingSkeleton = computed(() => status.value === 'loading' && !system.val
         />
         <ProgressBar
           label="显存"
-          :value-text="memText(gpu.mem_used_mb, gpu.mem_total_mb)"
+          :value-text="memValueWithPct(gpu.mem_used_mb, gpu.mem_total_mb, gpuMemPercent(gpu))"
           :percent="hardwareStale ? null : gpuMemPercent(gpu)"
-          tone="auto"
+          tone="brand"
         />
-        <!-- 温度:文本行(12px text-3,design-system §5(4));不可得 →「GPU温度 —」 -->
-        <div class="hw-temp tnum">GPU温度 {{ fmtTempC(hardwareStale ? null : gpu.temp_c) }}</div>
+        <!-- 温度:文本行(12px text-3,design-system §5(4));不可得 →「GPU 温度 —」 -->
+        <div class="hw-temp tnum">GPU 温度 {{ fmtTempC(hardwareStale ? null : gpu.temp_c) }}</div>
       </div>
       <p v-if="system.gpus.length === 0" class="hw-none">未检测到 GPU</p>
 

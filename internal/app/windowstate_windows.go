@@ -325,6 +325,8 @@ func (ws *windowSession) Start() {
 
 // Shutdown 停轮询并同步落盘当前几何(OnBeforeClose 调用,幂等)。
 // 用 stopped 标志而非 sync.Once:隐藏收托后 Resume 会重启会话,Once 不可复用。
+// stopped 标志同时充当 stopCh 的 close-once 守卫:Resume 重启时新建 channel,
+// 并发/重复 Shutdown 不会二次 close 已关闭的 channel(panic)。
 func (ws *windowSession) Shutdown() {
 	ws.mu.Lock()
 	if ws.stopped {
@@ -334,6 +336,7 @@ func (ws *windowSession) Shutdown() {
 	ws.stopped = true
 	hwnd := ws.hwnd
 	close(ws.stopCh)
+	ws.stopCh = nil // Shutdown 后 channel 已关闭;Resume 负责重建
 	ws.mu.Unlock()
 	if hwnd == 0 {
 		return
@@ -358,6 +361,8 @@ func (ws *windowSession) IsMinimized() bool {
 
 // Resume 在 Shutdown 之后重启轮询(窗口从托盘恢复显示时调用,幂等)。
 // 已定位过窗口(hwnd != 0)才恢复;未定位过说明窗口从未找到,恢复无意义。
+// stopCh 可能为 nil(Shutdown 置空)或已关闭——这里统一重建,Start 的
+// select 只读新 channel,无二次 close 风险。
 func (ws *windowSession) Resume() {
 	ws.mu.Lock()
 	if !ws.stopped || ws.hwnd == 0 {

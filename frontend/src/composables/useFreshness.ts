@@ -1,9 +1,9 @@
-// 数据新鲜度判定(契约 v1.0.3 §3)——按子系统独立判定;用量事件驱动天然新鲜,不判定。
+// 数据新鲜度判定(契约 v1.0.3 §3 / v1.0.5 §5)——按子系统独立判定;用量事件驱动天然新鲜,不判定。
 // 规则:now − 最近采样 > 3 × 采集间隔 且下限 5s → 该子系统实时动态值不可用(「—」语汇),
 // 历史累计保留,其他子系统不受影响。单次失败不翻转(须持续超阈值);新数据到达立即恢复
 // (computed 依赖 store 的采样时间戳 ref,事件驱动重算)。
-// v1.0.3 §2 根因:实时吞吐新鲜度以 lastLiveSampleAt(吞吐采样节奏)判定——引擎状态事件
-// 仅在状态迁移时发射,若按引擎事件到达时刻判定,「状态没变但采样正常」会被误判过期。
+// 每路用自己的采样时刻与自己的间隔(requests 用请求采集间隔 slots_interval_ms,
+// 契约 v1.0.5 §5);store 时间戳已换算为本地时钟域,判定不再裸比服务端时钟。
 // SSE ping 心跳为注释行,EventSource 不派发处理器,故不更新任何时间戳。
 // 判定 tick 用应用级单例 useNowTick(1s;页面隐藏停表,恢复可见立即对齐)。
 import { computed, type ComputedRef } from 'vue'
@@ -16,6 +16,8 @@ const STALE_FLOOR_MS = 5_000
 /** 间隔兜底默认(契约 §7:hello 缺省时用 1000/2000)。 */
 export const DEFAULT_ENGINE_INTERVAL_MS = 1000
 export const DEFAULT_HARDWARE_INTERVAL_MS = 2000
+/** 请求采集间隔兜底默认(hello/settings 缺省时;配置默认值 1000ms)。 */
+export const DEFAULT_SLOTS_INTERVAL_MS = 1000
 
 /**
  * 纯判定函数(可单测):最近采样是否过期。
@@ -38,10 +40,12 @@ export function isSampleStale(
 export interface FreshnessState {
   /** 实时吞吐过期(lastLiveSampleAt 停摆;引擎离线由既有离线语汇承载,不在此判定)。 */
   liveStale: ComputedRef<boolean>
+  /** 引擎信息区更新停摆(与 liveStale 同源:引擎采样节奏;engineStateAt 仅回退)。 */
+  engineStale: ComputedRef<boolean>
   /** 硬件实时动态值过期(hardwareAt 停摆;采集器存活信号 collected_at 驱动)。 */
   hardwareStale: ComputedRef<boolean>
-  /** 活动请求列表久未变化(requestsAt 停摆;requests 事件按变化驱动,
-   *  空闲期长时间无事件属正常——UI 不据此门控,空态/离线语汇承载)。 */
+  /** 活动请求采集停摆(requestsAt 停摆:/slots 成功轮询时刻超过请求采集间隔
+   *  阈值未推进;内容不变不触发——sampled_at 随轮询成功推进,契约 v1.0.5 §5)。 */
   requestsStale: ComputedRef<boolean>
 }
 
@@ -50,13 +54,18 @@ export function useFreshness(): FreshnessState {
   const store = useEngineStore()
   const now = useNowTick()
 
-  // 实时吞吐(契约 v1.0.3 §3):采样节奏为准——lastLiveSampleAt 由每个 throughput
-  // 事件推进(相同数值连续采样仍推进,值不变≠过期;采样恢复立即解除过期)。
-  // 从未采样(0,旧后端/无 metrics)→ 回退引擎状态事件时刻;两者皆 0 → 加载态不判过期。
-  const liveStale = computed<boolean>(() => {
+  // 引擎状态管线的存活信号:engine 事件仅在状态迁移/签名变化时发射
+  // (polling.go),空闲期 engineStateAt 停摆属正常——以引擎采样节奏(吞吐 tick,
+  // 空闲仍逐 tick 推进)为准,engineStateAt 仅作旧后端无吞吐事件时的回退。
+  // 从未采样(0)→ 回退;两者皆 0 → 加载态不判过期。
+  const engineSampleStale = computed<boolean>(() => {
     const at = store.lastLiveSampleAt > 0 ? store.lastLiveSampleAt : store.engineStateAt
     return isSampleStale(at, now.value, store.engineIntervalMs, DEFAULT_ENGINE_INTERVAL_MS)
   })
+  // liveStale(吞吐 KPI)与 engineStale(引擎信息区)同源:消费同一存活信号,
+  // 分开命名保留语义演进空间(后端将来可为引擎事件加独立心跳)。
+  const liveStale = engineSampleStale
+  const engineStale = engineSampleStale
 
   const hardwareStale = computed<boolean>(() =>
     isSampleStale(
@@ -67,10 +76,11 @@ export function useFreshness(): FreshnessState {
     ),
   )
 
-  // 活动请求:借用引擎采集间隔作节奏参考(requests 事件随引擎轮询的槽位变化发射)。
+  // 活动请求(契约 v1.0.5 §5):用请求采集间隔(slots_interval_ms)判定,
+  // 不借引擎间隔;sampled_at 随 /slots 成功轮询推进,内容不变不停摆。
   const requestsStale = computed<boolean>(() =>
-    isSampleStale(store.requestsAt, now.value, store.engineIntervalMs, DEFAULT_ENGINE_INTERVAL_MS),
+    isSampleStale(store.requestsAt, now.value, store.slotsIntervalMs, DEFAULT_SLOTS_INTERVAL_MS),
   )
 
-  return { liveStale, hardwareStale, requestsStale }
+  return { liveStale, engineStale, hardwareStale, requestsStale }
 }

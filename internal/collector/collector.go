@@ -63,6 +63,10 @@ type Collector interface {
 // GET /api/v1/engine/requests response body (contract §1, §2).
 type RequestsPayload struct {
 	Items []model.RequestInfo `json:"items"`
+	// SampledAt 是 /slots 最近一次成功轮询的时刻(unix ms,契约 v1.0.5 §5):
+	// 与内容是否变化无关——轮询成功即推进,前端据此判定采集存活
+	// (内容不变 ≠ 停摆)。0 = 尚无成功采样(mock/旧后端),前端回退到达时刻。
+	SampledAt int64 `json:"sampled_at,omitempty"`
 }
 
 // AccountingStatusProvider is the OPTIONAL Phase 3 extension for
@@ -149,6 +153,9 @@ type Snapshot struct {
 	Today      model.TodayStats        `json:"today"`
 	Live       model.LiveState         `json:"live"`
 	Throughput []model.ThroughputPoint `json:"throughput"`
+	// RequestsSampledAt 是快照内 Requests 列表的采样时刻(/slots 最近成功
+	// 轮询,unix ms,契约 v1.0.5 §5);0 = 尚无成功采样(前端回退到达时刻)。
+	RequestsSampledAt int64 `json:"requests_sampled_at,omitempty"`
 }
 
 // hubIntervalWatchdogPeriod bounds how long a collection-interval hot update

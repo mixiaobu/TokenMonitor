@@ -142,6 +142,16 @@ export function minuteLabelStep(windowMs: number): number {
 }
 
 /**
+ * 用量趋势未来桶判定(v1.0.5 契约 §10):桶起始时刻 ts 晚于当前时刻 → 未来桶(未发生)。
+ * 消费规则:未来桶不画柱(series data → null)且 Tooltip 显示「未发生」而非伪造 0;
+ * 当前进行中桶(ts ≤ now < 桶末)属已发生,照常显示实际值(含真实 0);
+ * 已发生但缺失的桶由数据层给 null(断线/不画柱)。时间轴保留未来刻度。
+ */
+export function bucketIsFuture(ts: number, now: number): boolean {
+  return ts > now
+}
+
+/**
  * 内存/GiB 类图表 Y 轴 formatter(禁止 MB 轴)。
  * 输入单位 MB(与 *_mb 指标口径一致,按 MiB 处理),输出如 "32 GiB"(≤2 位小数向下截断);
  * null/NaN 统一处理为「—」。用法:option.yAxis.axisLabel.formatter = gibAxisFormatter()。

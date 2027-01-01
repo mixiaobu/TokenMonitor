@@ -147,7 +147,14 @@ onUnmounted(() => {
     </header>
 
     <main class="content" :class="{ 'content--mobile': isMobile }">
-      <router-view />
+      <!-- keep-alive(契约 §11):概览/用量/系统页缓存实例——页面切换不重初始化数据、
+           不回骨架;设置页不进缓存(保持每次进入加载最新设置的现行为)。
+           组件名经各视图 defineOptions 显式声明(不依赖文件名推断)。 -->
+      <router-view v-slot="{ Component }">
+        <keep-alive :include="['OverviewView', 'UsageView', 'SystemView']">
+          <component :is="Component" />
+        </keep-alive>
+      </router-view>
     </main>
 
     <!-- 移动底部导航(<768):56px + safe-area -->
@@ -287,7 +294,7 @@ onUnmounted(() => {
   padding: var(--sp-6) var(--page-pad) var(--sp-10);
 }
 .content--mobile {
-  padding: var(--sp-4) var(--sp-4)
+  padding: var(--sp-4) var(--page-pad)
     calc(var(--mobnav-h) + var(--sp-4) + env(safe-area-inset-bottom)); /* 导航高+16px+safe-area,末项不被遮挡 */
 }
 

@@ -45,6 +45,8 @@ export const useEngineStore = defineStore('engine', () => {
   // live 快照(契约 v1.0.3 §2):REST/snapshot 给 LiveState(无 running),
   // throughput 事件给 LiveSnapshot;onThroughput 每 tick 同写(LiveState 可赋值)。
   const live = ref<LiveSnapshot | null>(null)
+  // settings store:采集间隔热同步源(契约 v1.0.5 §5)与 settings_changed 应用。
+  const settingsStore = useSettingsStore()
   // 今日用量统计元信息(REST /overview 独有;SSE snapshot 无此三字段,
   //  只在首屏/跨天 REST 结果到达时写入,后端未上线→保持 null/[])。
   /** 用量统计开始时间(unix ms;0/null→暂无记录)。 */
@@ -68,21 +70,31 @@ export const useEngineStore = defineStore('engine', () => {
   const serverToday = ref<string | null>(null)
   /** 跨天计数:serverToday 变化 +1(页面据此滑动重算预设范围;自定义范围不变)。 */
   const dayEpoch = ref(0)
-  // ---- 采集间隔与新鲜度(契约 v1.0.2 §7;hello 下发,兜底默认)----
+  // ---- 采集间隔与新鲜度(契约 v1.0.2 §7 / v1.0.5 §5;hello 下发初值,settings 热同步)----
   /** 引擎采集间隔(ms;hello 的 engine_interval_ms,兜底 1000)。 */
   const engineIntervalMs = ref(1000)
   /** 硬件采集间隔(ms;hello 的 hardware_interval_ms,兜底 2000)。 */
   const hardwareIntervalMs = ref(2000)
+  /** 请求采集间隔(ms;hello 的 slots_interval_ms,兜底 1000;requests 新鲜度阈值)。 */
+  const slotsIntervalMs = ref(1000)
   // ---- 独立时间戳(契约 v1.0.3 §3):各事件更新各自;SSE ping 心跳不更新任何时间戳 ----
   /** 最近一次引擎状态事件到达时刻(Unix ms;onEngine/onSnapshot 驱动;0 → 从未)。 */
   const engineStateAt = ref(0)
   /** 最近一次吞吐采样完成时刻(Unix ms;onThroughput 的 sampled_at,旧后端回退 ts;
    *  0 → 从未)。相同数值连续采样仍更新(值不变≠过期);采样恢复立即解除过期。 */
   const lastLiveSampleAt = ref(0)
-  /** 最近一次 requests 事件到达时刻(Unix ms;onRequests 驱动;0 → 从未)。 */
+  /** 最近一次 /slots 成功轮询时刻(Unix ms 本地时钟;onRequests 的 sampled_at 换算,
+   *  旧后端缺省回退到达时刻;0 → 从未)。与内容是否变化无关(契约 v1.0.5 §5)。 */
   const requestsAt = ref(0)
-  /** 最近一次硬件采样时刻(Unix ms;onSystem 的 collected_at;0 → 从未)。 */
+  /** 最近一次硬件采样时刻(Unix ms 本地时钟;onSystem 的 collected_at 换算,
+   *  缺省回退到达时刻;0 → 从未)。 */
   const hardwareAt = ref(0)
+  // ---- 时钟偏差(契约 v1.0.5 §5)----
+  /** 服务端时钟偏差(server − local,ms):hello//health 的 server_time 与本机
+   *  Date.now() 差值。服务端时钟采样时刻(sampled_at/collected_at)写入时经
+   *  toLocalClock 换算为本地时钟,新鲜度判定一律本地时钟域,禁止跨钟裸比较;
+   *  未获得前为 0(本机部署偏差可忽略)。 */
+  const serverTimeOffsetMs = ref(0)
   // ---- revision 缺口(契约 v1.0.2 §2)----
   /** 最近一个事件是否带真缺口(rev > 已应用+1 且 from_revision > 已应用+1,
    *  即覆盖起点本身在缺口之后):用量页据此触发完整校准。合并帧连续覆盖
@@ -113,10 +125,54 @@ export const useEngineStore = defineStore('engine', () => {
     dayEpoch.value += 1
   }
 
+  /** 应用服务端时钟偏差(hello/health 的 server_time 同源;非法值忽略,保持既有)。 */
+  function applyServerTime(serverTime: number | undefined): void {
+    if (typeof serverTime !== 'number' || !Number.isFinite(serverTime) || serverTime <= 0) return
+    serverTimeOffsetMs.value = serverTime - Date.now()
+  }
+
+  /** 服务端时钟采样时刻 → 本地时钟域(新鲜度判定统一本地域,契约 v1.0.5 §5)。 */
+  function toLocalClock(serverTs: number): number {
+    return serverTs - serverTimeOffsetMs.value
+  }
+
+  /** 三路采集间隔的宽松来源(hello 帧只带部分字段;Settings.collection 结构兼容)。 */
+  interface IntervalSources {
+    engine_interval_ms?: number
+    hardware_interval_ms?: number
+    slots_interval_ms?: number
+  }
+
+  /** 三路采集间隔同步(契约 v1.0.5 §5 热更新):合法正值才覆盖,非法保持既有。 */
+  function syncCollectionIntervals(c: IntervalSources): void {
+    if (
+      typeof c.engine_interval_ms === 'number' &&
+      Number.isFinite(c.engine_interval_ms) &&
+      c.engine_interval_ms > 0
+    ) {
+      engineIntervalMs.value = c.engine_interval_ms
+    }
+    if (
+      typeof c.hardware_interval_ms === 'number' &&
+      Number.isFinite(c.hardware_interval_ms) &&
+      c.hardware_interval_ms > 0
+    ) {
+      hardwareIntervalMs.value = c.hardware_interval_ms
+    }
+    if (
+      typeof c.slots_interval_ms === 'number' &&
+      Number.isFinite(c.slots_interval_ms) &&
+      c.slots_interval_ms > 0
+    ) {
+      slotsIntervalMs.value = c.slots_interval_ms
+    }
+  }
+
   /** 低频 /health 校准(引擎空闲/离线/SSE 断开时同样跨天:不依赖引擎与事件流)。 */
   async function refreshServerToday(): Promise<void> {
     try {
       const res = await getHealth()
+      applyServerTime(res.server_time)
       applyServerToday(res.server_today)
     } catch {
       // 校准失败不翻转:等下一轮 / 下次 hello / 下次回前台
@@ -149,6 +205,16 @@ export const useEngineStore = defineStore('engine', () => {
   watch(dayEpoch, (v) => {
     if (v > 0) void refreshForDayChange()
   })
+
+  // 采集间隔热同步(契约 v1.0.5 §5):settings 到达/更新(GET /settings 加载或
+  // settings_changed)时同步三路新鲜度判定间隔,无需重连 SSE;hello 先行下发
+  // engine/hardware/slots 初值(先于 settings 到达)。
+  watch(
+    () => settingsStore.settings,
+    (s) => {
+      if (s) syncCollectionIntervals(s.collection)
+    },
+  )
 
   function onVisibilityChange() {
     if (document.hidden) return
@@ -210,10 +276,11 @@ export const useEngineStore = defineStore('engine', () => {
     return arr.length > 0 ? arr[arr.length - 1].ts : 0
   }
 
-  /** 硬件采样时刻:事件 collected_at 优先(采集器真实采样时间),缺省回退到达时刻。 */
+  /** 硬件采样时刻:事件 collected_at 优先(采集器真实采样时间,服务端时钟→本地域),
+   *  缺省回退到达时刻。 */
   function hardwareAtOf(sys: SystemStatus | null | undefined): number {
     const at = sys?.collected_at
-    if (typeof at === 'number' && Number.isFinite(at) && at > 0) return at
+    if (typeof at === 'number' && Number.isFinite(at) && at > 0) return toLocalClock(at)
     return Date.now()
   }
 
@@ -265,7 +332,10 @@ export const useEngineStore = defineStore('engine', () => {
       // 请求期间已有事件到达时 onThroughput 已盖真实 sampled_at,取较新者。
       if (!staleByEvents) {
         const lastTs = latestThroughputTs()
-        if (lastTs > lastLiveSampleAt.value) lastLiveSampleAt.value = lastTs
+        if (lastTs > 0) {
+          const localTs = toLocalClock(lastTs)
+          if (localTs > lastLiveSampleAt.value) lastLiveSampleAt.value = localTs
+        }
       }
     }
 
@@ -307,12 +377,9 @@ export const useEngineStore = defineStore('engine', () => {
         usageGapPending.value = false
         // 跨天基线(契约 §4):hello 携带 server_today;采集间隔同步(hello 唯一来源)。
         applyServerToday(d.server_today)
-        if (Number.isFinite(d.engine_interval_ms) && d.engine_interval_ms > 0) {
-          engineIntervalMs.value = d.engine_interval_ms
-        }
-        if (Number.isFinite(d.hardware_interval_ms) && d.hardware_interval_ms > 0) {
-          hardwareIntervalMs.value = d.hardware_interval_ms
-        }
+        // 时钟偏差校正源(契约 v1.0.5 §5):hello 每连接一次,先于任何事件到达。
+        applyServerTime(d.server_time)
+        syncCollectionIntervals(d)
         if (status.value === 'loading') status.value = 'ready'
       },
       onSnapshot(d) {
@@ -326,8 +393,15 @@ export const useEngineStore = defineStore('engine', () => {
         mergeThroughput(d.throughput)
         engineStateAt.value = Date.now()
         // snapshot 自带完整状态:同步补盖采样/请求/硬件时间戳(数据到达即诚实)。
-        lastLiveSampleAt.value = latestThroughputTs() || Date.now()
-        requestsAt.value = Date.now()
+        const ringTs = latestThroughputTs()
+        lastLiveSampleAt.value = ringTs > 0 ? toLocalClock(ringTs) : Date.now()
+        // requests 采样时刻:快照携带的 /slots 成功轮询时刻优先(服务端时钟→本地域),
+        // 旧后端缺省 → 回退到达时刻。
+        const reqSampledAt = d.requests_sampled_at
+        requestsAt.value =
+          typeof reqSampledAt === 'number' && Number.isFinite(reqSampledAt) && reqSampledAt > 0
+            ? toLocalClock(reqSampledAt)
+            : Date.now()
         hardwareAt.value = hardwareAtOf(d.system)
         if (status.value === 'loading') status.value = 'ready'
       },
@@ -338,7 +412,13 @@ export const useEngineStore = defineStore('engine', () => {
       },
       onRequests(d) {
         requests.value = d.items
-        requestsAt.value = Date.now()
+        // 新鲜度(契约 v1.0.5 §5):sampled_at = /slots 最近一次成功轮询时刻
+        // (服务端时钟→本地域,与内容是否变化无关);旧后端缺省 → 回退到达时刻。
+        const sampledAt = d.sampled_at
+        requestsAt.value =
+          sampledAt !== undefined && Number.isFinite(sampledAt) && sampledAt > 0
+            ? toLocalClock(sampledAt)
+            : Date.now()
       },
       onThroughput(ev) {
         // 环点:顶层 ts/decode/prefill(新旧后端同形;无解码槽位时 decode=null → 图表断线)。
@@ -353,18 +433,20 @@ export const useEngineStore = defineStore('engine', () => {
         if (ev.live) live.value = ev.live
         // 新鲜度(契约 §3):采样完成时刻;旧后端缺省 sampled_at → 回退环点 ts。
         // 相同数值连续采样仍更新(值不变≠过期);采样恢复立即解除过期。
+        // 服务端时钟 → 本地时钟域(契约 v1.0.5 §5)。
         const sampledAt = ev.sampled_at
-        lastLiveSampleAt.value =
+        const rawAt =
           sampledAt !== undefined && Number.isFinite(sampledAt) && sampledAt > 0
             ? sampledAt
             : ev.ts
+        lastLiveSampleAt.value = toLocalClock(rawAt)
       },
       onSystem(d) {
         system.value = d
         hardwareAt.value = hardwareAtOf(d)
       },
       onSettingsChanged(d: { settings: Settings }) {
-        useSettingsStore().applyFromServer(d.settings)
+        settingsStore.applyFromServer(d.settings)
       },
       onUsageUpdated(d) {
         // 仅当 revision 大于已应用最大值才应用(乱序/重复/重启后旧帧丢弃)。
@@ -436,6 +518,7 @@ export const useEngineStore = defineStore('engine', () => {
     lastLiveSampleAt.value = 0
     requestsAt.value = 0
     hardwareAt.value = 0
+    serverTimeOffsetMs.value = 0
   }
 
   return {
@@ -455,10 +538,12 @@ export const useEngineStore = defineStore('engine', () => {
     dayEpoch,
     engineIntervalMs,
     hardwareIntervalMs,
+    slotsIntervalMs,
     engineStateAt,
     lastLiveSampleAt,
     requestsAt,
     hardwareAt,
+    serverTimeOffsetMs,
     throughput,
     streamConnected,
     streamReady,

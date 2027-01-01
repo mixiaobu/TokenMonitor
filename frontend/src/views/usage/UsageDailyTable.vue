@@ -1,6 +1,9 @@
 <script setup lang="ts">
 // 每日统计(契约 GET /api/v1/usage/daily + 冻结文档 §6.2/§6.4):
 // 日期/输入/输出/缓存/命中率/总 Token/请求数/加权平均生成速度/完整性。
+// v1.0.5 契约 §9/§2.3:Token 列与请求数列紧凑值(formatTokenUsage/formatRequestCount)
+// + ExactValue 交互(exactUnit=Token/次);正常日期(complete)不加醒目状态徽标(纯文本),
+// 异常(partial/unknown/estimated_time/empty)才加徽标;移动卡片与桌面数据一致。
 // partial 行可展开:显示该日缺口明细(usage/status.recent_gaps 按 day 过滤,
 // 显示 kind/note/affected_estimate;缺口=监控中断/重启/环形缓冲溢出等,
 // 缺口期间的请求无法恢复,affected_estimate 为估算值——诚实披露,不夸大覆盖)。
@@ -12,11 +15,18 @@
 // 卸载安全(契约 §4):disposed + seq 双守卫,dispose 后在途响应不写 ref。
 import { computed, onUnmounted, ref, watch } from 'vue'
 import DataTable from '@/components/DataTable.vue'
+import ExactValue from '@/components/ui/ExactValue.vue'
 import Badge from '@/components/Badge.vue'
 import { useMobile } from '@/composables/useMobile'
 import { useToast } from '@/composables/useToast'
 import { ApiError, getUsageDaily } from '@/api/client'
-import { formatExactInteger, formatPercentFromRatio, formatThroughput } from '@/utils/format'
+import {
+  formatExactInteger,
+  formatPercentFromRatio,
+  formatRequestCount,
+  formatThroughput,
+  formatTokenUsage,
+} from '@/utils/format'
 import { completenessText, completenessTone, fmtFullDateTime, gapKindText } from './format'
 import { clampPageToTotal, createDedupRunner } from './refreshMerge'
 import type { DailyStat, UsageGap } from '@/api/types'
@@ -200,18 +210,34 @@ triggerLoad()
         row-key="date"
         @sort="onSort"
       >
-        <template #cell-input_tokens="{ row }">{{ formatExactInteger(row.input_tokens) }}</template>
-        <template #cell-output_tokens="{ row }">{{ formatExactInteger(row.output_tokens) }}</template>
+        <template #cell-input_tokens="{ row }">
+          <ExactValue :value="row.input_tokens" exact-unit="Token">
+            {{ formatTokenUsage(row.input_tokens) }}
+          </ExactValue>
+        </template>
+        <template #cell-output_tokens="{ row }">
+          <ExactValue :value="row.output_tokens" exact-unit="Token">
+            {{ formatTokenUsage(row.output_tokens) }}
+          </ExactValue>
+        </template>
         <template #cell-cached_tokens="{ row }">
-          <span :title="formatExactInteger(row.cached_tokens)">{{ formatExactInteger(row.cached_tokens) }}</span>
+          <ExactValue :value="row.cached_tokens" exact-unit="Token">
+            {{ formatTokenUsage(row.cached_tokens) }}
+          </ExactValue>
         </template>
         <template #cell-cache_hit_rate="{ row }">
           {{ formatPercentFromRatio(row.cache_hit_rate) }}
         </template>
         <template #cell-total_tokens="{ row }">
-          <span :title="formatExactInteger(row.total_tokens)">{{ formatExactInteger(row.total_tokens) }}</span>
+          <ExactValue :value="row.total_tokens" exact-unit="Token">
+            {{ formatTokenUsage(row.total_tokens) }}
+          </ExactValue>
         </template>
-        <template #cell-requests="{ row }">{{ formatExactInteger(row.requests) }}</template>
+        <template #cell-requests="{ row }">
+          <ExactValue :value="row.requests" exact-unit="次">
+            {{ formatRequestCount(row.requests) }}
+          </ExactValue>
+        </template>
         <template #cell-avg_decode_tok_s="{ row }">
           {{ formatThroughput(row.avg_decode_tok_s) }}
         </template>
@@ -227,11 +253,13 @@ triggerLoad()
             <Badge tone="warn" text="部分" />
             <span class="chevron" :class="{ open: expandedDay === row.date }">▾</span>
           </button>
+          <!-- 正常日期(complete)不加醒目徽标:纯文本;异常才加(契约 §9) -->
+          <span v-else-if="row.completeness === 'complete'" class="comp-plain">完整</span>
           <Badge
             v-else
             :tone="completenessTone(row.completeness)"
             :text="completenessText(row.completeness)"
-            :title="row.completeness === 'empty' ? '该日没有请求记录' : row.completeness === 'complete' ? '该日记录完整' : '完整性状态未知'"
+            :title="row.completeness === 'empty' ? '该日没有请求记录' : '完整性状态未知'"
           />
         </template>
       </DataTable>
@@ -268,20 +296,37 @@ triggerLoad()
         <article v-for="r in rows" :key="r.date" class="day-card">
           <div class="row row-1">
             <span class="day-date">{{ r.date }}</span>
-            <span class="day-total" :title="formatExactInteger(r.total_tokens)">总用量 {{ formatExactInteger(r.total_tokens) }}</span>
+            <span class="day-total">
+              总用量
+              <ExactValue :value="r.total_tokens" exact-unit="Token">
+                {{ formatTokenUsage(r.total_tokens) }}
+              </ExactValue>
+            </span>
           </div>
           <div class="row">
             <span class="kv">
               <i>输入</i>
-              <b :title="formatExactInteger(r.input_tokens)">{{ formatExactInteger(r.input_tokens) }}</b>
+              <b>
+                <ExactValue :value="r.input_tokens" exact-unit="Token">
+                  {{ formatTokenUsage(r.input_tokens) }}
+                </ExactValue>
+              </b>
             </span>
             <span class="kv">
               <i>输出</i>
-              <b :title="formatExactInteger(r.output_tokens)">{{ formatExactInteger(r.output_tokens) }}</b>
+              <b>
+                <ExactValue :value="r.output_tokens" exact-unit="Token">
+                  {{ formatTokenUsage(r.output_tokens) }}
+                </ExactValue>
+              </b>
             </span>
             <span class="kv">
               <i>缓存复用</i>
-              <b :title="formatExactInteger(r.cached_tokens)">{{ formatExactInteger(r.cached_tokens) }}</b>
+              <b>
+                <ExactValue :value="r.cached_tokens" exact-unit="Token">
+                  {{ formatTokenUsage(r.cached_tokens) }}
+                </ExactValue>
+              </b>
             </span>
           </div>
           <div class="row">
@@ -291,7 +336,11 @@ triggerLoad()
             </span>
             <span class="kv">
               <i>请求数</i>
-              <b :title="formatExactInteger(r.requests)">{{ formatExactInteger(r.requests) }}</b>
+              <b>
+                <ExactValue :value="r.requests" exact-unit="次">
+                  {{ formatRequestCount(r.requests) }}
+                </ExactValue>
+              </b>
             </span>
             <span class="kv">
               <i>平均速度</i>
@@ -309,6 +358,8 @@ triggerLoad()
               <Badge tone="warn" :text="`部分·${formatExactInteger(r.gap_count)}缺口`" />
               <span class="chevron" :class="{ open: expandedDay === r.date }">▾</span>
             </button>
+            <!-- 正常日期不加醒目徽标:纯文本;异常才加(契约 §9,与桌面一致) -->
+            <span v-else-if="r.completeness === 'complete'" class="comp-plain">完整</span>
             <Badge
               v-else
               :tone="completenessTone(r.completeness)"
@@ -385,6 +436,13 @@ triggerLoad()
   background: none;
   cursor: pointer;
   color: var(--text-2);
+}
+
+/* 正常日期完整性纯文本(不占徽标视觉权重,契约 §9) */
+.comp-plain {
+  font-size: 12px;
+  color: var(--text-3);
+  white-space: nowrap;
 }
 
 .completeness-toggle .chevron {
@@ -542,8 +600,7 @@ triggerLoad()
   color: var(--text-1);
   font-variant-numeric: tabular-nums;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* 紧凑值较短,超窄屏允许换行而非省略截断(数据与桌面一致,契约 §9) */
+  overflow-wrap: anywhere;
 }
 </style>

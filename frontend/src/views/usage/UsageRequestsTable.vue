@@ -1,7 +1,10 @@
 <script setup lang="ts">
 // 请求记录(契约 GET /api/v1/usage/requests + 冻结文档 §6.2/§6.4 + design-system §6):
-// 桌面列序:时间/模型/输入/输出/缓存/[总 Token]/速度/耗时/[TTFT]/状态——
-// 规格 8 列按规格相对顺序,扩展列(总 Token、TTFT)就近保留;分页 page_size 20+服务端排序。
+// 桌面列序:时间/模型/输入/输出/缓存/[总 Token]/速度/耗时/[首 Token 延迟]/状态——
+// 规格 8 列按规格相对顺序,扩展列(总 Token、首 Token 延迟)就近保留;分页 page_size 20+服务端排序。
+// v1.0.5 契约 §9/§2.3/§4:Token 列紧凑值(formatTokenUsage)+ ExactValue(exactUnit=Token);
+// 耗时/首 Token 延迟 → formatLatencyMs;TTFT 列名改「首 Token 延迟」(术语统一);
+// 正常状态(completed)不加醒目徽标(纯文本),中断/失败才加;移动卡片与桌面数据一致。
 // 筛选:model、status(completed|interrupted|failed)下拉→查询参数(后端未上线该参数时
 // Go 侧忽略未知参数,行为不变,筛选暂不生效——不报错)。
 // 可排序列以后端 requestSorts 为准:started_at|input_tokens|output_tokens|total_tokens|
@@ -15,13 +18,19 @@
 // 卸载安全(契约 §4):disposed + seq 双守卫,dispose 后在途响应不写 ref。
 import { computed, onUnmounted, ref, watch } from 'vue'
 import DataTable from '@/components/DataTable.vue'
+import ExactValue from '@/components/ui/ExactValue.vue'
 import Badge from '@/components/Badge.vue'
 import { useMobile } from '@/composables/useMobile'
 import { useToast } from '@/composables/useToast'
 import { useEngineStore } from '@/stores/engine'
 import { ApiError, getUsageRequests } from '@/api/client'
-import { formatDuration, formatExactInteger, formatThroughput } from '@/utils/format'
-import { fmtDateTime, fmtMsHuman, REQUEST_STATUS_TEXT } from './format'
+import {
+  formatExactInteger,
+  formatLatencyMs,
+  formatThroughput,
+  formatTokenUsage,
+} from '@/utils/format'
+import { fmtDateTime, REQUEST_STATUS_TEXT } from './format'
 import { clampPageToTotal, createDedupRunner } from './refreshMerge'
 import type { RequestLogItem } from '@/api/types'
 import UsagePager from './UsagePager.vue'
@@ -86,7 +95,7 @@ const columns = [
   { key: 'total_tokens', title: '总用量', align: 'right' as const, numeric: true },
   { key: 'decode_tok_s', title: '生成速度', align: 'right' as const, numeric: true },
   { key: 'duration_ms', title: '时长', align: 'right' as const, numeric: true },
-  { key: 'ttft_ms', title: 'TTFT', align: 'right' as const, numeric: true },
+  { key: 'ttft_ms', title: '首 Token 延迟', align: 'right' as const, numeric: true },
   { key: 'status', title: '状态', align: 'left' as const, width: '80px' },
 ]
 
@@ -276,23 +285,33 @@ triggerLoad()
             <span class="ellipsis-cell" :title="row.model">{{ row.model }}</span>
           </template>
           <template #cell-status="{ row }">
-            <Badge :tone="statusTone(row.status)" :text="statusText(row.status)" />
+            <!-- 正常状态不加醒目徽标:纯文本;中断/失败才加(契约 §9) -->
+            <span v-if="row.status === 'completed'" class="status-plain">完成</span>
+            <Badge v-else :tone="statusTone(row.status)" :text="statusText(row.status)" />
           </template>
           <template #cell-input_tokens="{ row }">
-            <span :title="formatExactInteger(row.input_tokens)">{{ formatExactInteger(row.input_tokens) }}</span>
+            <ExactValue :value="row.input_tokens" exact-unit="Token">
+              {{ formatTokenUsage(row.input_tokens) }}
+            </ExactValue>
           </template>
           <template #cell-output_tokens="{ row }">
-            <span :title="formatExactInteger(row.output_tokens)">{{ formatExactInteger(row.output_tokens) }}</span>
+            <ExactValue :value="row.output_tokens" exact-unit="Token">
+              {{ formatTokenUsage(row.output_tokens) }}
+            </ExactValue>
           </template>
           <template #cell-cached_tokens="{ row }">
-            <span :title="formatExactInteger(row.cached_tokens)">{{ formatExactInteger(row.cached_tokens) }}</span>
+            <ExactValue :value="row.cached_tokens" exact-unit="Token">
+              {{ formatTokenUsage(row.cached_tokens) }}
+            </ExactValue>
           </template>
           <template #cell-total_tokens="{ row }">
-            <span :title="formatExactInteger(row.total_tokens)">{{ formatExactInteger(row.total_tokens) }}</span>
+            <ExactValue :value="row.total_tokens" exact-unit="Token">
+              {{ formatTokenUsage(row.total_tokens) }}
+            </ExactValue>
           </template>
           <template #cell-duration_ms="{ row }">
             <span :title="row.duration_ms === null || row.duration_ms === undefined ? '—' : `${formatExactInteger(row.duration_ms)} ms`">
-              {{ formatDuration(row.duration_ms) }}
+              {{ formatLatencyMs(row.duration_ms) }}
             </span>
           </template>
           <template #cell-ttft_ms="{ row }">
@@ -300,7 +319,7 @@ triggerLoad()
               class="ttft-cell"
               :title="row.ttft_ms === null || row.ttft_ms === undefined ? '引擎未报告首 Token 时间' : `首 Token 时间:${formatExactInteger(row.ttft_ms)} ms`"
             >
-              {{ fmtMsHuman(row.ttft_ms) }}
+              {{ formatLatencyMs(row.ttft_ms) }}
             </span>
           </template>
           <template #cell-decode_tok_s="{ row }">
@@ -317,7 +336,9 @@ triggerLoad()
         <article v-for="r in rows" :key="r.id" class="req-card">
           <div class="row row-1">
             <span class="req-time">{{ fmtDateTime(r.started_at) }}</span>
-            <Badge :tone="statusTone(r.status)" :text="statusText(r.status)" />
+            <!-- 正常状态不加醒目徽标:纯文本;中断/失败才加(与桌面一致) -->
+            <span v-if="r.status === 'completed'" class="status-plain">完成</span>
+            <Badge v-else :tone="statusTone(r.status)" :text="statusText(r.status)" />
           </div>
           <details class="req-more">
             <summary class="more-summary">更多指标</summary>
@@ -325,10 +346,38 @@ triggerLoad()
               <span class="model-name" :title="r.model">{{ r.model }}</span>
             </div>
             <div class="row">
-              <span class="kv"><i>输入</i><b :title="formatExactInteger(r.input_tokens)">{{ formatExactInteger(r.input_tokens) }}</b></span>
-              <span class="kv"><i>输出</i><b :title="formatExactInteger(r.output_tokens)">{{ formatExactInteger(r.output_tokens) }}</b></span>
-              <span class="kv"><i>缓存复用</i><b :title="formatExactInteger(r.cached_tokens)">{{ formatExactInteger(r.cached_tokens) }}</b></span>
-              <span class="kv"><i>总用量</i><b :title="formatExactInteger(r.total_tokens)">{{ formatExactInteger(r.total_tokens) }}</b></span>
+              <span class="kv">
+                <i>输入</i>
+                <b>
+                  <ExactValue :value="r.input_tokens" exact-unit="Token">
+                    {{ formatTokenUsage(r.input_tokens) }}
+                  </ExactValue>
+                </b>
+              </span>
+              <span class="kv">
+                <i>输出</i>
+                <b>
+                  <ExactValue :value="r.output_tokens" exact-unit="Token">
+                    {{ formatTokenUsage(r.output_tokens) }}
+                  </ExactValue>
+                </b>
+              </span>
+              <span class="kv">
+                <i>缓存复用</i>
+                <b>
+                  <ExactValue :value="r.cached_tokens" exact-unit="Token">
+                    {{ formatTokenUsage(r.cached_tokens) }}
+                  </ExactValue>
+                </b>
+              </span>
+              <span class="kv">
+                <i>总用量</i>
+                <b>
+                  <ExactValue :value="r.total_tokens" exact-unit="Token">
+                    {{ formatTokenUsage(r.total_tokens) }}
+                  </ExactValue>
+                </b>
+              </span>
             </div>
             <div class="row">
               <span class="kv">
@@ -340,13 +389,13 @@ triggerLoad()
               <span class="kv">
                 <i>耗时</i>
                 <b :title="r.duration_ms === null || r.duration_ms === undefined ? '—' : `${formatExactInteger(r.duration_ms)} ms`">
-                  {{ formatDuration(r.duration_ms) }}
+                  {{ formatLatencyMs(r.duration_ms) }}
                 </b>
               </span>
               <span class="kv">
-                <i>TTFT</i>
+                <i>首 Token 延迟</i>
                 <b :title="r.ttft_ms === null || r.ttft_ms === undefined ? '引擎未报告首 Token 时间' : `首 Token 时间:${formatExactInteger(r.ttft_ms)} ms`">
-                  {{ fmtMsHuman(r.ttft_ms) }}
+                  {{ formatLatencyMs(r.ttft_ms) }}
                 </b>
               </span>
             </div>
@@ -481,6 +530,13 @@ triggerLoad()
   cursor: help;
 }
 
+/* 正常状态纯文本(不占徽标视觉权重,契约 §9) */
+.status-plain {
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
 .card-list {
   display: flex;
   flex-direction: column;
@@ -555,9 +611,8 @@ triggerLoad()
   color: var(--text-1);
   font-variant-numeric: tabular-nums;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* 紧凑值较短,超窄屏允许换行而非省略截断(数据与桌面一致,契约 §9) */
+  overflow-wrap: anywhere;
 }
 
 /* 移动:<details> 次要指标展开区(design-system §6) */

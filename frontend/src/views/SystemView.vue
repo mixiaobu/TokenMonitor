@@ -20,6 +20,9 @@ import MemSection from './system/MemSection.vue'
 import HwStatusBar from './system/HwStatusBar.vue'
 import { WINDOW_OPTIONS, type TrendWindow } from './system/trend-utils'
 
+// keep-alive include 匹配用显式组件名(App.vue 缓存清单)
+defineOptions({ name: 'SystemView' })
+
 const engineStore = useEngineStore()
 const toast = useToast()
 // 硬件新鲜度(契约 v1.0.2 §7):采集停摆超阈值 → 各 Section 实时动态值「—」,历史曲线保留。
@@ -50,6 +53,13 @@ onMounted(() => {
 })
 
 const system = computed<SystemStatus | null>(() => engineStore.system ?? seed.value)
+
+// 硬件状态条仅异常态渲染(§9 精简:正常态减绿点与文字);「重新检测」常驻页头操作区。
+const hwAbnormal = computed(() => {
+  const st = system.value?.status
+  if (!st) return false
+  return !st.nvml_available || !st.cpu_ok || !st.mem_ok || !!st.last_error
+})
 
 // ---- 统一时间范围(顶部单一控制,作用于 GPU/CPU/内存全部历史趋势图)----
 const win = ref<TrendWindow>('15m')
@@ -83,7 +93,16 @@ async function onReinit(): Promise<void> {
 
 <template>
   <div class="system-page">
-    <PageHeader title="系统" />
+    <PageHeader title="系统">
+      <button
+        type="button"
+        class="btn btn-secondary"
+        :disabled="reinitBusy"
+        @click="onReinit"
+      >
+        {{ reinitBusy ? '重新检测…' : '重新检测' }}
+      </button>
+    </PageHeader>
 
     <p v-if="seedError" class="load-error">
       {{ seedError }}
@@ -94,11 +113,9 @@ async function onReinit(): Promise<void> {
     <template v-if="system">
       <!-- 硬件采集状态条:真实模式且 status 非空才渲染(§D3:demo → nil → 不显示) -->
       <HwStatusBar
-        v-if="system.status"
+        v-if="system.status && hwAbnormal"
         :status="system.status"
-        :busy="reinitBusy"
         class="hw-status-bar"
-        @reinit="onReinit"
       />
 
       <p v-if="system.gpus?.length === 0" class="gpu-empty">
@@ -156,14 +173,14 @@ async function onReinit(): Promise<void> {
 .blocks {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-4);
+  gap: var(--gap-module); /* §8 模块间距 */
   min-width: 0;
 }
 /* CPU 与内存:桌面宽屏(≥1024)左右并排,移动/中宽上下(§20) */
 .cpu-mem-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--sp-4);
+  gap: var(--gap-module);
   min-width: 0;
 }
 @media (min-width: 1024px) {

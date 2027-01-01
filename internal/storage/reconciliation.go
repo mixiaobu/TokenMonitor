@@ -16,7 +16,6 @@
 package storage
 
 import (
-	"database/sql"
 	"time"
 
 	"tokenmonitor/internal/model"
@@ -54,25 +53,36 @@ func (d *DB) ReconciliationCoverage(fromMS, toMS int64) (*model.ReconciliationCo
 	// ---- Denominator: channel A daily rows, summed per covered local day.
 	// A missing row for any covered day makes the denominator unreliable
 	// (engine downtime means "unknown", not "zero") → Aligned=false.
+	// v1.0.5 §7.3 附带优化（F 基线 trend_30d 904ms/op）：逐日 N+1 查询改为
+	// 一次范围扫描——窗口日数 ≤366，单查询即可取回全部日行，语义不变。
 	sums := map[string][4]int64{} // date → {requests, input, output, cached}
 	first := time.UnixMilli(fromMS).In(time.Local)
 	last := time.UnixMilli(toMS - 1).In(time.Local) // toMS exclusive
+	rows, err := d.db.Query(`SELECT date, requests, input_tokens, output_tokens, cached_tokens
+		FROM daily_usage WHERE date >= ? AND date <= ?`,
+		first.Format("2006-01-02"), last.Format("2006-01-02"))
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var date string
+		var s [4]int64
+		if err := rows.Scan(&date, &s[0], &s[1], &s[2], &s[3]); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		sums[date] = s
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	for day := time.Date(first.Year(), first.Month(), first.Day(), 0, 0, 0, 0, time.Local); !day.After(last); day = day.AddDate(0, 0, 1) {
-		date := day.Format("2006-01-02")
-		var reqs, in, outTok, cached int64
-		err := d.db.QueryRow(`SELECT requests, input_tokens, output_tokens, cached_tokens
-			FROM daily_usage WHERE date = ?`, date).
-			Scan(&reqs, &in, &outTok, &cached)
-		if err == sql.ErrNoRows {
+		s, ok := sums[day.Format("2006-01-02")]
+		if !ok {
 			aligned = false
 			continue // day unknown — counts below stay partial, coverage nil
 		}
-		if err != nil {
-			return nil, err
-		}
-		sums[date] = [4]int64{reqs, in, outTok, cached}
-	}
-	for _, s := range sums {
 		out.ChannelARequests += s[0]
 		out.ChannelAInput += s[1]
 		out.ChannelAOutput += s[2]

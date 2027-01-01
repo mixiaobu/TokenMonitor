@@ -954,7 +954,8 @@ func f64EqPtr(a, b *float64) bool {
 //	I1 overview.today == usage/summary?range=today (same Aggregate).
 //	I2 Σ daily == Σ hourly == summary (same-transaction recompute).
 //	I3 summary.request_count == request_log rows in range (all terminal states).
-//	I4 summary.avg_decode_tok_s == Σoutput/Σdecode_time (valid rows).
+//	I4 summary.avg_decode_tok_s == 持久聚合口径（usage_hourly Σoutput/Σdecode_ms，
+//	   v1.0.5 契约 §7.3 来源统一后的权威定义）。
 func TestUsageInvariantsI1ToI4(t *testing.T) {
 	env := newTestEnv(t)
 	today := time.Now().Format("2006-01-02")
@@ -984,25 +985,31 @@ func TestUsageInvariantsI1ToI4(t *testing.T) {
 		t.Errorf("I3: requests page total %d != summary.request_count %d", reqs.Total, sumToday.RequestCount)
 	}
 
-	// I4: summary.avg_decode_tok_s == Σoutput/Σdecode_time over the page rows.
-	// Only completed rows carry decode_tok_s (mock genRequest). The exact check
-	// runs only when the whole range fits one page.
-	if reqs.Total <= 100 {
-		var outSum, decodeMS float64
-		for _, it := range reqs.Items {
-			if it.DecodeTokS != nil && *it.DecodeTokS > 0 && it.OutputTokens > 0 {
-				outSum += float64(it.OutputTokens)
-				decodeMS += float64(it.OutputTokens) / *it.DecodeTokS * 1000
-			}
+	// I4（v1.0.5 契约 §7.3 来源统一）：summary.avg_decode_tok_s == 持久聚合
+	// 口径 Σoutput/(Σdecode_ms/1000)——唯一权威来源 usage_hourly；request_log
+	// 聚合只用于单请求展示与 Token 兜底。demo 栈 usage_hourly.decode_ms 由
+	// refreshHourlyTx 从同一批 request_log 行派生，两口径数值同源（逐桶
+	// int64 截断），故以 usage_hourly 为基准做精确对比。
+	hbToday, hbErr := env.db.UsageHourly(today)
+	if hbErr != nil {
+		t.Fatalf("I4: UsageHourly(%s): %v", today, hbErr)
+	}
+	var outSum, decodeMS, sampleBuckets int64
+	for _, b := range hbToday {
+		outSum += b.OutputTokens
+		decodeMS += b.DecodeMs
+		if b.DecodeMs > 0 {
+			sampleBuckets++
 		}
-		if decodeMS > 0 {
-			want := storage.Round1(outSum / (decodeMS / 1000))
-			if sumToday.AvgDecodeTokS == nil || *sumToday.AvgDecodeTokS != want {
-				t.Errorf("I4: summary.avg_decode_tok_s %v != computed %v", sumToday.AvgDecodeTokS, want)
-			}
-			if sumToday.DecodeSampleCount <= 0 {
-				t.Errorf("I4: decode_sample_count = %d, want > 0", sumToday.DecodeSampleCount)
-			}
+	}
+	if decodeMS > 0 {
+		want := storage.Round1(float64(outSum) / (float64(decodeMS) / 1000))
+		if sumToday.AvgDecodeTokS == nil || *sumToday.AvgDecodeTokS != want {
+			t.Errorf("I4: summary.avg_decode_tok_s %v != hourly-computed %v", sumToday.AvgDecodeTokS, want)
+		}
+		if sumToday.DecodeSampleCount != sampleBuckets {
+			t.Errorf("I4: decode_sample_count = %d, want %d (decode_ms>0 的小时桶数)",
+				sumToday.DecodeSampleCount, sampleBuckets)
 		}
 	}
 
@@ -1217,6 +1224,54 @@ func TestDemoIsolation(t *testing.T) {
 	}
 	if mAgg.RequestCount != 0 || mAgg.TotalTokens != 0 {
 		t.Errorf("monitor.db aggregate not empty: requests=%d tokens=%d", mAgg.RequestCount, mAgg.TotalTokens)
+	}
+}
+
+// TestUsageStatusNilMockDBGuard 钉住 v1.0.4 活 bug 修复（F 发现）：正式栈
+// real 模式下 Deps.DB 恒 nil（mock.db 仅在 Options.DemoDB 置位时打开），
+// usage/status 的 mock_db 字段若无 nil 守卫，会在 nil 接收者上调 Path()
+// panic——net/http 按连接 recover，进程不死但端点每次请求都失败。
+// 修复后：200 + mock_db 空串（= 无 demo 库的缺省语义）。
+func TestUsageStatusNilMockDBGuard(t *testing.T) {
+	dir := t.TempDir()
+	mockDB, err := storage.Open(filepath.Join(dir, "mock.db"))
+	if err != nil {
+		t.Fatalf("open mock.db: %v", err)
+	}
+	t.Cleanup(func() { _ = mockDB.Close() })
+	monitorDB, err := storage.Open(filepath.Join(dir, "monitor.db"))
+	if err != nil {
+		t.Fatalf("open monitor.db: %v", err)
+	}
+	t.Cleanup(func() { _ = monitorDB.Close() })
+
+	cfg := config.NewStore(t.TempDir())
+	if _, err := cfg.Load(); err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	// 正式栈 real 模式接线：Deps.DB = nil（无 demo 库），读取走 RealDB。
+	// hub 挂 mock 采集器仅为提供 collector 状态（与 Deps.DB 无关）。
+	col := mock.New(mockDB, 42)
+	col.Start(context.Background())
+	hub := collector.NewCollectorHub(col)
+	h := New(Deps{Cfg: cfg, RealDB: monitorDB, Hub: hub}) // DB 字段缺省 = nil
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/usage/status", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("usage/status（Deps.DB=nil）→ %d (%s)", w.Code, w.Body.String())
+	}
+	var resp model.UsageStatusResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.MockDB != "" {
+		t.Errorf("mock_db = %q, want 空串（Deps.DB=nil → 无 demo 库）", resp.MockDB)
+	}
+	if resp.MonitorDB != monitorDB.Path() {
+		t.Errorf("monitor_db = %q, want %q", resp.MonitorDB, monitorDB.Path())
 	}
 }
 

@@ -1,4 +1,6 @@
-// 数字/时间格式化工具 — 全项目单位换算的唯一权威实现（v1.0.1 契约 §5；v1.0.2 契约 §8 细化吞吐小数位并删除兼容别名）。
+// 数字/时间格式化工具 — 全项目单位换算的唯一权威实现（v1.0.1 契约 §5；v1.0.2 契约 §8 细化吞吐小数位并删除兼容别名；
+// v1.0.5 契约 §2：compactCore 增加基础档单位（formatBytes=B、formatMemFromMB=MiB），时间格式按场景三函数
+// formatIntervalMs/formatLatencyMs/formatUptimeMs 替换 formatDuration）。
 //
 // 核心规则:
 // - 紧凑值（K/M/B/T、KiB/GiB…）一律向下截断（floor，禁止 toFixed 四舍五入提前进位：
@@ -120,15 +122,26 @@ function compactBody(p: Parsed, base: bigint, tier: number): string {
   return hundredthsToString(numer / denom)
 }
 
-/** 紧凑格式化：按 base^i 选档；|value| < base 时回退精确十进制（≤2 位截断）。 */
-function compactCore(p: Parsed, base: bigint, tiers: readonly string[], separator = ' '): string {
+/**
+ * 紧凑格式化：按 base^i 选档；|value| < base（低于首档）时回退精确十进制（≤2 位截断）。
+ * baseUnit：基础档单位（v1.0.5 契约 §2.1）——formatBytes 传 'B'、formatMemFromMB 传 'MiB'，
+ * 低于首档也带单位（999→"999 B"、518.7→"518.7 MiB"）；Token/请求/参数家族不传，基础档保持裸数。
+ */
+function compactCore(
+  p: Parsed,
+  base: bigint,
+  tiers: readonly string[],
+  separator = ' ',
+  baseUnit?: string,
+): string {
   if (p.digits === 0n) return '0'
   for (let tier = tiers.length; tier >= 1; tier--) {
     if (absAtLeast(p, base ** BigInt(tier))) {
       return `${p.neg ? '-' : ''}${compactBody(p, base, tier)}${separator}${tiers[tier - 1]}`
     }
   }
-  return truncatedDecimalString(p, 2)
+  const body = truncatedDecimalString(p, 2)
+  return baseUnit ? `${body}${separator}${baseUnit}` : body
 }
 
 // ---------------------------------------------------------------------------
@@ -190,23 +203,28 @@ export function formatRequestCount(n: NumericInput): string {
   return p ? compactCore(p, 1000n, DECIMAL_TIERS) : EM_DASH
 }
 
-/** 字节数（二进制 1024 进位，单位 B/KiB/MiB/GiB/TiB）。输入 bytes；0→"0 B"。 */
+/**
+ * 字节数（二进制 1024 进位，单位 B/KiB/MiB/GiB/TiB）。输入 bytes；0→"0 B"；
+ * 基础档带单位（v1.0.5 契约 §2.1 修复丢单位）：999→"999 B"、1023→"1,023 B"、1024→"1 KiB"。
+ */
 export function formatBytes(n: NumericInput): string {
   const p = parseDecimal(n)
   if (!p) return EM_DASH
   if (p.digits === 0n) return '0 B'
-  return compactCore(p, 1024n, ['KiB', 'MiB', 'GiB', 'TiB'])
+  return compactCore(p, 1024n, ['KiB', 'MiB', 'GiB', 'TiB'], ' ', 'B')
 }
 
 /**
  * 显存/内存（输入现有 API 的 *_mb 字段，按 MiB 处理；二进制 1024 进位，单位 MiB/GiB/TiB）。
- * 32768→"32 GiB"；262144→"256 GiB"；1536→"1.5 GiB"。禁止把 MiB 标成 MB。
+ * 基础档带单位（v1.0.5 契约 §2.1 修复丢单位）：518.7→"518.7 MiB"；999→"999 MiB"；
+ * 1023→"1,023 MiB"；1024→"1 GiB"；1536→"1.5 GiB"；32768→"32 GiB"；262144→"256 GiB"。
+ * 禁止把 MiB 标成 MB。
  */
 export function formatMemFromMB(n: NumericInput): string {
   const p = parseDecimal(n)
   if (!p) return EM_DASH
   if (p.digits === 0n) return '0 MiB'
-  return compactCore(p, 1024n, ['GiB', 'TiB'])
+  return compactCore(p, 1024n, ['GiB', 'TiB'], ' ', 'MiB')
 }
 
 /**
@@ -300,28 +318,60 @@ export function formatExactInteger(n: NumericInput): string {
   return `${p.neg ? '-' : ''}${groupThousands(intStr)}`
 }
 
+/** 毫秒 → 1 位小数向下截断、去尾零的十进制字符串（整数运算，不经浮点除法）。 */
+function tenthsToDecimalString(ms: number): string {
+  const tenths = Math.floor(ms / 100) // 十分位个数（整数）
+  const whole = Math.floor(tenths / 10)
+  const frac = tenths % 10
+  return frac === 0 ? String(whole) : `${whole}.${frac}`
+}
+
 /**
- * 毫秒时长自适应：<1s → 「N ms」；<1m → 「N s」；<1h → 「Nm Ns」（秒为 0 时省略）；
- * <24h → 「Nh Nm」；≥24h → 「Nd Nh」。负值/null/NaN/Infinity → 「—」。
+ * 采集配置间隔（v1.0.5 契约 §2.2；设置页引擎/硬件/槽位采集间隔，合法范围 250–60000ms）：
+ * <1s → 1 位截断去尾零 + 「秒」（500→"0.5 秒"）；≥1s → 秒同规则（2000→"2 秒"、
+ * 2500→"2.5 秒"、60000→"60 秒"）。负值/null/NaN/Infinity → 「—」。
  */
-export function formatDuration(ms: number | null | undefined): string {
+export function formatIntervalMs(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return EM_DASH
-  if (ms < 1000) return `${Math.round(ms)} ms`
-  const totalS = Math.round(ms / 1000)
-  if (totalS < 60) return `${totalS} s`
-  const m = Math.floor(totalS / 60)
-  if (m < 60) {
-    const s = totalS % 60
+  return `${tenthsToDecimalString(ms)} 秒`
+}
+
+/**
+ * 请求延迟/耗时（v1.0.5 契约 §2.2）：<1s → 「156 ms」（整数向下截断）；<60s →
+ * 「1.2 s」（1 位截断去尾零，1000→"1 s"）；<60m → 「3m 25s」（秒为 0 省略）；
+ * 其余 → 「Nh Nm」（分为 0 省略）。负值/null/NaN/Infinity → 「—」。
+ */
+export function formatLatencyMs(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return EM_DASH
+  if (ms < 1000) return `${Math.floor(ms)} ms`
+  if (ms < 60_000) return `${tenthsToDecimalString(ms)} s`
+  if (ms < 3_600_000) {
+    const m = Math.floor(ms / 60_000)
+    const s = Math.floor((ms % 60_000) / 1000)
     return s > 0 ? `${m}m ${s}s` : `${m}m`
   }
-  const h = Math.floor(m / 60)
+  const h = Math.floor(ms / 3_600_000)
+  const m = Math.floor((ms % 3_600_000) / 60_000)
+  return m > 0 ? `${h}h ${m}m` : `${h}h`
+}
+
+/**
+ * 引擎运行时长（v1.0.5 契约 §2.2）：<60m → 「N 分钟」（向下取整，0→"0 分钟"）；
+ * <24h → 「N 小时 M 分钟」（M 为 0 省略，如 7200000→"2 小时"）；
+ * ≥24h → 「N 天 N 小时」（小时为 0 省略，如 129600000→"1 天 12 小时"）。
+ * 负值/null/NaN/Infinity → 「—」。
+ */
+export function formatUptimeMs(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return EM_DASH
+  if (ms < 3_600_000) return `${Math.floor(ms / 60_000)} 分钟`
+  const h = Math.floor(ms / 3_600_000)
   if (h < 24) {
-    const rm = m % 60
-    return rm > 0 ? `${h}h ${rm}m` : `${h}h`
+    const m = Math.floor((ms % 3_600_000) / 60_000)
+    return m > 0 ? `${h} 小时 ${m} 分钟` : `${h} 小时`
   }
   const d = Math.floor(h / 24)
   const rh = h % 24
-  return rh > 0 ? `${d}d ${rh}h` : `${d}d`
+  return rh > 0 ? `${d} 天 ${rh} 小时` : `${d} 天`
 }
 
 // ---------------------------------------------------------------------------

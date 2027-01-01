@@ -187,11 +187,13 @@ function readStore(page) {
 function readOverviewDom(page) {
   return page.evaluate(() => {
     const cellText = (n) => {
-      const cell = document.querySelectorAll('.today-summary .ts-grid .ts-cell')[n - 1];
+      const cell = document.querySelectorAll('.today-summary .ts-cell')[n - 1];
       if (!cell) return null;
-      const label = cell.querySelector('.label');
-      const value = cell.querySelector('.value-row .value');
-      const sub = cell.querySelector('.sub');
+      // v1.0.5 TodaySummary restructure: .ts-label/.ts-value/.ts-sub replace
+      // .label/.value-row .value/.sub and the .ts-grid wrapper is gone.
+      const label = cell.querySelector('.ts-label');
+      const value = cell.querySelector('.ts-value');
+      const sub = cell.querySelector('.ts-sub');
       return {
         label: label ? label.textContent.trim() : '',
         value: value ? value.textContent.trim() : '',
@@ -308,7 +310,7 @@ async function runSequence(ctx) {
 
   // 首屏就绪：hello + 首帧 + 概览 DOM。
   await page.waitForFunction(() => window.__v103 && window.__v103.frames.some((f) => f.name === 'hello'), null, { timeout: 20000 });
-  await page.waitForSelector('.today-summary .ts-grid .ts-cell', { timeout: 15000 });
+  await page.waitForSelector('.today-summary .ts-cell', { timeout: 15000 });
   await sleep(2500); // 首屏 REST + 首批 tick 落定
 
   for (const exp of SEQ_STEPS) {
@@ -456,7 +458,7 @@ async function runSingle60(ctx) {
   const push = (name, pass, expect, got) => checks.push({ name, pass: !!pass, expect: String(expect), got: String(got ?? '') });
 
   await page.waitForFunction(() => window.__v103 && window.__v103.frames.some((f) => f.name === 'hello'), null, { timeout: 20000 });
-  await page.waitForSelector('.today-summary .ts-grid .ts-cell', { timeout: 15000 });
+  await page.waitForSelector('.today-summary .ts-cell', { timeout: 15000 });
   await sleep(3000); // 首屏稳定
   //  stimulus：稳定解码态，速率缓慢漂移（每 10s 一档），DOM 可观察更新。
   await bench(addr, '/_bench/live/scenario?step=t2');

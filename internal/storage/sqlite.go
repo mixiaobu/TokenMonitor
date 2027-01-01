@@ -568,12 +568,34 @@ func rowsBetweenOn(q execer, fromMS, toMS int64) ([]RequestLogRow, error) {
 // Aggregate sums request_log rows in [fromMS, toMS). This is the single
 // aggregation function used by usage/summary, usage/trend and overview.today
 // (contract §3.2, §3.4 — same source, same values).
+//
+// v1.0.5 契约 §6 性能裁定:聚合在 SQL 端完成(旧实现把窗口内全部行读进内存
+// 再 Go 侧求和——10 万条记录时托盘/概览路径每采集周期全量扫两遍)。扫描范围
+// 由 idx_request_log_started(started_at) 收敛。结果与 sumRows 逐字段等价:
+// 整数列为精确和;加权平均三件套(decode_samples/decode_output_sum/
+// decode_sum_ms)用与 sumRows 相同的过滤条件与公式。浮点求和顺序不同只影响
+// 最低位,WeightedAvgDecodeTokS 的 Round1 下不可观测。
 func (d *DB) Aggregate(fromMS, toMS int64) (AggTotals, error) {
-	rows, err := d.rowsBetween(fromMS, toMS)
+	var agg AggTotals
+	err := d.db.QueryRow(`SELECT
+		COUNT(*),
+		COALESCE(SUM(input_tokens), 0),
+		COALESCE(SUM(output_tokens), 0),
+		COALESCE(SUM(cached_tokens), 0),
+		COALESCE(SUM(total_tokens), 0),
+		COALESCE(SUM(CASE WHEN decode_tok_s IS NOT NULL AND decode_tok_s > 0 AND output_tokens > 0
+			THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN decode_tok_s IS NOT NULL AND decode_tok_s > 0 AND output_tokens > 0
+			THEN output_tokens ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN decode_tok_s IS NOT NULL AND decode_tok_s > 0 AND output_tokens > 0
+			THEN CAST(output_tokens AS REAL) / decode_tok_s * 1000 ELSE 0 END), 0)
+		FROM request_log WHERE started_at >= ? AND started_at < ?`, fromMS, toMS).
+		Scan(&agg.RequestCount, &agg.InputTokens, &agg.OutputTokens, &agg.CachedTokens,
+			&agg.TotalTokens, &agg.decodeSamples, &agg.decodeOutputSum, &agg.decodeSumMS)
 	if err != nil {
 		return AggTotals{}, err
 	}
-	return sumRows(rows), nil
+	return agg, nil
 }
 
 // sumRows applies the §3 aggregation rules to a set of request_log rows.
@@ -620,22 +642,38 @@ func (d *DB) DailyRow(date string) (DailyUsageRow, error) {
 	return r, err
 }
 
-// TrendBuckets buckets request_log rows in [fromMS, toMS) by hour or day
-// (local timezone). Bucket timestamps are bucket starts. Every bucket in the
-// range is present (zeros included) so charts stay continuous; the sum of
-// buckets equals Aggregate (contract §3.2).
-func (d *DB) TrendBuckets(fromMS, toMS int64, granularity string) ([]model.TrendPoint, error) {
+// trendBucket 是一个趋势桶的 request_log 聚合中间值。
+type trendBucket struct{ in, out, cached, requests int64 }
+
+// trendBucketStep 是粒度对应的桶步长。
+func trendBucketStep(granularity string) time.Duration {
+	if granularity == "hour" {
+		return time.Hour
+	}
+	return 24 * time.Hour
+}
+
+// requestLogBucketsOn 把 [fromMS, toMS) 的 request_log 行按小时/本地日分桶
+// （TrendBuckets 与 TrendBucketsUnified 共享的原语——桶键为桶起点 unix ms）。
+func (d *DB) requestLogBucketsOn(fromMS, toMS int64, granularity string) (map[int64]*trendBucket, error) {
 	rows, err := d.rowsBetween(fromMS, toMS)
 	if err != nil {
 		return nil, err
 	}
-	type bucket struct{ in, out, cached, requests int64 }
-	buckets := map[int64]*bucket{}
-
-	add := func(ts int64, r RequestLogRow) {
+	buckets := map[int64]*trendBucket{}
+	loc := time.Local
+	for _, r := range rows {
+		t := time.UnixMilli(r.StartedAt).In(loc)
+		var key time.Time
+		if granularity == "hour" {
+			key = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), 0, 0, 0, loc)
+		} else {
+			key = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc)
+		}
+		ts := key.UnixMilli()
 		b, ok := buckets[ts]
 		if !ok {
-			b = &bucket{}
+			b = &trendBucket{}
 			buckets[ts] = b
 		}
 		b.in += r.InputTokens
@@ -643,57 +681,228 @@ func (d *DB) TrendBuckets(fromMS, toMS int64, granularity string) ([]model.Trend
 		b.cached += r.CachedTokens
 		b.requests++
 	}
+	return buckets, nil
+}
 
-	loc := time.Local
-	if granularity == "hour" {
-		for _, r := range rows {
-			t := time.UnixMilli(r.StartedAt).In(loc)
-			h := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), 0, 0, 0, loc)
-			add(h.UnixMilli(), r)
-		}
-	} else {
-		for _, r := range rows {
-			t := time.UnixMilli(r.StartedAt).In(loc)
-			day := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc)
-			add(day.UnixMilli(), r)
-		}
+// trendPointFromBucket 由桶中间值构造 TrendPoint（TotalTokens = in+out）。
+func trendPointFromBucket(ts int64, b *trendBucket) model.TrendPoint {
+	var in, out, cached, requests int64
+	if b != nil {
+		in, out, cached, requests = b.in, b.out, b.cached, b.requests
 	}
+	return model.TrendPoint{
+		TS:           ts,
+		InputTokens:  in,
+		OutputTokens: out,
+		CachedTokens: cached,
+		TotalTokens:  in + out,
+		Requests:     requests,
+	}
+}
 
-	// Emit every bucket whose start lies in [from, to) — `to` is an exclusive
-	// right bound (handlers pass day-aligned bounds from DayRangeMS), so a
-	// one-day window yields exactly one day bucket / 24h yields 24 hour buckets.
-	var step time.Duration
-	if granularity == "hour" {
-		step = time.Hour
-	} else {
-		step = 24 * time.Hour
+// TrendBuckets buckets request_log rows in [fromMS, toMS) by hour or day
+// (local timezone). Bucket timestamps are bucket starts. Every bucket in the
+// range is present (zeros included) so charts stay continuous; the sum of
+// buckets equals Aggregate (contract §3.2). 纯 request_log 口径原语——
+// usage/trend 端点已改用 TrendBucketsUnified（通道A 持久聚合权威，§7.3 延伸）；
+// 本函数保留给契约 §3.2 一致性测试与明细侧消费方。
+func (d *DB) TrendBuckets(fromMS, toMS int64, granularity string) ([]model.TrendPoint, error) {
+	buckets, err := d.requestLogBucketsOn(fromMS, toMS, hourOrDay(granularity))
+	if err != nil {
+		return nil, err
 	}
-	cur := time.UnixMilli(fromMS).In(loc)
-	if granularity == "hour" {
-		cur = time.Date(cur.Year(), cur.Month(), cur.Day(), cur.Hour(), 0, 0, 0, loc)
-	} else {
-		cur = time.Date(cur.Year(), cur.Month(), cur.Day(), 0, 0, 0, 0, loc)
-	}
-	end := time.UnixMilli(toMS).In(loc)
+	step := trendBucketStep(granularity)
+	cur := alignBucketStart(fromMS, granularity)
+	end := time.UnixMilli(toMS).In(time.Local)
 	var pts []model.TrendPoint
 	for cur.Before(end) {
-		ts := cur.UnixMilli()
-		b := buckets[ts]
-		var in, out, cached, requests int64
-		if b != nil {
-			in, out, cached, requests = b.in, b.out, b.cached, b.requests
-		}
-		pts = append(pts, model.TrendPoint{
-			TS:           ts,
-			InputTokens:  in,
-			OutputTokens: out,
-			CachedTokens: cached,
-			TotalTokens:  in + out,
-			Requests:     requests,
-		})
+		pts = append(pts, trendPointFromBucket(cur.UnixMilli(), buckets[cur.UnixMilli()]))
 		cur = cur.Add(step)
 	}
 	return pts, nil
+}
+
+// hourOrDay 归一化粒度参数（仅 "hour" 为小时，其余按日）。
+func hourOrDay(granularity string) string {
+	if granularity == "hour" {
+		return "hour"
+	}
+	return "day"
+}
+
+// alignBucketStart 把 fromMS 对齐到粒度桶起点（本地时区）。
+func alignBucketStart(fromMS int64, granularity string) time.Time {
+	loc := time.Local
+	cur := time.UnixMilli(fromMS).In(loc)
+	if granularity == "hour" {
+		return time.Date(cur.Year(), cur.Month(), cur.Day(), cur.Hour(), 0, 0, 0, loc)
+	}
+	return time.Date(cur.Year(), cur.Month(), cur.Day(), 0, 0, 0, 0, loc)
+}
+
+// ---------------------------------------------------------------------------
+// TrendBucketsUnified — usage/trend 权威口径（v1.0.5 契约 §7.3 延伸）
+// ---------------------------------------------------------------------------
+
+// TrendBucketsUnified 按粒度对 [fromMS, toMS) 分桶，以通道A持久聚合为权威，
+// 使趋势图与 summary/daily 同屏一致（新装回填矛盾修复）：
+//
+//   - 桶源优先级（逐桶）：
+//     1. 存储聚合行存在（hour → usage_hourly；day → daily_usage）→ 用该行
+//     （通道A权威，与 summary/daily 表同源同值）；
+//     2. 否则该桶所在「权威日」（day → 该日有 daily_usage 行；hour → 该日有
+//     daily_usage 行）→ 通道A已权威覆盖该日：无存储行的桶 = 通道A确认的
+//     空桶（每 tick 采样、无增量即无行）→ 0（§10「已发生且 0 → 0」）。
+//     不应用 request_log 兜底——否则小时边界偏斜（请求 12:59 完成、增量
+//     13:01 采样归 13 点桶）会对同一请求双计，趋势总量 > summary。
+//     3. 否则（该日无 daily_usage 行 = 通道A未覆盖该日）→ request_log 聚合
+//     兜底（与 summary 的 B 兜底同构：通道A未背书的日子明细仍是证据）。
+//   - 未观测桶（桶起点早于监控覆盖边界且无存储行）整体省略——不得显示为
+//     真实柱：新装首观测前的 ring/list 回填小时若入趋势，会出现「摘要
+//     1.2M vs 趋势 27M」同屏矛盾。边界 = MIN(engine_instances.first_seen_at)
+//     （accounting.go 实例注册时刻 ≈ 通道A首观测时刻）；无实例注册（demo/
+//     无引擎）→ 边界 0 = 全范围覆盖，行为与旧 TrendBuckets 一致。
+//
+// 稠密契约（覆盖范围内桶全在、空桶含 0、未来桶照常输出由前端判「未发生」）
+// 与 §3.2 的「桶和 == Aggregate」不变式仅对纯 request_log 原语 TrendBuckets
+// 保持；本函数的桶和 == summary 同范围总量（通道A行存在时精确相等）。
+func (d *DB) TrendBucketsUnified(fromMS, toMS int64, granularity string) ([]model.TrendPoint, error) {
+	gran := hourOrDay(granularity)
+	rkBuckets, err := d.requestLogBucketsOn(fromMS, toMS, gran)
+	if err != nil {
+		return nil, err
+	}
+
+	// 覆盖边界：监控首次观测引擎实例的时刻（无注册 → 0 = 全范围覆盖）。
+	coverageStart, err := d.monitorCoverageStartMS()
+	if err != nil {
+		return nil, err
+	}
+
+	fromDay := localDateMS(fromMS)
+	toDay := localDateMS(toMS - 1) // toMS 为排他右界
+	stored, coveredDays, err := d.storedTrendRowsOn(fromDay, toDay, gran)
+	if err != nil {
+		return nil, err
+	}
+
+	step := trendBucketStep(gran)
+	cur := alignBucketStart(fromMS, gran)
+	end := time.UnixMilli(toMS).In(time.Local)
+	var pts []model.TrendPoint
+	for cur.Before(end) {
+		ts := cur.UnixMilli()
+		dayKey := cur.Format("2006-01-02")
+		switch {
+		case stored[ts] != nil:
+			// ① 存储聚合行（通道A权威）。
+			pts = append(pts, trendPointFromBucket(ts, stored[ts]))
+		case ts >= coverageStart:
+			if coveredDays[dayKey] {
+				// ② 权威日内的空桶：通道A确认无增量 → 真实 0。
+				pts = append(pts, trendPointFromBucket(ts, nil))
+			} else {
+				// ③ 通道A未覆盖日：request_log 兜底（明细侧证据）。
+				pts = append(pts, trendPointFromBucket(ts, rkBuckets[ts]))
+			}
+		default:
+			// 未观测桶（覆盖边界前且无存储行）：整体省略，不作真实柱。
+		}
+		cur = cur.Add(step)
+	}
+	return pts, nil
+}
+
+// monitorCoverageStartMS 返回监控覆盖边界 = MIN(engine_instances.first_seen_at)
+// （监控首次观测任一引擎实例的时刻；实例注册先于通道A首观测同 tick 发生）。
+// 无实例注册（demo 模式/引擎从未观测）→ 0 = 全范围视为已覆盖。
+func (d *DB) monitorCoverageStartMS() (int64, error) {
+	var ms sql.NullInt64
+	if err := d.db.QueryRow(`SELECT MIN(first_seen_at) FROM engine_instances`).Scan(&ms); err != nil {
+		return 0, err
+	}
+	return ms.Int64, nil // NULL → 0（无注册 = 全范围覆盖）
+}
+
+// trendStoredKey 是存储聚合桶的键：hour 粒度 = 桶起点 unix ms；day 粒度 =
+// 该日本地零点的 unix ms。用 time.Date 构造器（与 requestLogBucketsOn 的桶键
+// 同一基准，DST 安全），两类键可直接合并比较。
+func trendStoredKey(day string, hour int) (int64, error) {
+	t, err := time.ParseInLocation("2006-01-02", day, time.Local)
+	if err != nil {
+		return 0, fmt.Errorf("趋势存储桶日期无效 %q: %w", day, err)
+	}
+	return time.Date(t.Year(), t.Month(), t.Day(), hour, 0, 0, 0, time.Local).UnixMilli(), nil
+}
+
+// storedTrendRowsOn 读取范围 [fromDay, toDay] 的存储聚合行并转桶键映射：
+// hour 粒度读 usage_hourly（含 'empty' 桶——refresh 路径写入的确认空桶也是
+// 权威「0」证据）；day 粒度读 daily_usage。coveredDays = 有 daily_usage 行的
+// 本地日集合（通道A权威覆盖判定，两种粒度共用——日级权威性独立于小时粒度）。
+func (d *DB) storedTrendRowsOn(fromDay, toDay, gran string) (map[int64]*trendBucket, map[string]bool, error) {
+	stored := map[int64]*trendBucket{}
+	coveredDays := map[string]bool{}
+
+	// 权威日集合（日行存在 = 通道A覆盖该日）。
+	rows, err := d.db.Query(`SELECT date FROM daily_usage WHERE date >= ? AND date <= ?`, fromDay, toDay)
+	if err != nil {
+		return nil, nil, err
+	}
+	for rows.Next() {
+		var day string
+		if err := rows.Scan(&day); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		coveredDays[day] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	if gran == "day" {
+		drows, err := d.db.Query(`SELECT date, input_tokens, output_tokens, cached_tokens, requests
+			FROM daily_usage WHERE date >= ? AND date <= ?`, fromDay, toDay)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer drows.Close()
+		for drows.Next() {
+			var day string
+			var b trendBucket
+			if err := drows.Scan(&day, &b.in, &b.out, &b.cached, &b.requests); err != nil {
+				return nil, nil, err
+			}
+			ts, err := trendStoredKey(day, 0)
+			if err != nil {
+				return nil, nil, err
+			}
+			stored[ts] = &b
+		}
+		return stored, coveredDays, drows.Err()
+	}
+
+	hrows, err := d.db.Query(`SELECT day, hour, input_tokens, output_tokens, cached_tokens, requests
+		FROM usage_hourly WHERE day >= ? AND day <= ?`, fromDay, toDay)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer hrows.Close()
+	for hrows.Next() {
+		var day string
+		var hour int
+		var b trendBucket
+		if err := hrows.Scan(&day, &hour, &b.in, &b.out, &b.cached, &b.requests); err != nil {
+			return nil, nil, err
+		}
+		ts, err := trendStoredKey(day, hour)
+		if err != nil {
+			return nil, nil, err
+		}
+		stored[ts] = &b
+	}
+	return stored, coveredDays, hrows.Err()
 }
 
 // DailyPage returns a page of daily_usage rows. sort ∈ date|requests|

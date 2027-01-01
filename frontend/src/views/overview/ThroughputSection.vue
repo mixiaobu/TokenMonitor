@@ -32,7 +32,7 @@ const modeOptions = [
   { label: '全部', value: 'all' },
 ]
 
-const { throughput, engineOnline, live, streamConnected } = useOverviewData()
+const { throughput, streamConnected } = useOverviewData()
 const palette = useChartTheme()
 const now = useNowTick()
 const isMobile = useMobile()
@@ -81,14 +81,9 @@ const option = computed(() =>
 
 const chartHeight = computed(() => (isMobile.value ? '220px' : '280px'))
 
-/** 空闲(契约 v1.0.3 §2):引擎在线确认空闲(completed)→「空闲」;
- *  unavailable=数据缺失,不算空闲(与 KPI 语义一致,不伪装)。 */
-const idle = computed(() => {
-  if (!engineOnline.value) return false
-  return live.value?.state === 'completed'
-})
-
-/** 断线:SSE 连接断开;图表保留最后数据画缺口。 */
+/** 断线:SSE 连接断开;图表保留最后数据画缺口。
+ *  空闲提示不在本区重复:核心指标「生成吞吐」副标已承载(「空闲」/「预填充 · N tok/s」,
+ *  契约 §9 空闲状态仅保留一处;KPI 语义见 throughputKpi)。 */
 const disconnected = computed(() => !streamConnected.value)
 </script>
 
@@ -114,7 +109,6 @@ const disconnected = computed(() => !streamConnected.value)
     </div>
 
     <p v-if="disconnected" class="chart-notice danger-notice">引擎连接断开</p>
-    <p v-else-if="idle" class="chart-notice">空闲</p>
     <TrendChart :option="option" :height="chartHeight" />
   </Panel>
 </template>

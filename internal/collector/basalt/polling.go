@@ -572,10 +572,17 @@ func (c *BasaltCollector) tick(now time.Time, forward bool) []collector.Event {
 			events = append(events, collector.Event{Type: "engine", Data: st})
 		}
 		// Requests event: active slots + recently completed changed.
+		// sampled_at = /slots 最近一次成功轮询时刻（applySlotsResultLocked 的
+		// c.lastSlots，契约 v1.0.5 §5）：与内容是否变化无关，轮询成功即推进；
+		// 内部循环提交的 reqChanged 由前向驱动补发时，时刻仍取轮询真值。
 		if c.reqChanged {
 			c.reqChanged = false
+			var sampledAt int64
+			if !c.lastSlots.IsZero() {
+				sampledAt = c.lastSlots.UnixMilli()
+			}
 			events = append(events, collector.Event{Type: "requests",
-				Data: collector.RequestsPayload{Items: c.requestListLocked()}})
+				Data: collector.RequestsPayload{Items: c.requestListLocked(), SampledAt: sampledAt}})
 		}
 		// Throughput event: emit every ring point a forward Tick has not
 		// emitted yet (one event per point — wire shape v1.0.3 契约 §2: Data
@@ -787,8 +794,12 @@ func (c *BasaltCollector) drainUsageEmissions() {
 	var today *model.TodayStats
 	var completeness string
 	if db != nil {
-		stats := aggregateToday(db)
-		today = &stats
+		// 查询失败（§7.3：失败 ≠ 真实 0）→ today=nil（事件契约：null =
+		// 不可得，前端保留上一次值），绝不发布零值覆盖已确认统计。
+		stats, ok := aggregateToday(db)
+		if ok {
+			today = &stats
+		}
 		if row, err := db.DailyRow(time.Now().Format("2006-01-02")); err == nil {
 			completeness = row.Completeness
 		}

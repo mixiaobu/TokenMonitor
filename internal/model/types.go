@@ -285,11 +285,14 @@ type UsageSummary struct {
 	CachedTokens   int64   `json:"cached_tokens"`
 	RequestCount   int64   `json:"request_count"`
 	DailyAvgTokens float64 `json:"daily_avg_tokens"`
-	// AvgDecodeTokS: weighted average (freeze doc §3.3); nil = no samples.
+	// AvgDecodeTokS: 加权平均生成速度（freeze doc §3.3）。v1.0.5 契约 §7.3
+	// 起权威来源 = 持久聚合（usage_hourly Σoutput/Σdecode_ms），与每日表
+	// avg_decode_tok_s 同口径；nil = 窗口内无有效解码样本（暂不可用，非 0）。
 	AvgDecodeTokS *float64 `json:"avg_decode_tok_s"`
 	// CacheHitRate = Σcached / Σinput; nil when Σinput == 0.
 	CacheHitRate *float64 `json:"cache_hit_rate"`
-	// DecodeSampleCount = rows contributing to AvgDecodeTokS.
+	// DecodeSampleCount = 贡献 AvgDecodeTokS 的小时桶数（decode_ms > 0 的
+	// usage_hourly 桶；v1.0.5 契约 §7.3 持久聚合口径）。
 	DecodeSampleCount int64 `json:"decode_sample_count"`
 	// FirstRecordedAt = ms of the earliest request_log row (0 when empty);
 	// the UI explains "usage recorded since …" with it (freeze doc §5.2).

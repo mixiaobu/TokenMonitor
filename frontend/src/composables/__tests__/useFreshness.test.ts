@@ -256,6 +256,145 @@ describe('useFreshness computed', () => {
 })
 
 // ---------------------------------------------------------------------------
+// v1.0.5 §5:engineStale / requests 间隔口径 / 时钟偏差校正 / 间隔热同步
+// ---------------------------------------------------------------------------
+describe('useFreshness(v1.0.5 §5)', () => {
+  async function freshStore() {
+    setActivePinia(createPinia())
+    const { useEngineStore } = await import('@/stores/engine')
+    const store = useEngineStore()
+    store.init()
+    await vi.advanceTimersByTimeAsync(0) // 冲刷 seed() 的微任务
+    return store
+  }
+
+  function lastEs(): FakeEventSource {
+    return FakeEventSource.instances[FakeEventSource.instances.length - 1]
+  }
+
+  it('engineStale:引擎事件停发但采样推进 → 不停摆;采样也停摆 → 停摆', async () => {
+    const { useFreshness } = await import('@/composables/useFreshness')
+    const store = await freshStore()
+    const t0 = Date.now()
+    // 引擎状态事件 60s 未发(无状态迁移),但吞吐采样逐 tick 推进 → 引擎信息区存活。
+    store.engineStateAt = t0 - 60_000
+    store.lastLiveSampleAt = t0
+    const { engineStale } = useFreshness()
+    vi.advanceTimersByTime(1000)
+    expect(engineStale.value).toBe(false)
+    // 采样同步停摆(采集器死)→ 引擎信息区判停摆。
+    store.lastLiveSampleAt = t0 - 60_000
+    vi.advanceTimersByTime(1000)
+    expect(engineStale.value).toBe(true)
+    store.teardown()
+  })
+
+  it('requestsStale 用请求采集间隔(slots),不借引擎间隔', async () => {
+    const { useFreshness } = await import('@/composables/useFreshness')
+    const store = await freshStore()
+    store.engineIntervalMs = 1000 // 引擎间隔阈值 5s
+    store.slotsIntervalMs = 10_000 // 请求采集间隔阈值 30s
+    store.requestsAt = Date.now() - 20_000 // 20s 前:引擎口径会误判,请求口径不过期
+    const { requestsStale } = useFreshness()
+    vi.advanceTimersByTime(1000)
+    expect(requestsStale.value).toBe(false)
+    // 超过请求采集间隔阈值 → 停摆。
+    store.requestsAt = Date.now() - 40_000
+    vi.advanceTimersByTime(1000)
+    expect(requestsStale.value).toBe(true)
+    store.teardown()
+  })
+
+  it('时钟偏差校正:server_time 快 5s → sampled_at 换算本地域后再判定', async () => {
+    const { useFreshness } = await import('@/composables/useFreshness')
+    const store = await freshStore()
+    const t = Date.now()
+    lastEs().emit('hello', {
+      demo_mode: false,
+      engine_interval_ms: 1000,
+      hardware_interval_ms: 2000,
+      usage_revision: 1,
+      server_time: t + 5000, // 服务端时钟快 5s
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.serverTimeOffsetMs).toBe(5000)
+    // 服务端时钟 500ms 前的采样 → 本地域 = ts − 5000(5.5s 前)→ 超阈值 5s → 过期。
+    // 无校正时 elapsed 仅 1.5s 会漏判。
+    const ts = t - 500
+    lastEs().emit('throughput', { ts, decode_tok_s: 1, prefill_tok_s: null, sampled_at: ts })
+    expect(store.lastLiveSampleAt).toBe(ts - 5000)
+    const { liveStale } = useFreshness()
+    vi.advanceTimersByTime(1000)
+    expect(liveStale.value).toBe(true)
+    store.teardown()
+  })
+
+  it('hello slots_interval_ms → store.slotsIntervalMs;requests sampled_at → requestsAt', async () => {
+    const store = await freshStore()
+    lastEs().emit('hello', {
+      demo_mode: false,
+      engine_interval_ms: 1000,
+      hardware_interval_ms: 2000,
+      slots_interval_ms: 2500,
+      usage_revision: 1,
+    })
+    expect(store.slotsIntervalMs).toBe(2500)
+    const t = Date.now()
+    lastEs().emit('requests', { items: [], sampled_at: t })
+    expect(store.requestsAt).toBe(t) // 无偏差(hello 未带 server_time)→ 原值
+    store.teardown()
+  })
+
+  it('settings_changed 热同步三路采集间隔(无需重连 SSE)', async () => {
+    const store = await freshStore()
+    lastEs().emit('settings_changed', {
+      settings: {
+        demo_mode: false,
+        engine: { type: 'basalt', base_url: 'http://x', api_key_set: false, api_key_masked: '' },
+        collection: { engine_interval_ms: 3000, hardware_interval_ms: 4000, slots_interval_ms: 5000, request_retention_days: 30, history_retention_days: 90 },
+        network: { lan_enabled: false, port: 9292, bind_address: '127.0.0.1', local_urls: [], lan_urls: [], interfaces: [] },
+        appearance: { theme: 'system' },
+        desktop: { close_to_tray: true, start_minimized: false },
+        about: { name: 'TokenMonitor', version: '1.0.5', data_dir: '.' },
+      },
+    })
+    await vi.advanceTimersByTimeAsync(0) // settings watch 冲刷
+    expect(store.engineIntervalMs).toBe(3000)
+    expect(store.hardwareIntervalMs).toBe(4000)
+    expect(store.slotsIntervalMs).toBe(5000)
+    store.teardown()
+  })
+
+  it('时区不同不影响新鲜度判定(判定只看 unix ms,server_today 渲染差异无关)', async () => {
+    const { useFreshness } = await import('@/composables/useFreshness')
+    const store = await freshStore()
+    const t = Date.now()
+    // 同一时刻在两个时区渲染成不同统计日(server_today 不同):跨天信号照常,
+    // 但新鲜度判定只依赖 unix 毫秒——时区差异不得翻转任何一路的判定。
+    lastEs().emit('hello', {
+      demo_mode: false,
+      engine_interval_ms: 1000,
+      hardware_interval_ms: 2000,
+      usage_revision: 1,
+      server_time: t,
+      server_today: '2026-12-31', // 与默认桩(12-30)不同 → 模拟另一时区渲染
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.serverToday).toBe('2026-12-31')
+    // 三路采样都在本地域 1s 内 → 全部新鲜;时区不同的 server_today 不干扰。
+    store.requestsAt = t - 1000
+    store.hardwareAt = t - 1000
+    store.lastLiveSampleAt = t - 1000
+    const { liveStale, hardwareStale, requestsStale } = useFreshness()
+    vi.advanceTimersByTime(1000)
+    expect(liveStale.value).toBe(false)
+    expect(hardwareStale.value).toBe(false)
+    expect(requestsStale.value).toBe(false)
+    store.teardown()
+  })
+})
+
+// ---------------------------------------------------------------------------
 // throughput 事件实时链路(契约 v1.0.3 §2 P0 根因修复)+ 独立时间戳(§3)
 // ---------------------------------------------------------------------------
 describe('engine store(实时链路 §2 / 时间戳 §3)', () => {

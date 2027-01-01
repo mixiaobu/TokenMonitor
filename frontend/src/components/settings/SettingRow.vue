@@ -48,7 +48,7 @@ withDefaults(
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding-top: 6px; /* 与 34px 控件视觉对齐 */
+  padding-top: 6px; /* 与 --ctl-h(32px)控件视觉对齐 */
 }
 .row-name {
   font-size: var(--fs-body);

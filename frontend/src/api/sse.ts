@@ -21,6 +21,10 @@ export interface StreamHandlers {
     usage_revision?: number
     /** 统计日权威(主机本地时区 YYYY-MM-DD;契约 v1.0.2 §4);旧后端缺省 → 忽略。 */
     server_today?: string
+    /** 服务端时钟(unix ms;契约 v1.0.5 §5 时钟偏差校正源);旧后端缺省 → 不校正。 */
+    server_time?: number
+    /** 请求采集间隔(ms;契约 v1.0.5 §5,requests 新鲜度阈值);旧后端缺省 → 前端兜底。 */
+    slots_interval_ms?: number
   }) => void
   onSnapshot?: (d: {
     engine: EngineStatus
@@ -29,9 +33,14 @@ export interface StreamHandlers {
     today: TodayStats
     live: LiveState
     throughput: ThroughputPoint[]
+    /** 快照内 requests 列表的采样时刻(/slots 最近成功轮询,unix ms;契约 v1.0.5 §5);
+     *  旧后端缺省 → 回退到达时刻。 */
+    requests_sampled_at?: number
   }) => void
   onEngine?: (d: EngineStatus) => void
-  onRequests?: (d: { items: RequestInfo[] }) => void
+  /** requests 事件(契约 v1.0.5 §5):sampled_at = /slots 最近一次成功轮询时刻
+   *  (unix ms,与内容是否变化无关);旧后端缺省 → 处理器回退到达时刻。 */
+  onRequests?: (d: { items: RequestInfo[]; sampled_at?: number }) => void
   /** 吞吐事件(契约 v1.0.3 §2):环点 + sampled_at + live 快照;
    *  旧后端缺省 sampled_at/live → 处理器自行回退。 */
   onThroughput?: (d: ThroughputEvent) => void

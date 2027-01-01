@@ -166,6 +166,13 @@ func derefString(s *string) string {
 // int64Of returns int64(*f) or 0 when f is nil (a totals counter the engine
 // never reported renders as 0 in the cumulative view — the engine reports all
 // six totals together, so this is a degenerate case, never a silent 0).
+// 通道A delta 路径不要用本函数吞 nil：未知字段须走 channelATotalsOf 的
+// ChannelAKnownMask（§7.2 null 语义），否则 0 基线会在字段重现时全量 dump。
+//
+// 精度（v1.0.5 契约 §7.2）：|v| < 2^53 时 float64 的整数值间隔 ≤1 ulp，
+// float64→int64 转换精确；超界（≥2^53 ≈ 9e15）后间隔 >1，转换按字符串表示
+// 尽力而为（截断到最近可表示值）。引擎计数器（请求数/Token/毫秒）现实量级
+// 远低于 2^53：9e15 Token ≈ 单实例lifetime 9000 亿亿 Token，不可达。
 func int64Of(f *float64) int64 {
 	if f == nil {
 		return 0

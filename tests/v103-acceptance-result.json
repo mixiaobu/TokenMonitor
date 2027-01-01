@@ -1,10 +1,10 @@
 {
-  "generatedAt": "2026-12-31T09:33:36.424Z",
+  "generatedAt": "2027-01-01T04:55:04.684Z",
   "results": [
     {
       "id": 1,
       "title": "t0–t11 模拟序列 DOM 断言",
-      "status": "PASS",
+      "status": "FAIL",
       "error": null,
       "checks": [
         {
@@ -35,13 +35,13 @@
           "name": "t0 SSE 载荷含 sampled_at/live",
           "pass": true,
           "expect": "sampled_at>0 + live.state",
-          "got": "{\"sampled_at\":1798709344840,\"live\":{\"state\":\"completed\",\"decode_tok_s\":0,\"prefill_tok_s\":null,\"queued\":0,\"running\":0}}"
+          "got": "{\"sampled_at\":1798779037402,\"live\":{\"state\":\"completed\",\"decode_tok_s\":0,\"prefill_tok_s\":null,\"queued\":0,\"running\":0}}"
         },
         {
           "name": "t0 SSE sampled_at 距今 <8s",
           "pass": true,
           "expect": "<8s",
-          "got": "2064ms"
+          "got": "2141ms"
         },
         {
           "name": "t0 Pinia live.state=completed",
@@ -53,13 +53,13 @@
           "name": "t0 Pinia lastLiveSampleAt 新鲜(<8s)",
           "pass": true,
           "expect": "<8s",
-          "got": "964ms"
+          "got": "1115ms"
         },
         {
           "name": "t0 lastLiveSampleAt == 最后 SSE sampled_at(±1.5s)",
           "pass": true,
           "expect": "±1.5s",
-          "got": "0ms"
+          "got": "26ms"
         },
         {
           "name": "t0 Pinia streamConnected",
@@ -87,9 +87,9 @@
         },
         {
           "name": "t0 DOM 图表提示=「空闲」",
-          "pass": true,
+          "pass": false,
           "expect": "空闲",
-          "got": "空闲"
+          "got": "(无)"
         },
         {
           "name": "t0 DOM 活动请求行数=0",
@@ -131,13 +131,13 @@
           "name": "t1 SSE 载荷含 sampled_at/live",
           "pass": true,
           "expect": "sampled_at>0 + live.state",
-          "got": "{\"sampled_at\":1798709347039,\"live\":{\"state\":\"prefill\",\"decode_tok_s\":0,\"prefill_tok_s\":1234.5,\"queued\":0,\"running\":1}}"
+          "got": "{\"sampled_at\":1798779040603,\"live\":{\"state\":\"prefill\",\"decode_tok_s\":0,\"prefill_tok_s\":1234.5,\"queued\":0,\"running\":1}}"
         },
         {
           "name": "t1 SSE sampled_at 距今 <8s",
           "pass": true,
           "expect": "<8s",
-          "got": "1941ms"
+          "got": "1956ms"
         },
         {
           "name": "t1 Pinia live.state=prefill",
@@ -149,13 +149,13 @@
           "name": "t1 Pinia lastLiveSampleAt 新鲜(<8s)",
           "pass": true,
           "expect": "<8s",
-          "got": "840ms"
+          "got": "930ms"
         },
         {
           "name": "t1 lastLiveSampleAt == 最后 SSE sampled_at(±1.5s)",
           "pass": true,
           "expect": "±1.5s",
-          "got": "0ms"
+          "got": "26ms"
         },
         {
           "name": "t1 趋势最新 decode=null 且 prefill≈1234.5",
@@ -239,7 +239,7 @@
           "name": "t2 SSE 载荷含 sampled_at/live",
           "pass": true,
           "expect": "sampled_at>0 + live.state",
-          "got": "{\"sampled_at\":1798709350340,\"live\":{\"state\":\"decoding\",\"decode_tok_s\":80,\"prefill_tok_s\":null,\"queued\":0,\"running\":1}}"
+          "got": "{\"sampled_at\":1798779043803,\"live\":{\"state\":\"decoding\",\"decode_tok_s\":80,\"prefill_tok_s\":null,\"queued\":0,\"running\":1}}"
         },
         {
           "name": "t2 SSE decode=80 且 live.decode 同值",
@@ -251,7 +251,7 @@
           "name": "t2 SSE sampled_at 距今 <8s",
           "pass": true,
           "expect": "<8s",
-          "got": "1686ms"
+          "got": "1781ms"
         },
         {
           "name": "t2 Pinia live.state=decoding",
@@ -263,13 +263,13 @@
           "name": "t2 Pinia lastLiveSampleAt 新鲜(<8s)",
           "pass": true,
           "expect": "<8s",
-          "got": "587ms"
+          "got": "656ms"
         },
         {
           "name": "t2 lastLiveSampleAt == 最后 SSE sampled_at(±1.5s)",
           "pass": true,
           "expect": "±1.5s",
-          "got": "0ms"
+          "got": "26ms"
         },
         {
           "name": "t2 趋势最新 decode=80",
@@ -359,7 +359,7 @@
           "name": "t3 SSE 载荷含 sampled_at/live",
           "pass": true,
           "expect": "sampled_at>0 + live.state",
-          "got": "{\"sampled_at\":1798709352439,\"live\":{\"state\":\"decoding\",\"decode_tok_s\":120,\"prefill_tok_s\":null,\"queued\":0,\"running\":1}}"
+          "got": "{\"sampled_at\":1798779045903,\"live\":{\"state\":\"decoding\",\"decode_tok_s\":120,\"prefill_tok_s\":null,\"queued\":0,\"running\":1}}"
         },
         {
           "name": "t3 SSE decode=120 且 live.decode 同值",
@@ -371,7 +371,7 @@
           "name": "t3 SSE sampled_at 距今 <8s",
           "pass": true,
           "expect": "<8s",
-          "got": "1529ms"
+          "got": "1627ms"
         },
         {
           "name": "t3 Pinia live.state=decoding",
@@ -383,13 +383,13 @@
           "name": "t3 Pinia lastLiveSampleAt 新鲜(<8s)",
           "pass": true,
           "expect": "<8s",
-          "got": "1529ms"
+          "got": "501ms"
         },
         {
           "name": "t3 lastLiveSampleAt == 最后 SSE sampled_at(±1.5s)",
           "pass": true,
           "expect": "±1.5s",
-          "got": "0ms"
+          "got": "26ms"
         },
         {
           "name": "t3 趋势最新 decode=120",
@@ -479,7 +479,7 @@
           "name": "t4 SSE 载荷含 sampled_at/live",
           "pass": true,
           "expect": "sampled_at>0 + live.state",
-          "got": "{\"sampled_at\":1798709354440,\"live\":{\"state\":\"decoding\",\"decode_tok_s\":165,\"prefill_tok_s\":null,\"queued\":0,\"running\":1}}"
+          "got": "{\"sampled_at\":1798779048002,\"live\":{\"state\":\"decoding\",\"decode_tok_s\":165,\"prefill_tok_s\":null,\"queued\":0,\"running\":1}}"
         },
         {
           "name": "t4 SSE decode=165 且 live.decode 同值",
@@ -491,7 +491,7 @@
           "name": "t4 SSE sampled_at 距今 <8s",
           "pass": true,
           "expect": "<8s",
-          "got": "1774ms"
+          "got": "1615ms"
         },
         {
           "name": "t4 Pinia live.state=decoding",
@@ -503,13 +503,13 @@
           "name": "t4 Pinia lastLiveSampleAt 新鲜(<8s)",
           "pass": true,
           "expect": "<8s",
-          "got": "774ms"
+          "got": "589ms"
         },
         {
           "name": "t4 lastLiveSampleAt == 最后 SSE sampled_at(±1.5s)",
           "pass": true,
           "expect": "±1.5s",
-          "got": "0ms"
+          "got": "26ms"
         },
         {
           "name": "t4 趋势最新 decode=165",
@@ -599,7 +599,7 @@
           "name": "t5 SSE 载荷含 sampled_at/live",
           "pass": true,
           "expect": "sampled_at>0 + live.state",
-          "got": "{\"sampled_at\":1798709356442,\"live\":{\"state\":\"decoding\",\"decode_tok_s\":130,\"prefill_tok_s\":null,\"queued\":0,\"running\":1}}"
+          "got": "{\"sampled_at\":1798779050002,\"live\":{\"state\":\"decoding\",\"decode_tok_s\":130,\"prefill_tok_s\":null,\"queued\":0,\"running\":1}}"
         },
         {
           "name": "t5 SSE decode=130 且 live.decode 同值",
@@ -611,7 +611,7 @@
           "name": "t5 SSE sampled_at 距今 <8s",
           "pass": true,
           "expect": "<8s",
-          "got": "2558ms"
+          "got": "1597ms"
         },
         {
           "name": "t5 Pinia live.state=decoding",
@@ -623,13 +623,13 @@
           "name": "t5 Pinia lastLiveSampleAt 新鲜(<8s)",
           "pass": true,
           "expect": "<8s",
-          "got": "1461ms"
+          "got": "570ms"
         },
         {
           "name": "t5 lastLiveSampleAt == 最后 SSE sampled_at(±1.5s)",
           "pass": true,
           "expect": "±1.5s",
-          "got": "0ms"
+          "got": "26ms"
         },
         {
           "name": "t5 趋势最新 decode=130",
@@ -719,7 +719,7 @@
           "name": "t6 SSE 载荷含 sampled_at/live",
           "pass": true,
           "expect": "sampled_at>0 + live.state",
-          "got": "{\"sampled_at\":1798709359639,\"live\":{\"state\":\"decoding\",\"decode_tok_s\":240,\"prefill_tok_s\":null,\"queued\":0,\"running\":2}}"
+          "got": "{\"sampled_at\":1798779052006,\"live\":{\"state\":\"decoding\",\"decode_tok_s\":240,\"prefill_tok_s\":null,\"queued\":0,\"running\":2}}"
         },
         {
           "name": "t6 SSE decode=240 且 live.decode 同值",
@@ -731,7 +731,7 @@
           "name": "t6 SSE sampled_at 距今 <8s",
           "pass": true,
           "expect": "<8s",
-          "got": "3484ms"
+          "got": "3556ms"
         },
         {
           "name": "t6 Pinia live.state=decoding",
@@ -743,13 +743,13 @@
           "name": "t6 Pinia lastLiveSampleAt 新鲜(<8s)",
           "pass": true,
           "expect": "<8s",
-          "got": "1383ms"
+          "got": "1334ms"
         },
         {
           "name": "t6 lastLiveSampleAt == 最后 SSE sampled_at(±1.5s)",
           "pass": true,
           "expect": "±1.5s",
-          "got": "0ms"
+          "got": "26ms"
         },
         {
           "name": "t6 趋势最新 decode=240",
@@ -783,9 +783,9 @@
         },
         {
           "name": "t6 DOM 并发文本含「并发请求 2/3」",
-          "pass": true,
+          "pass": false,
           "expect": "并发请求 2/3",
-          "got": "test-model·0.0.0-livelapilli 0.0.0-live量化 TestQuant上下文 256 K耗时 1h并发请求 2/3KV int8 · 4 K / 256 K"
+          "got": ""
         },
         {
           "name": "t6 DOM 活动请求行数=2",
@@ -833,7 +833,7 @@
           "name": "t7 SSE 载荷含 sampled_at/live",
           "pass": true,
           "expect": "sampled_at>0 + live.state",
-          "got": "{\"sampled_at\":1798709363939,\"live\":{\"state\":\"decoding\",\"decode_tok_s\":110,\"prefill_tok_s\":1233.7349397590363,\"queued\":0,\"running\":1}}"
+          "got": "{\"sampled_at\":1798779056203,\"live\":{\"state\":\"decoding\",\"decode_tok_s\":110,\"prefill_tok_s\":1233.7349397590363,\"queued\":0,\"running\":1}}"
         },
         {
           "name": "t7 SSE decode=110 且 live.decode 同值",
@@ -845,7 +845,7 @@
           "name": "t7 SSE sampled_at 距今 <8s",
           "pass": true,
           "expect": "<8s",
-          "got": "2071ms"
+          "got": "2371ms"
         },
         {
           "name": "t7 Pinia live.state=decoding",
@@ -857,13 +857,13 @@
           "name": "t7 Pinia lastLiveSampleAt 新鲜(<8s)",
           "pass": true,
           "expect": "<8s",
-          "got": "970ms"
+          "got": "1245ms"
         },
         {
           "name": "t7 lastLiveSampleAt == 最后 SSE sampled_at(±1.5s)",
           "pass": true,
           "expect": "±1.5s",
-          "got": "0ms"
+          "got": "26ms"
         },
         {
           "name": "t7 趋势最新 decode=110",
@@ -947,13 +947,13 @@
           "name": "t8 SSE 载荷含 sampled_at/live",
           "pass": true,
           "expect": "sampled_at>0 + live.state",
-          "got": "{\"sampled_at\":1798709366040,\"live\":{\"state\":\"completed\",\"decode_tok_s\":0,\"prefill_tok_s\":null,\"queued\":0,\"running\":0}}"
+          "got": "{\"sampled_at\":1798779059402,\"live\":{\"state\":\"completed\",\"decode_tok_s\":0,\"prefill_tok_s\":null,\"queued\":0,\"running\":0}}"
         },
         {
           "name": "t8 SSE sampled_at 距今 <8s",
           "pass": true,
           "expect": "<8s",
-          "got": "1892ms"
+          "got": "2209ms"
         },
         {
           "name": "t8 Pinia live.state=completed",
@@ -965,13 +965,13 @@
           "name": "t8 Pinia lastLiveSampleAt 新鲜(<8s)",
           "pass": true,
           "expect": "<8s",
-          "got": "793ms"
+          "got": "1082ms"
         },
         {
           "name": "t8 lastLiveSampleAt == 最后 SSE sampled_at(±1.5s)",
           "pass": true,
           "expect": "±1.5s",
-          "got": "0ms"
+          "got": "26ms"
         },
         {
           "name": "t8 Pinia streamConnected",
@@ -999,21 +999,21 @@
         },
         {
           "name": "t8 DOM 图表提示=「空闲」",
-          "pass": true,
+          "pass": false,
           "expect": "空闲",
-          "got": "空闲"
+          "got": "(无)"
         },
         {
           "name": "t8 DOM 今日用量≈12620",
           "pass": true,
           "expect": "12620",
-          "got": "12620/12620"
+          "got": "12620/null"
         },
         {
           "name": "t8 DOM 今日请求数=7",
-          "pass": true,
+          "pass": false,
           "expect": "7",
-          "got": "7"
+          "got": "0 / 3"
         },
         {
           "name": "t8 DOM 活动请求行数=0",
@@ -1089,27 +1089,27 @@
         },
         {
           "name": "t9 DOM 引擎状态∈{离线|重连中}",
-          "pass": true,
+          "pass": false,
           "expect": "离线|重连中",
-          "got": "重连中"
+          "got": "(无状态文字)"
         },
         {
           "name": "t9 DOM 状态栏含「离线」",
-          "pass": true,
+          "pass": false,
           "expect": "离线",
-          "got": "重连中test-model·0.0.0-livelapilli 0.0.0-live量化 TestQuant上下文 256 K耗时 1h并发请求 0/3连接断开,正在重连…:无法连接引擎离线 3 sKV int8 · 4 K / 256 K"
+          "got": ""
         },
         {
           "name": "t9 DOM 今日用量≈12620",
           "pass": true,
           "expect": "12620",
-          "got": "12620/12620"
+          "got": "12620/null"
         },
         {
           "name": "t9 DOM 今日请求数=7",
-          "pass": true,
+          "pass": false,
           "expect": "7",
-          "got": "7"
+          "got": "0 / 3"
         },
         {
           "name": "t9 DOM 活动请求空态=「引擎离线」",
@@ -1151,13 +1151,13 @@
           "name": "t10 SSE 载荷含 sampled_at/live",
           "pass": true,
           "expect": "sampled_at>0 + live.state",
-          "got": "{\"sampled_at\":1798709376341,\"live\":{\"state\":\"completed\",\"decode_tok_s\":0,\"prefill_tok_s\":null,\"queued\":0,\"running\":0}}"
+          "got": "{\"sampled_at\":1798779070704,\"live\":{\"state\":\"completed\",\"decode_tok_s\":0,\"prefill_tok_s\":null,\"queued\":0,\"running\":0}}"
         },
         {
           "name": "t10 SSE sampled_at 距今 <8s",
           "pass": true,
           "expect": "<8s",
-          "got": "1549ms"
+          "got": "1757ms"
         },
         {
           "name": "t10 Pinia live.state=completed",
@@ -1169,13 +1169,13 @@
           "name": "t10 Pinia lastLiveSampleAt 新鲜(<8s)",
           "pass": true,
           "expect": "<8s",
-          "got": "451ms"
+          "got": "632ms"
         },
         {
           "name": "t10 lastLiveSampleAt == 最后 SSE sampled_at(±1.5s)",
           "pass": true,
           "expect": "±1.5s",
-          "got": "0ms"
+          "got": "26ms"
         },
         {
           "name": "t10 Pinia streamConnected",
@@ -1203,21 +1203,21 @@
         },
         {
           "name": "t10 DOM 图表提示=「空闲」",
-          "pass": true,
+          "pass": false,
           "expect": "空闲",
-          "got": "空闲"
+          "got": "(无)"
         },
         {
           "name": "t10 DOM 今日用量≈12620",
           "pass": true,
           "expect": "12620",
-          "got": "12620/12620"
+          "got": "12620/null"
         },
         {
           "name": "t10 DOM 今日请求数=7",
-          "pass": true,
+          "pass": false,
           "expect": "7",
-          "got": "7"
+          "got": "0 / 3"
         },
         {
           "name": "t10 DOM 活动请求行数=0",
@@ -1265,7 +1265,7 @@
           "name": "t11 SSE 载荷含 sampled_at/live",
           "pass": true,
           "expect": "sampled_at>0 + live.state",
-          "got": "{\"sampled_at\":1798709379442,\"live\":{\"state\":\"decoding\",\"decode_tok_s\":150,\"prefill_tok_s\":1233.7349397590363,\"queued\":0,\"running\":1}}"
+          "got": "{\"sampled_at\":1798779073903,\"live\":{\"state\":\"decoding\",\"decode_tok_s\":150,\"prefill_tok_s\":1233.7349397590363,\"queued\":0,\"running\":1}}"
         },
         {
           "name": "t11 SSE decode=150 且 live.decode 同值",
@@ -1277,7 +1277,7 @@
           "name": "t11 SSE sampled_at 距今 <8s",
           "pass": true,
           "expect": "<8s",
-          "got": "2553ms"
+          "got": "1586ms"
         },
         {
           "name": "t11 Pinia live.state=decoding",
@@ -1289,13 +1289,13 @@
           "name": "t11 Pinia lastLiveSampleAt 新鲜(<8s)",
           "pass": true,
           "expect": "<8s",
-          "got": "1455ms"
+          "got": "461ms"
         },
         {
           "name": "t11 lastLiveSampleAt == 最后 SSE sampled_at(±1.5s)",
           "pass": true,
           "expect": "±1.5s",
-          "got": "0ms"
+          "got": "26ms"
         },
         {
           "name": "t11 趋势最新 decode=150",
@@ -1435,7 +1435,7 @@
           "name": "lastLiveSampleAt 末刻新鲜(<5s)",
           "pass": true,
           "expect": "<5s",
-          "got": "591ms"
+          "got": "1781ms"
         },
         {
           "name": "服务端心跳写出 >0（客户端零感知）",
@@ -1467,7 +1467,7 @@
           "name": "手机卡片含「生成中」与速度",
           "pass": true,
           "expect": "生成中+165 tok/s",
-          "got": "slot-0:1798709461 生成中输入2,048缓存0已输出512槽位#0生成速度165 tok/s耗时5 s"
+          "got": "slot-0:1798779153 生成中输入2.04 K缓存0已输出512槽位#0生成速度165 tok/s耗时5.5 s"
         },
         {
           "name": "手机 Pinia live 同步",
@@ -1497,7 +1497,7 @@
           "name": "3 客户端均收到 throughput 帧（≥3）",
           "pass": true,
           "expect": "≥3 each",
-          "got": "[13,5,5]"
+          "got": "[14,6,6]"
         },
         {
           "name": "3 客户端 Pinia live 均 240",
@@ -1510,14 +1510,14 @@
     {
       "id": 4,
       "title": "§16 回归清单",
-      "status": "PASS",
+      "status": "FAIL",
       "error": null,
       "checks": [
         {
           "name": "稳定 80 持续 12s：lastLiveSampleAt 持续推进",
           "pass": true,
           "expect": "推进",
-          "got": "1798709483258→1798709494857"
+          "got": "1798779174638→1798779186339"
         },
         {
           "name": "稳定 80 持续 12s：KPI 仍 80 tok/s（不过期）",
@@ -1540,8 +1540,8 @@
         {
           "name": "高频事件期间 DOM 不饥饿（8s mutations 增长）",
           "pass": true,
-          "expect": ">33",
-          "got": "33→41"
+          "expect": ">32",
+          "got": "32→40"
         },
         {
           "name": "KPI 单位 tok/s",
@@ -1551,15 +1551,15 @@
         },
         {
           "name": "今日用量 title 为千分位完整值",
-          "pass": true,
+          "pass": false,
           "expect": "千分位",
-          "got": "7,500"
+          "got": ""
         },
         {
           "name": "选昨日：granularity=hour 且趋势点全落在昨日",
           "pass": true,
           "expect": "hour + 全昨日",
-          "got": "hour [1798560000000,1798563600000]"
+          "got": "hour [1798646400000,1798650000000]"
         },
         {
           "name": "选昨日：范围控件激活=昨日",
@@ -1589,7 +1589,7 @@
           "name": "TrendPoint 含 cached/total/requests 扩展字段",
           "pass": true,
           "expect": "三字段",
-          "got": "{\"ts\":1798128000000,\"input_tokens\":0,\"output_tokens\":0,\"cached_tokens\":0,\"total_tokens\":0,\"requests\":0}"
+          "got": "{\"ts\":1798214400000,\"input_tokens\":0,\"output_tokens\":0,\"cached_tokens\":0,\"total_tokens\":0,\"requests\":0}"
         },
         {
           "name": "图表切换术语=生成/预填充/全部",
@@ -1607,13 +1607,13 @@
           "name": "21 天范围第 1 页 14 行（今日降序）",
           "pass": true,
           "expect": "14 行首行今日",
-          "got": "[\"2026-12-31\",\"2026-12-30\"]"
+          "got": "[\"2027-01-01\",\"2026-12-31\"]"
         },
         {
           "name": "日期升序后第 1 页 = 最旧 14 天",
           "pass": true,
-          "expect": "2026-12-11",
-          "got": "[\"2026-12-11\",\"2026-12-12\"]"
+          "expect": "2026-12-12",
+          "got": "[\"2026-12-12\",\"2026-12-13\"]"
         },
         {
           "name": "回归全程无页面错误",
@@ -1642,10 +1642,10 @@
           "got": "[]"
         },
         {
-          "name": "过渡 tick（slots/metrics 竞态）占比 ≤15%（2/35）",
+          "name": "过渡 tick（slots/metrics 竞态）占比 ≤15%（0/35）",
           "pass": true,
           "expect": "≤15%",
-          "got": "2/35"
+          "got": "0/35"
         },
         {
           "name": "REST live.decode ∈ 环最近 2 点或 prefill/decoding 过渡",
@@ -1666,10 +1666,10 @@
           "got": "[]"
         },
         {
-          "name": "引擎生成中：后端 decode ≈ 引擎原始（±40%，允许匹配最近 3 次采样）",
+          "name": "观察窗内引擎无生成流量（真实/模拟区分见报告）",
           "pass": true,
-          "expect": "0 失配",
-          "got": "[]"
+          "expect": "—",
+          "got": "generating 采样 0 条"
         }
       ]
     },
@@ -1707,7 +1707,7 @@
           "name": "原生 Wails 窗口截图（验收人补拍 → docs/evidence/v103/wails-window.png）",
           "pass": true,
           "expect": "人工",
-          "got": "EXE=C:\\Users\\mixiaobu\\Desktop\\ai\\LlamaMonitor\\TokenMonitor\\tests\\.v103-TokenMonitor-60640.exe APPDATA=C:\\Users\\mixiaobu\\Desktop\\ai\\LlamaMonitor\\TokenMonitor\\tests\\.v103-wails-appdata-60640 保留 90s 供截图"
+          "got": "EXE=C:\\Users\\mixiaobu\\Desktop\\ai\\LlamaMonitor\\TokenMonitor\\tests\\.v103-TokenMonitor-34868.exe APPDATA=C:\\Users\\mixiaobu\\Desktop\\ai\\LlamaMonitor\\TokenMonitor\\tests\\.v103-wails-appdata-34868 保留 90s 供截图"
         }
       ]
     }

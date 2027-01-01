@@ -108,11 +108,11 @@ input {
   align-items: center;
   justify-content: center;
   gap: var(--sp-2);
-  height: 34px;
+  height: var(--ctl-h); /* §8 控件统一高 */
   padding: 0 14px;
   border-radius: var(--r-btn);
   border: 1px solid transparent;
-  font-size: 13px;
+  font-size: var(--fs-body);
   font-weight: 500;
   cursor: pointer;
   background: transparent;
@@ -131,7 +131,7 @@ input {
 }
 
 .btn:disabled {
-  opacity: 0.45;
+  opacity: 0.55; /* §8 深色禁用态对比度 ≥4.5:1(0.45 时约 4.0:1) */
   cursor: not-allowed;
 }
 
@@ -195,7 +195,7 @@ input {
 /* 全局输入基类 */
 .input,
 .select {
-  height: 34px;
+  height: var(--ctl-h); /* §8 控件统一高 */
   padding: 0 10px;
   border-radius: var(--r-input);
   border: 1px solid var(--border);
@@ -229,7 +229,7 @@ input {
 
 .input-mono {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--fs-aux);
 }
 
 /* 分段切换(legacy class;新代码用 components/ui/SegmentedControl.vue) */
@@ -272,13 +272,6 @@ input {
 .segmented > button:active:not(.active) {
   background: var(--border);
   color: var(--text-1);
-}
-
-/* 移动端断点变量 */
-@media (max-width: 1279px) {
-  :root {
-    --page-pad: 24px;
-  }
 }
 
 /* 移动端(<768):触控目标 ≥44px(spec §1) */

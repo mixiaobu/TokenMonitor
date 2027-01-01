@@ -36,7 +36,8 @@ const affectedText = computed(() => {
     case 'estimated_time':
       return '今日统计按时间估算(无完整明细背书),数值为估算值'
     case 'unknown':
-      return "通道A未覆盖今日窗口,无法背书完整性,数值以通道B明细为准"
+      // 内部「通道A未覆盖」的用户可见表述(契约 §4 禁内部词):以请求明细为准
+      return '今日窗口无累计统计背书,无法确认完整性,数值以请求明细为准'
     default:
       return '—'
   }

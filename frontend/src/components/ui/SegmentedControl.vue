@@ -79,13 +79,13 @@ function select(value: string | number) {
   min-width: 0;
 }
 .seg-item {
-  height: 30px; /* 桌面 28–32(spec §3) */
+  height: 28px; /* 分段整体高 = 28 + 2×2px 内边距 = --ctl-h(§8 控件统一高) */
   padding: 0 12px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--r-input);
   background: transparent;
   color: var(--text-2);
-  font-size: 12.5px;
+  font-size: var(--fs-aux);
   font-weight: 500;
   cursor: pointer;
   transition:

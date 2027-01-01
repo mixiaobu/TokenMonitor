@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 页头:
-// 桌面渲染 20px 标题(--fs-title/600)+ 可选副标题(12px text-3);默认插槽为右侧操作区。
+// 桌面渲染 21px 标题(--title-page/600)+ 可选副标题(--fs-aux text-3);默认插槽为右侧操作区。
 // 移动(<768,useMobile):不渲染 h1(移动顶栏已承载页名,spec §2 禁止重复大标题),
 // 仅在有副标题时渲染 13px(--fs-aux)副标题行。视图不得自行渲染移动大标题。
 import { useMobile } from '@/composables/useMobile'
@@ -44,7 +44,7 @@ function headerClass(): string {
   margin-bottom: var(--sp-3);
 }
 .title {
-  font-size: var(--fs-title);
+  font-size: var(--title-page); /* §8 页面标题 21px */
   font-weight: 600;
   color: var(--text-1);
   line-height: 1.3;

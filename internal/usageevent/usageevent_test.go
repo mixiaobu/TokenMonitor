@@ -293,3 +293,46 @@ func TestConcurrentEmitKeepsBroadcastOrder(t *testing.T) {
 		t.Errorf("revision 范围 = [%d, %d], want [1, %d]", l.revs[0], l.revs[len(l.revs)-1], total)
 	}
 }
+
+// TestTodaySinkAdoptsEventToday：接线 todaySink 后，携带 today 的发布
+// 同步采纳快照（契约 §6：托盘零 DB 的提交侧更新源）。today=nil 的发布
+// 不触碰 sink（不可得 ≠ 0）。
+func TestTodaySinkAdoptsEventToday(t *testing.T) {
+	n := NewNotifier()
+	var got []model.TodayStats
+	n.SetTodaySink(func(s model.TodayStats) { got = append(got, s) })
+	l := &recordingListener{}
+	n.SetListener(l)
+
+	n.Emit(UsageUpdatedFields{Today: &model.TodayStats{TotalTokens: 100, RequestCount: 2}})
+	n.Emit(UsageUpdatedFields{}) // today=nil：不可得，不覆盖缓存
+	if len(got) != 1 {
+		t.Fatalf("sink 采纳次数 = %d, want 1（today=nil 不得触碰 sink）", len(got))
+	}
+	if got[0].TotalTokens != 100 || got[0].RequestCount != 2 {
+		t.Errorf("sink 采纳值 = %+v, want TotalTokens=100 RequestCount=2", got[0])
+	}
+}
+
+// TestTodaySinkWorksWithoutListener：快照缓存更新不依赖 SSE 监听器——
+// 未接 listener 时 Emit 仍采纳 sink（缓存推进与客户端数量无关），
+// 且 revision 保持空操作语义。
+func TestTodaySinkWorksWithoutListener(t *testing.T) {
+	n := NewNotifier()
+	var got []model.TodayStats
+	n.SetTodaySink(func(s model.TodayStats) { got = append(got, s) })
+
+	n.Emit(UsageUpdatedFields{Today: &model.TodayStats{TotalTokens: 7}})
+	if len(got) != 1 || got[0].TotalTokens != 7 {
+		t.Fatalf("无监听器时 sink = %+v, want 采纳 TotalTokens=7", got)
+	}
+	if rev := n.CurrentRevision(); rev != 0 {
+		t.Errorf("无监听器时 CurrentRevision = %d, want 0（revision 语义不变）", rev)
+	}
+	// 解除 sink 接线后恢复空操作。
+	n.SetTodaySink(nil)
+	n.Emit(UsageUpdatedFields{Today: &model.TodayStats{TotalTokens: 8}})
+	if len(got) != 1 {
+		t.Errorf("解除接线后 sink 采纳次数 = %d, want 1", len(got))
+	}
+}

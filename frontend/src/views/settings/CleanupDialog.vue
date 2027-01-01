@@ -335,7 +335,7 @@ const keepsSummaryText = computed(() =>
   padding: var(--sp-4) var(--sp-4) 0;
 }
 .dialog-title {
-  font-size: var(--fs-section);
+  font-size: var(--title-module);
   font-weight: 600;
   color: var(--text-1);
 }

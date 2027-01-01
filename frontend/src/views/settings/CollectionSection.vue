@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// 数据采集分区:采集间隔以秒为主显示(0.5/1/2/3/5/10 秒预设分段 + 自定义输入);
-// 后端存毫秒(250–60000)。保存走全页统一操作条;校验错误内联(间隔 250–60000ms /
-// 保留天数 1–3650 天)。槽位采集间隔控件与引擎/硬件间隔一致。
+// 数据采集分区(v1.0.5 契约 §9):采集间隔以秒为主显示,紧凑下拉选择框
+// (0.5/1/2/3/5/10 秒预设 + 自定义;自定义时旁侧出现秒输入框,移动端不挤行)。
+// 后端存毫秒(250–60000);保存走全页统一操作条;校验错误内联。
+// 数据保留行内单位(输入框旁「天」),不再单独辅助说明行。
 import { computed, ref, watch } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
-import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import SettingRow from '@/components/settings/SettingRow.vue'
 import { collectionDraft, errors } from './draft'
 
@@ -13,19 +13,14 @@ defineProps<{ disabled: boolean }>()
 const INTERVAL_PRESETS = [0.5, 1, 2, 3, 5, 10] as const
 const CUSTOM = 'custom'
 
-const segOptions = computed(() => [
-  ...INTERVAL_PRESETS.map((s) => ({ label: `${s} 秒`, value: s })),
-  { label: '自定义', value: CUSTOM },
-])
-
-/** 当前 ms 对应的分段选中值;非预设值 → 自定义。 */
-function segValue(ms: number): string | number {
+/** 当前 ms 对应的预设选中值;非预设值 → 自定义。 */
+function presetValue(ms: number): string | number {
   const sec = ms / 1000
   return (INTERVAL_PRESETS as readonly number[]).includes(sec) ? sec : CUSTOM
 }
 
 function isCustom(ms: number): boolean {
-  return segValue(ms) === CUSTOM
+  return presetValue(ms) === CUSTOM
 }
 
 /** 秒文本格式化:去掉多余尾零(5000 → "5",750 → "0.75")。 */
@@ -36,7 +31,7 @@ function formatSec(ms: number): string {
 // --- 引擎采集间隔 ---------------------------------------------------------
 const engineCustomText = ref('')
 
-/** 自定义输入可见:用户点了「自定义」,或当前值非预设(服务端回写)。 */
+/** 自定义输入可见:用户选了「自定义」,或当前值非预设(服务端回写)。 */
 const engineShowCustom = computed(
   () => collectionDraft.value.engineCustom || isCustom(collectionDraft.value.engineIntervalMs),
 )
@@ -48,7 +43,8 @@ watch(engineShowCustom, (show) => {
   }
 })
 
-function onEngineSeg(v: string | number): void {
+function onEngineSelect(e: Event): void {
+  const v = (e.currentTarget as HTMLSelectElement).value
   if (v === CUSTOM) {
     collectionDraft.value.engineCustom = true
     engineCustomText.value = formatSec(collectionDraft.value.engineIntervalMs)
@@ -83,7 +79,8 @@ watch(hardwareShowCustom, (show) => {
   }
 })
 
-function onHardwareSeg(v: string | number): void {
+function onHardwareSelect(e: Event): void {
+  const v = (e.currentTarget as HTMLSelectElement).value
   if (v === CUSTOM) {
     collectionDraft.value.hardwareCustom = true
     hardwareCustomText.value = formatSec(collectionDraft.value.hardwareIntervalMs)
@@ -93,6 +90,7 @@ function onHardwareSeg(v: string | number): void {
   collectionDraft.value.hardwareIntervalMs = Math.round(Number(v) * 1000)
 }
 
+// 受控写法说明同引擎间隔(见 onEngineCustomInput 注释)
 function onHardwareCustomInput(e: Event): void {
   const el = e.currentTarget as HTMLInputElement
   hardwareCustomText.value = el.value
@@ -115,7 +113,8 @@ watch(slotsShowCustom, (show) => {
   }
 })
 
-function onSlotsSeg(v: string | number): void {
+function onSlotsSelect(e: Event): void {
+  const v = (e.currentTarget as HTMLSelectElement).value
   if (v === CUSTOM) {
     collectionDraft.value.slotsCustom = true
     slotsCustomText.value = formatSec(collectionDraft.value.slotsIntervalMs)
@@ -135,7 +134,7 @@ function onSlotsCustomInput(e: Event): void {
   if (!Number.isNaN(n)) collectionDraft.value.slotsIntervalMs = Math.round(n * 1000)
 }
 
-// --- 保留天数(数字输入,120–160px) ---------------------------------------
+// --- 保留天数(数字输入 + 行内单位「天」) ----------------------------------
 const requestRetentionText = computed({
   get: () => String(collectionDraft.value.requestRetentionDays),
   set: (v: string) => {
@@ -154,15 +153,18 @@ const historyRetentionText = computed({
 
 <template>
   <Panel title="数据采集">
-    <SettingRow label="引擎采集间隔" hint="轮询引擎用量数据的间隔" :error="errors.engineInterval" width="wide">
+    <SettingRow label="引擎采集间隔" :error="errors.engineInterval" width="auto">
       <div class="interval-control">
-        <SegmentedControl
-          :options="segOptions"
-          :model-value="engineShowCustom ? CUSTOM : segValue(collectionDraft.engineIntervalMs)"
-          :aria-label="`引擎采集间隔`"
-          :block="false"
-          @update:model-value="onEngineSeg"
-        />
+        <select
+          class="select interval-select"
+          :value="engineShowCustom ? CUSTOM : presetValue(collectionDraft.engineIntervalMs)"
+          aria-label="引擎采集间隔"
+          :disabled="disabled"
+          @change="onEngineSelect"
+        >
+          <option v-for="s in INTERVAL_PRESETS" :key="s" :value="s">{{ s }} 秒</option>
+          <option :value="CUSTOM">自定义</option>
+        </select>
         <input
           v-if="engineShowCustom"
           :value="engineCustomText"
@@ -179,15 +181,18 @@ const historyRetentionText = computed({
       </div>
     </SettingRow>
 
-    <SettingRow label="硬件采集间隔" hint="CPU/内存/显卡采样间隔" :error="errors.hardwareInterval" width="wide">
+    <SettingRow label="硬件采集间隔" :error="errors.hardwareInterval" width="auto">
       <div class="interval-control">
-        <SegmentedControl
-          :options="segOptions"
-          :model-value="hardwareShowCustom ? CUSTOM : segValue(collectionDraft.hardwareIntervalMs)"
-          :aria-label="`硬件采集间隔`"
-          :block="false"
-          @update:model-value="onHardwareSeg"
-        />
+        <select
+          class="select interval-select"
+          :value="hardwareShowCustom ? CUSTOM : presetValue(collectionDraft.hardwareIntervalMs)"
+          aria-label="硬件采集间隔"
+          :disabled="disabled"
+          @change="onHardwareSelect"
+        >
+          <option v-for="s in INTERVAL_PRESETS" :key="s" :value="s">{{ s }} 秒</option>
+          <option :value="CUSTOM">自定义</option>
+        </select>
         <input
           v-if="hardwareShowCustom"
           :value="hardwareCustomText"
@@ -204,15 +209,18 @@ const historyRetentionText = computed({
       </div>
     </SettingRow>
 
-    <SettingRow label="槽位采集间隔" hint="推理槽位明细的轮询间隔" :error="errors.slotsInterval" width="wide">
+    <SettingRow label="槽位采集间隔" :error="errors.slotsInterval" width="auto">
       <div class="interval-control">
-        <SegmentedControl
-          :options="segOptions"
-          :model-value="slotsShowCustom ? CUSTOM : segValue(collectionDraft.slotsIntervalMs)"
-          :aria-label="`槽位采集间隔`"
-          :block="false"
-          @update:model-value="onSlotsSeg"
-        />
+        <select
+          class="select interval-select"
+          :value="slotsShowCustom ? CUSTOM : presetValue(collectionDraft.slotsIntervalMs)"
+          aria-label="槽位采集间隔"
+          :disabled="disabled"
+          @change="onSlotsSelect"
+        >
+          <option v-for="s in INTERVAL_PRESETS" :key="s" :value="s">{{ s }} 秒</option>
+          <option :value="CUSTOM">自定义</option>
+        </select>
         <input
           v-if="slotsShowCustom"
           :value="slotsCustomText"
@@ -229,49 +237,69 @@ const historyRetentionText = computed({
       </div>
     </SettingRow>
 
-    <SettingRow label="请求记录保留天数" :error="errors.requestRetention" width="narrow">
-      <input
-        v-model="requestRetentionText"
-        class="input"
-        :class="{ 'input-error': errors.requestRetention }"
-        type="number"
-        min="1"
-        max="3650"
-        step="1"
-        :disabled="disabled"
-      />
+    <SettingRow label="请求记录保留" :error="errors.requestRetention" width="narrow">
+      <div class="retention-control">
+        <input
+          v-model="requestRetentionText"
+          class="input"
+          :class="{ 'input-error': errors.requestRetention }"
+          type="number"
+          min="1"
+          max="3650"
+          step="1"
+          :disabled="disabled"
+        />
+        <span class="retention-unit">天</span>
+      </div>
     </SettingRow>
 
-    <SettingRow label="历史统计保留天数" :error="errors.historyRetention" width="narrow">
-      <input
-        v-model="historyRetentionText"
-        class="input"
-        :class="{ 'input-error': errors.historyRetention }"
-        type="number"
-        min="1"
-        max="3650"
-        step="1"
-        :disabled="disabled"
-      />
+    <SettingRow label="历史统计保留" :error="errors.historyRetention" width="narrow">
+      <div class="retention-control">
+        <input
+          v-model="historyRetentionText"
+          class="input"
+          :class="{ 'input-error': errors.historyRetention }"
+          type="number"
+          min="1"
+          max="3650"
+          step="1"
+          :disabled="disabled"
+        />
+        <span class="retention-unit">天</span>
+      </div>
     </SettingRow>
   </Panel>
 </template>
 
 <style scoped>
+/* 下拉 + 自定义输入同行:移动端(390px)合计约 230px,不挤到下一行。 */
 .interval-control {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  flex-wrap: wrap; /* 移动端分段+自定义输入可换行 */
   min-width: 0;
+}
+.interval-select {
+  width: 120px;
+  flex: none;
 }
 .interval-custom {
   width: 96px;
   flex: none;
 }
-@media (max-width: 767px) {
-  .interval-custom {
-    width: 100%;
-  }
+/* 数据保留:输入框 + 行内单位「天」。 */
+.retention-control {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.retention-control .input {
+  flex: 1;
+}
+.retention-unit {
+  flex: none;
+  font-size: var(--fs-body);
+  color: var(--text-2);
 }
 </style>

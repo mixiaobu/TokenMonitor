@@ -278,18 +278,28 @@ func TestLiveSimulationKeepsConsistency(t *testing.T) {
 		}
 	}
 
-	// §3.4: Today() reads through the same aggregate the API uses.
+	// §3.4: Today() 的 Token 字段走 request_log 聚合；平均生成速度走持久聚合
+	// （usage_hourly 口径，v1.0.5 契约 §7.3——与每日表 avg_decode_tok_s 同源：
+	// 分子为全部输出，分母为 Σdecode_ms；与 request_log 加权的分子
+	// 「仅有效解码样本行」存在本质口径差，不再直接对比）。
 	nowBounds := time.Now()
 	from, to := storage.TodayBounds(nowBounds)
 	agg, err := db.Aggregate(from, to)
 	if err != nil {
 		t.Fatalf("Aggregate: %v", err)
 	}
+	hAgg, herr := db.UsageHourlyAgg(nowBounds.Format("2006-01-02"), nowBounds.Format("2006-01-02"))
+	if herr != nil {
+		t.Fatalf("UsageHourlyAgg: %v", herr)
+	}
 	today := m.Today()
+	avgEq := (today.AvgDecodeTokS == nil && hAgg.WeightedAvgDecodeTokS() == nil) ||
+		(today.AvgDecodeTokS != nil && hAgg.WeightedAvgDecodeTokS() != nil &&
+			*today.AvgDecodeTokS == *hAgg.WeightedAvgDecodeTokS())
 	if today.TotalTokens != agg.TotalTokens || today.InputTokens != agg.InputTokens ||
 		today.OutputTokens != agg.OutputTokens || today.CachedTokens != agg.CachedTokens ||
-		today.RequestCount != agg.RequestCount || model.DerefF64(today.AvgDecodeTokS) != agg.AvgDecodeTokS() {
-		t.Errorf("§3.4 Today() %+v != aggregate %+v", today, agg)
+		today.RequestCount != agg.RequestCount || !avgEq {
+		t.Errorf("§3.4 Today() %+v != aggregate %+v / hourly avg %v", today, agg, hAgg.WeightedAvgDecodeTokS())
 	}
 
 	// §3.2: today's hour buckets sum to the same aggregate.
