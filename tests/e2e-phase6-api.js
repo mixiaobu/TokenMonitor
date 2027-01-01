@@ -93,6 +93,65 @@ async function pollUntil(fn, { timeout = 12000, interval = 500 } = {}) {
   return null;
 }
 
+// R3(契约 §5):端口占用测试不再硬编码 9193/9194——OS 分配空闲端口(bind 0)并
+// 排除保留端口,避免与遗留监听器/其他实例冲突(硬编码 9193 被占时 listen 直接
+// reject,整个脚本随之阵亡——首跑教训)。
+const RESERVED_PORTS = new Set([DEFAULT_PORT, 9192]);
+async function findFreePort() {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const p = await new Promise((res, rej) => {
+      const s = net.createServer();
+      s.once('error', rej);
+      s.listen(0, '127.0.0.1', () => { const n = s.address().port; s.close(() => res(n)); });
+    });
+    if (!RESERVED_PORTS.has(p)) return p;
+  }
+  throw new Error('findFreePort: no free port after 10 attempts');
+}
+
+// TCP 连接探测(用于 holder 就绪/释放确认)。
+async function tcpOpen(port, timeout = 1500) {
+  return new Promise((res) => {
+    const c = net.connect({ host: '127.0.0.1', port, timeout });
+    c.once('connect', () => { c.destroy(); res(true); });
+    c.once('error', () => { c.destroy(); res(false); });
+    c.once('timeout', () => { c.destroy(); res(false); });
+  });
+}
+
+// .NET 独占占用器就绪同步(R3):powershell 冷启动时间不定,轮询 connect 直到
+// 绑定确认;首次成功后再要求 2 次连续成功(settle)才认为稳定——替代固定
+// sleep 的盲目等待。返回 true/false。
+async function waitForDotNetHolder(proc, port, { timeoutMs = 30000, settle = 2 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let firstOk = false;
+  let consecutive = 0;
+  while (Date.now() < deadline) {
+    if (proc && proc.exitCode !== null) return false; // holder 进程已退出
+    const ok = await tcpOpen(port);
+    if (ok) {
+      consecutive++;
+      if (!firstOk) { firstOk = true; consecutive = 1; }
+      if (consecutive >= settle + 1) return true;
+    } else {
+      consecutive = 0;
+    }
+    await sleep(250);
+  }
+  return false;
+}
+
+// 端口释放等待(R3):holder 关闭/kill 后轮询直到 connect 失败(无监听)。
+// 返回 true=已释放。
+async function waitForPortFree(port, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!(await tcpOpen(port, 1000))) return true;
+    await sleep(300);
+  }
+  return false;
+}
+
 // 读取 config.json 的当前端口(应用可能漂移;文件是最后持久化值)
 function configPort() {
   try {
@@ -327,77 +386,98 @@ try {
   // B7a. 端口占用(Node 占用器,libuv 默认 SO_REUSEADDR)→ 契约 R2 §9 严格语义:
   //      Windows SO_REUSEADDR 占用器不阻止 Go bind → 200 + 热切换成功是正确
   //      行为(409 仅当新监听器真实 bind 失败,见 B7b 独占占用器)。
-  blocker = net.createServer(() => {});
-  await new Promise((res, rej) => { blocker.once('error', rej); blocker.listen(9193, '0.0.0.0', res); });
-  const pBusyNode = await put('/api/v1/settings', { network: { port: 9193 } });
-  const movedNode = await pollUntil(async () => (await get('/api/v1/health', { base: 'http://127.0.0.1:9193', timeout: 2000 })).status === 200, { timeout: 5000, interval: 400 });
-  const b7aOk = pBusyNode.status === 200 && movedNode && pBusyNode.json && pBusyNode.json.restart_required === false;
-  check('B.设置热更新', 'Node 占用(SO_REUSEADDR) 9193 → PUT port=9193 → 200 热切换成功(契约 R2 §9)', b7aOk, `${st(pBusyNode)} moved=${movedNode} note=${pBusyNode.json && pBusyNode.json.note}`);
-  if (movedNode) { BASE = 'http://127.0.0.1:9193'; expectedPort = 9193; }
-  blocker.close(); blocker = null;
+  // R3(契约 §5):动态端口(原硬编码 9193——被遗留监听器占用时 listen 直接
+  //      reject,整个脚本随之阵亡,首跑教训)。listen 回调 = 绑定确认;
+  //      释放 = 销毁 holder 持有的连接(keep-alive 滞留会令 close() 悬挂)+
+  //      回切后轮询端口真正空闲。
+  const P_NODE = await findFreePort();
+  RESERVED_PORTS.add(P_NODE);
+  const holderSockets = new Set();
+  blocker = net.createServer();
+  blocker.on('connection', (s) => { holderSockets.add(s); s.on('close', () => holderSockets.delete(s)); });
+  let nodeHolderUp = false;
+  try {
+    await new Promise((res, rej) => { blocker.once('error', rej); blocker.listen(P_NODE, '0.0.0.0', res); });
+    nodeHolderUp = blocker.listening;
+  } catch (e) {
+    check('B.设置热更新', `Node 占用器 bind ${P_NODE}(动态端口)`, false, String((e && e.message) || e));
+  }
+  if (nodeHolderUp) {
+    info('B.设置热更新', `Node 占用器绑定确认: ${blocker.address().port}(SO_REUSEADDR 通配,不阻止 Go bind)`, '');
+    const pBusyNode = await put('/api/v1/settings', { network: { port: P_NODE } });
+    const movedNode = await pollUntil(async () => (await get('/api/v1/health', { base: `http://127.0.0.1:${P_NODE}`, timeout: 2000 })).status === 200, { timeout: 5000, interval: 400 });
+    const b7aOk = pBusyNode.status === 200 && movedNode && pBusyNode.json && pBusyNode.json.restart_required === false;
+    check('B.设置热更新', `Node 占用(SO_REUSEADDR) ${P_NODE} → PUT port=${P_NODE} → 200 热切换成功(契约 R2 §9)`, b7aOk, `${st(pBusyNode)} moved=${movedNode} note=${pBusyNode.json && pBusyNode.json.note}`);
+    if (movedNode) { BASE = `http://127.0.0.1:${P_NODE}`; expectedPort = P_NODE; }
+    for (const s of holderSockets) { try { s.destroy(); } catch { /* already closed */ } }
+    holderSockets.clear();
+    try { blocker.close(); } catch { /* noop */ }
+    blocker = null;
+  }
   await sleep(300);
-  // 回到 9191(若 B7a 切走了)
+  // 回到原端口(若 B7a 切走了)
   if (expectedPort !== orig.network.port) {
     const pB = await put('/api/v1/settings', { network: { port: orig.network.port } });
     const okB = await pollUntil(async () => (await get('/api/v1/health', { base: `http://127.0.0.1:${orig.network.port}`, timeout: 2000 })).status === 200, { timeout: 8000, interval: 400 });
     if (okB) { BASE = `http://127.0.0.1:${orig.network.port}`; expectedPort = orig.network.port; }
     else { const fb = await probeBase(); if (fb) { BASE = fb; } info('B.设置热更新', 'B7a 后回切轮询超时,用探测结果', fb || '无'); }
   }
+  // 可靠释放确认:holder 关闭 + 应用回切后,P_NODE 应无任何监听
+  const pNodeFreed = nodeHolderUp ? await waitForPortFree(P_NODE, 6000) : true;
+  info('B.设置热更新', `B7a 端口 ${P_NODE} 释放确认`, pNodeFreed ? 'released' : '6s 后仍在监听(close 悬挂?)');
 
   // B7b. 端口占用(.NET TcpListener,Loopback + ExclusiveAddressUse=true →
   //      SO_EXCLUSIVEADDRUSE)→ 真实 socket 级验证 409 路径。契约 R2 §9:409 =
   //      新监听器真实 bind 失败;Windows 上独占标志只挡**同一端点**——通配
   //      0.0.0.0 持有者不阻止 127.0.0.1 绑定(2027-01-01 tmp/bindprobe 实测)。
-  //      端口用 9194(独立于 B7a 的 9193):B7a 的 Node 通配持有者 close() 会因
-  //      keep-alive 连接滞留,无 REUSEADDR 的 .NET 特定地址绑定在同端口上会
-  //      静默失败,就绪探测又被滞留的通配持有者欺骗(实测根因)。
+  //      R3(契约 §5):动态端口(原硬编码 9194)。与 B7a 必须不同端口的理由
+  //      不变:B7a 的 Node 通配持有者 close() 会因 keep-alive 连接滞留,无
+  //      REUSEADDR 的 .NET 特定地址绑定在同端口上会静默失败,就绪探测又被
+  //      滞留的通配持有者欺骗(实测根因)——动态分配天然保证独立。
+  //      holder 生命周期 = stdin 阻塞(kill 即结束,不再有 120s 时限炸弹);
+  //      就绪同步 = 绑定确认(connect 成功)+ 连续 2 次 settle,替代固定 sleep。
+  const P_DOTNET = await findFreePort();
+  RESERVED_PORTS.add(P_DOTNET);
   const psScript = [
-    '$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 9194)',
+    '$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, ' + P_DOTNET + ')',
     '$l.IPProperties.ExclusiveAddressUse = $true',
     '$l.Start()',
-    'Start-Sleep -Seconds 120',
+    '[Console]::In.ReadLine() | Out-Null',
     '$l.Stop()',
   ].join('; ');
   try {
-    dotNetBlocker = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { stdio: 'ignore' });
-    const ready = await pollUntil(async () => {
-      const ok = await new Promise(res => {
-        const c = net.connect({ host: '127.0.0.1', port: 9194, timeout: 1000 });
-        c.once('connect', () => { c.destroy(); res(true); });
-        c.once('error', () => { c.destroy(); res(false); });
-        c.once('timeout', () => { c.destroy(); res(false); });
-      });
-      return ok ? true : null;
-    }, { timeout: 20000, interval: 500 });
+    dotNetBlocker = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { stdio: ['pipe', 'ignore', 'ignore'] });
+    const ready = await waitForDotNetHolder(dotNetBlocker, P_DOTNET, { timeoutMs: 30000 });
     if (!ready) {
-      info('B.设置热更新', '.NET 独占占用器 20s 未就绪(powershell 冷启动?),跳过 409 真实验证', '');
+      info('B.设置热更新', '.NET 独占占用器 30s 未就绪(powershell 冷启动/提前退出?),跳过 409 真实验证', '');
     } else {
-      await sleep(500); // 让占用器稳定后再 PUT
-      const pBusy = await put('/api/v1/settings', { network: { port: 9194 } });
+      const pBusy = await put('/api/v1/settings', { network: { port: P_DOTNET } });
       if (pBusy.status === 409 && pBusy.json && pBusy.json.error && pBusy.json.error.code === 'port_in_use') {
-        check('B.设置热更新', '.NET 独占占用 9194 → PUT port=9194 → 409 port_in_use', true, emsg(pBusy));
+        check('B.设置热更新', `.NET 独占占用 ${P_DOTNET} → PUT port=${P_DOTNET} → 409 port_in_use`, true, emsg(pBusy));
         const stillAlive = await get('/api/v1/health');
         const gPort = await get('/api/v1/settings');
         check('B.设置热更新', '409 后原监听仍在 + 配置已回滚(port 仍为原值)', stillAlive.status === 200 && gPort.json && gPort.json.settings.network.port === orig.network.port, `${st(stillAlive)} port=${gPort.json && gPort.json.settings ? gPort.json.settings.network.port : '?'}`);
       } else {
         // 严格语义(R2 §9):独占持有者下应当 409;moved 即违规(不放宽)。
-        check('B.设置热更新', '.NET 独占占用 9194 → PUT port=9194 → 409 port_in_use', false, `${st(pBusy)} note=${pBusy.json && pBusy.json.note}(独占持有者未阻止 bind?)`);
-        const moved = await pollUntil(async () => (await get('/api/v1/health', { base: 'http://127.0.0.1:9194', timeout: 2000 })).status === 200, { timeout: 5000, interval: 400 });
-        if (moved) { BASE = 'http://127.0.0.1:9194'; expectedPort = 9194; }
+        check('B.设置热更新', `.NET 独占占用 ${P_DOTNET} → PUT port=${P_DOTNET} → 409 port_in_use`, false, `${st(pBusy)} note=${pBusy.json && pBusy.json.note}(独占持有者未阻止 bind?)`);
+        const moved = await pollUntil(async () => (await get('/api/v1/health', { base: `http://127.0.0.1:${P_DOTNET}`, timeout: 2000 })).status === 200, { timeout: 5000, interval: 400 });
+        if (moved) { BASE = `http://127.0.0.1:${P_DOTNET}`; expectedPort = P_DOTNET; }
       }
     }
   } catch (e) {
     info('B.设置热更新', '.NET 占用器 spawn 失败,跳过', String(e && e.message || e));
   }
   if (dotNetBlocker) { try { dotNetBlocker.kill(); } catch { } dotNetBlocker = null; }
-  await sleep(300);
-  // 回到原端口
+  // 回到原端口(先回切再等释放:409 违规场景下应用还占着 P_DOTNET)
   if (expectedPort !== orig.network.port) {
     const pB2 = await put('/api/v1/settings', { network: { port: orig.network.port } });
     const okB2 = await pollUntil(async () => (await get('/api/v1/health', { base: `http://127.0.0.1:${orig.network.port}`, timeout: 2000 })).status === 200, { timeout: 8000, interval: 400 });
     if (okB2) { BASE = `http://127.0.0.1:${orig.network.port}`; expectedPort = orig.network.port; }
     else { const fb = await probeBase(); if (fb) BASE = fb; info('B.设置热更新', 'B7b 后回切轮询超时,用探测结果', fb || '无'); }
   }
+  // 可靠释放确认:kill 后 P_DOTNET 应无任何监听
+  const pDotNetFreed = await waitForPortFree(P_DOTNET, 8000);
+  info('B.设置热更新', `B7b 端口 ${P_DOTNET} 释放确认`, pDotNetFreed ? 'released' : '8s 后仍在监听');
 
   // ============ C. 用量筛选与日期校验 ============
   for (const range of ['today', 'yesterday', '7d', '30d']) {

@@ -148,7 +148,6 @@ watch(query, reloadAll)
 const usageStatus = ref<UsageStatusResponse | null>(null)
 const statusLoading = ref(false)
 const statusUnavailable = ref(false)
-const statusUnavailableText = ref<string | undefined>(undefined)
 /** 当前 status 响应反映的今日完整性(事件 completeness 与之不同才重取 status,契约 §6)。 */
 let statusCompleteness: UsageCompleteness | undefined = undefined
 
@@ -162,15 +161,10 @@ async function loadStatus(): Promise<void> {
     usageStatus.value = res
     statusCompleteness = res.completeness
     statusUnavailable.value = false
-    statusUnavailableText.value = undefined
-  } catch (e) {
+  } catch {
     if (my !== statusSeq || viewDisposed) return
     usageStatus.value = null
     statusUnavailable.value = true
-    statusUnavailableText.value =
-      e instanceof ApiError && e.status === 404
-        ? undefined
-        : `缺口明细加载失败:${e instanceof ApiError ? e.message : '网络请求失败'}`
   } finally {
     if (my === statusSeq && !viewDisposed) statusLoading.value = false
   }

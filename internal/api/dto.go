@@ -90,9 +90,9 @@ type overviewResponse struct {
 	Today          model.TodayStats   `json:"today"`
 	Live           model.LiveState    `json:"live"`
 	UsageStartedAt int64              `json:"usage_started_at"`
-	// —— low-interference "部分统计" marker support ——
+	// —— low-interference "统计不完整" marker support ——
 	// UsageCompleteness: today's accounting state (complete|partial|empty|
-	// unknown); the UI shows the 部分统计 badge unless complete/empty.
+	// unknown); the UI shows the 统计不完整 badge unless complete/empty.
 	UsageCompleteness string `json:"usage_completeness"`
 	// TodayGaps: today's usage_gaps rows (empty array when none) — the badge
 	// popover lists them as 缺口时间 without a second request.

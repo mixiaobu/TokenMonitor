@@ -283,9 +283,9 @@ const SEQ_STEPS = [
   { step: 't3', desc: '生成 120', ring: 120, liveState: 'decoding', liveDecode: 120, kpi: '120 tok/s', sub: '', rows: 1, rowPhase: '生成中', rowSpeed: '120 tok/s', online: true },
   { step: 't4', desc: '生成 165', ring: 165, liveState: 'decoding', liveDecode: 165, kpi: '165 tok/s', sub: '', rows: 1, rowPhase: '生成中', rowSpeed: '165 tok/s', online: true, shot: 'overview-decoding-165' },
   { step: 't5', desc: '生成 130', ring: 130, liveState: 'decoding', liveDecode: 130, kpi: '130 tok/s', sub: '', rows: 1, rowPhase: '生成中', rowSpeed: '130 tok/s', online: true },
-  // 活跃请求格（TodaySummary 第 5 格，v1.0.5 R2 §8 术语）：原始整数「running / slots」
-  // + title 披露；模型信息区不再重复展示（去重断言 concurrencyDedup）。
-  { step: 't6', desc: '双并发总 240', ring: 240, liveState: 'decoding', liveDecode: 240, kpi: '240 tok/s', sub: '', rows: 2, online: true, concurrencyValue: '2 / 3', concurrencyTitle: '活跃请求 2 / 槽位 3', concurrencyDedup: true },
+  // 并发请求格（TodaySummary 第 5 格，v1.0.5 R3 §4 术语「并发请求」）：原始整数
+  // 「running / slots」+ title 披露；模型信息区不再重复展示（去重断言 concurrencyDedup）。
+  { step: 't6', desc: '双并发总 240', ring: 240, liveState: 'decoding', liveDecode: 240, kpi: '240 tok/s', sub: '', rows: 2, online: true, concurrencyValue: '2 / 3', concurrencyTitle: '并发请求 2 / 槽位 3', concurrencyDedup: true },
   { step: 't7', desc: '一请求结束剩 110', ring: 110, liveState: 'decoding', liveDecode: 110, kpi: '110 tok/s', sub: '', rows: 1, rowPhase: '生成中', rowSpeed: '110 tok/s', online: true },
   { step: 't8', desc: '全完成 0', ring: null, liveState: 'completed', liveDecode: 0, kpi: '0 tok/s', sub: '空闲', rows: 0, online: true, todayTotal: SEED_TOTAL + 2560 + 2560, reqCount: '7', chartNotice: '' },
   // t9 说明：store.live 离线时保留最后值（无 throughput 帧可写），KPI 由 engineOnline
@@ -410,7 +410,7 @@ async function runSequence(ctx) {
     } else {
       push(`${exp.step} DOM KPI 无副标`, kpi && !kpi.sub, '无', kpi ? kpi.sub || '(空)' : '无');
     }
-    // 活跃请求格（v1.0.5 R2 移入 TodaySummary 第 5 格）：值 + title + 模型信息区去重。
+    // 并发请求格（v1.0.5 R2 移入 TodaySummary 第 5 格，R3 §4 术语）：值 + title + 模型信息区去重。
     if (exp.concurrencyValue !== undefined) {
       push(`${exp.step} DOM 并发格值=「${exp.concurrencyValue}」`, dom.concurrency && dom.concurrency.value === exp.concurrencyValue, exp.concurrencyValue, dom.concurrency ? dom.concurrency.value : '(无格)');
     }
@@ -418,7 +418,7 @@ async function runSequence(ctx) {
       push(`${exp.step} DOM 并发格 title 含「${exp.concurrencyTitle}」`, dom.concurrency && (dom.concurrency.title || '').includes(exp.concurrencyTitle), exp.concurrencyTitle, dom.concurrency ? dom.concurrency.title || '(无)' : '(无格)');
     }
     if (exp.concurrencyDedup) {
-      push(`${exp.step} DOM 模型信息区不再展示活跃请求（去重）`, !dom.barText.includes('活跃请求'), '不含「活跃请求」', dom.barText.slice(0, 120));
+      push(`${exp.step} DOM 模型信息区不再展示并发请求（去重）`, !dom.barText.includes('并发请求'), '不含「并发请求」', dom.barText.slice(0, 120));
     }
     if (exp.statusText) {
       const allowed = Array.isArray(exp.statusText) ? exp.statusText : [exp.statusText];

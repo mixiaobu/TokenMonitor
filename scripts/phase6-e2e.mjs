@@ -82,6 +82,7 @@ fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
 const results = []; // { id, name, result, mode, detail, data, ms }
 let baseline = null; // original settings (S1)
 let currentPort = null; // tracked live port (control plane follows it)
+let effectiveAltPort = null; // R3: S4's resolved alt port (dynamic), reused by S13
 let currentBase = args.baseUrl; // data-plane origin under test
 let debugAvail = false;
 let lanIp = args.lanIp;
@@ -127,6 +128,58 @@ function tcpReachable(host, port, timeoutMs = 2500) {
     s.once('timeout', () => done(false));
     s.once('error', () => done(false));
   });
+}
+
+// ---------------------------------------------------------------------------
+// R3 (contract §5) port-holder utilities: dynamic ports, ready sync, release
+// ---------------------------------------------------------------------------
+
+/** OS-assigned free port (bind 0), excluding reserved ports and live ports. */
+async function findFreePort(reserved = []) {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const p = await new Promise((res, rej) => {
+      const s = net.createServer();
+      s.once('error', rej);
+      s.listen(0, '127.0.0.1', () => { const n = s.address().port; s.close(() => res(n)); });
+    });
+    if (!reserved.includes(p) && p !== currentPort && p !== baseline?.network?.port) return p;
+  }
+  throw new Error('findFreePort: no free port after 10 attempts');
+}
+
+/** Wait until the port has NO listener (holder released). true = freed. */
+async function waitForPortFree(port, timeoutMs = 8000) {
+  const deadline = nowMs() + timeoutMs;
+  while (nowMs() < deadline) {
+    if (!(await tcpReachable('127.0.0.1', port, 1000))) return true;
+    await sleep(300);
+  }
+  return false;
+}
+
+/**
+ * .NET exclusive-holder ready sync (R3): bind confirmation = first successful
+ * connect, then `settle` consecutive successes before the holder is trusted;
+ * a dead holder process (early exit) fails fast. Replaces fixed sleeps — no
+ * blind waiting, no blind retries.
+ */
+async function waitForDotNetHolder(proc, port, { timeoutMs = 30000, settle = 2 } = {}) {
+  const deadline = nowMs() + timeoutMs;
+  let consecutive = 0;
+  let firstOk = false;
+  while (nowMs() < deadline) {
+    if (proc && proc.exitCode !== null) return false;
+    const ok = await tcpReachable('127.0.0.1', port, 1000);
+    if (ok) {
+      if (!firstOk) { firstOk = true; consecutive = 1; }
+      else consecutive++;
+      if (consecutive >= settle + 1) return true;
+    } else {
+      consecutive = 0;
+    }
+    await sleep(250);
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -706,20 +759,28 @@ async function s3_sse_disconnect() {
 async function s4_port_switch() {
   return run('S4', 'listen-port switch (reuse-holder success / exclusive-holder 409 + hot re-listen + relisten frame)', 'REAL', async () => {
     const P0 = currentPort;
-    const P1 = args.altPort;
     const steps = [];
     currentSteps = steps;
-    const fail = (m) => { steps.push('FAIL: ' + m); return { result: 'FAIL', detail: steps.join(' | '), data: { steps, P0, P1 } }; };
-    if (P1 === P0) return fail('alt-port equals current port');
-    if (await tcpReachable('127.0.0.1', P1)) return fail(`alt port ${P1} already in use by something else`);
-    // 1b uses its OWN port (P2): the 1a Node holders' wildcard sockets can
-    // linger (close() pending on keep-alive connections) and a lingering
-    // 0.0.0.0:P1 REUSEADDR socket makes the .NET Loopback bind on P1 FAIL
-    // (Windows: a non-REUSEADDR specific bind conflicts with an open wildcard;
-    // verified via tmp/bindprobe + manual repro), which would silently turn
-    // 1b into another "app moved" case. A fresh port has no residue.
-    const P2 = P1 + 1;
-    if (await tcpReachable('127.0.0.1', P2)) return fail(`alt port ${P2} (1b exclusive) already in use by something else`);
+    // R3 (contract §5): dynamic ports. --alt-port is the PREFERENCE; when it is
+    // taken (stale listener / another instance) the OS assigns a free port
+    // instead of failing outright. P2 (1b exclusive) must stay independent of
+    // P1: the 1a Node holders' wildcard sockets can linger (close() pending on
+    // keep-alive connections) and a lingering 0.0.0.0:P1 REUSEADDR socket makes
+    // the .NET Loopback bind on P1 FAIL (Windows: a non-REUSEADDR specific bind
+    // conflicts with an open wildcard; verified via tmp/bindprobe + manual
+    // repro), silently turning 1b into another "app moved" case.
+    let P1 = args.altPort;
+    if (P1 === P0 || (await tcpReachable('127.0.0.1', P1))) {
+      P1 = await findFreePort([P0, args.altPort]);
+      steps.push(`alt port ${args.altPort} unavailable (== current or in use) -> dynamic P1=${P1}`);
+    }
+    effectiveAltPort = P1; // S13 reuses the resolved port
+    let P2 = P1 + 1;
+    if (P2 === P0 || (await tcpReachable('127.0.0.1', P2))) {
+      P2 = await findFreePort([P0, P1]);
+      steps.push(`P2 ${P1 + 1} unavailable -> dynamic P2=${P2}`);
+    }
+    const fail = (m) => { steps.push('FAIL: ' + m); return { result: 'FAIL', detail: steps.join(' | '), data: { steps, P0, P1, P2 } }; };
 
     // 1) port-in-use semantics (contract R2 §9): 409 = the NEW listener's real
     //    bind failure. Two holder classes, two strict outcomes (no loosening):
@@ -736,14 +797,21 @@ async function s4_port_switch() {
     for (const host of ['::', '0.0.0.0']) {
       try {
         const h = net.createServer();
+        // R3: track accepted sockets — keep-alive sockets outlive close() and
+        // would linger on P1; destroy them before closing (reliable release).
+        const sockSet = new Set();
+        h.on('connection', (s) => { sockSet.add(s); s.on('close', () => sockSet.delete(s)); });
         await new Promise((res, rej) => { h.once('error', rej); h.listen(P1, host, res); });
-        holders.push(h);
+        holders.push({ server: h, sockSet, addr: h.address().address }); // listen cb = bind confirmation
       } catch (e) { steps.push(`holder ${host}:${P1} bind failed (${e.code}) — continuing`); }
     }
-    steps.push(`1a reuse holders on ${P1}: [${holders.map((h) => h.address().address).join(', ')}]`);
+    steps.push(`1a reuse holders on ${P1}: [${holders.map((x) => x.addr).join(', ')}] (bind confirmed)`);
     if (holders.length === 0) return fail(`could not bind holder on ${P1} at all`);
     const rReuse = await putSettings({ network: { port: P1 } }, [P1]);
-    for (const h of holders) h.close();
+    for (const x of holders) {
+      for (const s of x.sockSet) { try { s.destroy(); } catch { /* already closed */ } }
+      try { x.server.close(); } catch { /* noop */ }
+    }
     steps.push(`1a reuse-holder: cut=${rReuse.cut} status=${rReuse.status} note=${String(rReuse.json?.note || '').slice(0, 60)} nowOnPort=${rReuse.port}`);
     if (rReuse.status !== 200) {
       return fail(`reuse holder: expected 200 (Windows SO_REUSEADDR holder does not block Go bind) but got status=${rReuse.status} cut=${rReuse.cut} ${String(rReuse.text || '').slice(0, 150)}`);
@@ -758,6 +826,9 @@ async function s4_port_switch() {
     const backReuse = await putSettings({ network: { port: P0 } }, [P0]);
     if (backReuse.port !== P0) return fail(`reuse holder: switch back to ${P0} failed (nowOn=${backReuse.port})`);
     steps.push(`1a switch back to ${P0}: status=${backReuse.status} nowOn=${backReuse.port}`);
+    // R3 reliable release: holders closed + app back on P0 -> P1 must be free
+    const p1Freed = await waitForPortFree(P1, 6000);
+    steps.push(`1a release: P1 ${p1Freed ? 'freed' : 'STILL LISTENING after 6s (holder close pending?)'}`);
 
     // 1b) exclusive holder -> 409 + rollback (on the FRESH port P2). The
     //     holder MUST occupy the SAME endpoint the app binds: Windows
@@ -773,26 +844,20 @@ async function s4_port_switch() {
       '$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::' + dotNetIp + ', ' + P2 + ')',
       '$l.IPProperties.ExclusiveAddressUse = $true',
       '$l.Start()',
-      'Start-Sleep -Seconds 90',
+      // R3: holder lifetime = stdin block. kill() ends the process (socket
+      // released by the OS); no 90s time bomb, no early exit mid-scenario.
+      '[Console]::In.ReadLine() | Out-Null',
       '$l.Stop()',
     ].join('; ');
     let dotNetHolder = null;
     try {
-      dotNetHolder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { stdio: 'ignore' });
+      dotNetHolder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { stdio: ['pipe', 'ignore', 'ignore'] });
       steps.push(`1b exclusive holder: .NET ${dotNetIp}:${P2} (app bind=${bindAddr})`);
-      const holderReady = await waitUntil(async () => {
-        const ok = await new Promise((res) => {
-          const c = net.connect({ host: '127.0.0.1', port: P2, timeout: 1000 });
-          c.once('connect', () => { c.destroy(); res(true); });
-          c.once('error', () => { c.destroy(); res(false); });
-          c.once('timeout', () => { c.destroy(); res(false); });
-        });
-        return ok ? true : null;
-      }, 20000);
+      // R3 ready sync: bind confirmation + consecutive settles (no blind sleep)
+      const holderReady = await waitForDotNetHolder(dotNetHolder, P2, { timeoutMs: 30000 });
       if (!holderReady) {
-        steps.push('1b SKIP: .NET exclusive holder not reachable within 20s (powershell cold start?)');
+        steps.push('1b SKIP: .NET exclusive holder not ready within 30s (powershell cold start / early exit?)');
       } else {
-        await sleep(500); // let the holder settle before the PUT
         const r409 = await putSettings({ network: { port: P2 } }, [P2]);
         steps.push(`1b exclusive-holder: cut=${r409.cut} status=${r409.status} code=${r409.json?.error?.code} nowOnPort=${r409.port} settingsPort=${r409.settings?.network?.port}`);
         if (!(r409.status === 409 && r409.json?.error?.code === 'port_in_use')) {
@@ -810,7 +875,10 @@ async function s4_port_switch() {
       steps.push('1b SKIP: .NET holder spawn failed (' + String((e && e.message) || e) + ')');
     } finally {
       if (dotNetHolder) { try { dotNetHolder.kill(); } catch { /* ignore */ } }
-      await sleep(600);
+      // R3 reliable release: after kill, P2 belongs to nobody (409 = app never
+      // moved) -> wait until the port is actually free instead of sleeping.
+      const p2Freed = await waitForPortFree(P2, 8000);
+      steps.push(`1b release: P2 ${p2Freed ? 'freed' : 'STILL LISTENING after 8s (app moved? holder zombie?)'}`);
     }
 
     // 2) observer stream on P0 must receive relisten frame
@@ -1313,9 +1381,12 @@ async function s13_browser_relisten(browser) {
   return run('S13', 'browser SSE relisten redial across port switch (both directions)', 'REAL', async () => {
     const { cdp } = browser;
     const P0 = currentPort;
-    const P1 = args.altPort;
-    if (P1 === P0) return { result: 'FAIL', detail: 'alt-port == current port' };
-    if (await tcpReachable('127.0.0.1', P1)) return { result: 'FAIL', detail: `alt port ${P1} in use` };
+    // R3: reuse S4's resolved alt port; fall back to a dynamic free port when
+    // it is taken (same policy as S4 — no outright FAIL on a stale listener).
+    let P1 = effectiveAltPort || args.altPort;
+    if (P1 === P0 || (await tcpReachable('127.0.0.1', P1))) {
+      P1 = await findFreePort([P0, P1]);
+    }
     // land on a clean overview document
     const okNav = await navigate(cdp, `${args.baseUrl}/overview`);
     if (!okNav) return { result: 'FAIL', detail: `could not navigate to ${args.baseUrl}/overview (3 attempts)` };

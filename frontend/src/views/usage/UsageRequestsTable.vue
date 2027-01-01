@@ -2,7 +2,7 @@
 // 请求记录(契约 GET /api/v1/usage/requests + 冻结文档 §6.2/§6.4 + design-system §6):
 // 桌面列序:时间/请求 ID/模型/输入 Token/输出 Token/缓存复用/[总用量]/生成速率/耗时/[首 Token 延迟]/状态
 // ——规格列按规格相对顺序,扩展列(总用量、首 Token 延迟)就近保留;分页 page_size 20+服务端排序。
-// 正式请求 ID(引擎 r_NNNN,带实例前缀)仅本历史表展示(契约 §7);活动请求表用槽位标签。
+// 正式请求 ID(引擎 r_NNNN,带实例前缀)仅本历史表展示(契约 §7);实时请求表用槽位标签。
 // Token 列紧凑值(formatTokenUsage)+ ExactValue(exactUnit=Token);
 // 耗时/首 Token 延迟 → formatLatencyMs;术语(§2.4):生成速率(单请求)/首 Token 延迟;
 // 正常状态(completed)不加醒目徽标(纯文本),中断/失败才加;移动卡片与桌面数据一致。

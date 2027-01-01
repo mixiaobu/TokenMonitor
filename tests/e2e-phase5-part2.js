@@ -183,14 +183,17 @@ check('usage.daily_sort_toggle_order', sortTest.rowCount < 2 ? sortTest.arrow1 :
 check('usage.daily_sort_unsupported_toast', sortTest.toast === true, { toast: sortTest.toast });
 // completeness dropdown (button text 部分▾ / 完整▾)
 const compDd = await page.evaluate(async () => {
-  const b = [...document.querySelectorAll('button')].find(x => /^(部分|完整|数据不足)▾?$/.test(x.textContent.trim()));
+  // v1.0.5 R3 §4：「部分统计」→「统计不完整」；完整性控件现为徽标（span.ps-wrap > Badge），
+  // 旧版为按钮（部分▾/完整▾/数据不足）——两种形态都接受。
+  const b = [...document.querySelectorAll('button')].find(x => /^(部分|完整|数据不足|统计不完整)▾?$/.test(x.textContent.trim()))
+    || document.querySelector('.ps-wrap');
   if (!b) return { err: 'no completeness button', btns: [...document.querySelectorAll('button')].map(x => x.textContent.trim()).filter(Boolean).slice(0, 20) };
   const beforeLen = document.body.innerText.length;
   b.click();
   await new Promise(r => setTimeout(r, 700));
   const after = document.body.innerText;
-  const expanded = after.length > beforeLen + 10 || /缺失|口径|说明|解释|部分统计/.test(after.slice(0, 3000));
-  const snippet = after.match(/(统计状态|部分统计)[\s\S]{0,150}/)?.[0]?.replace(/\s+/g, ' ');
+  const expanded = after.length > beforeLen + 10 || /缺失|口径|说明|解释|部分统计|统计不完整/.test(after.slice(0, 3000));
+  const snippet = after.match(/(统计状态|部分统计|统计不完整|缺失时段)[\s\S]{0,150}/)?.[0]?.replace(/\s+/g, ' ');
   b.click();
   return { expanded, snippet };
 });

@@ -40,7 +40,7 @@ const initial = await page.evaluate(() => {
     reqRows: document.querySelectorAll('table tbody tr, table tr').length,
     hwGpus: [...document.querySelectorAll('*')].filter(e => /^GPU \d ·/.test(e.textContent.trim()) && e.children.length === 0).map(e => e.textContent.trim()).slice(0, 4),
     bigNumberFormatted: /[\d.,]+\s*[KMB]\b/.test(t),
-    partialBadge: t.includes('部分统计') || t.includes('完整'),
+    partialBadge: t.includes('统计不完整') || t.includes('部分统计'),
   };
 });
 check('overview.renders', !!initial.h1 && initial.h1 === '概览', initial);

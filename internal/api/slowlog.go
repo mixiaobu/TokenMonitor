@@ -17,9 +17,11 @@
 // 阶段清单（summary/overview 请求路径）：
 //   - handler_total：handler 全程；
 //   - hub_state（仅 overview）：EngineStatus+LiveState 合计耗时；
-//   - db.<name>：单次 DB 调用总耗时（含池等待）+ rows；对应 db.<name>_wait
-//     仅在该次池等待 ≥ slowLogWaitThreshold 时记录（DB 为单连接池，等待
-//     即采集写入占住连接——§4 卡顿归因的关键信号）；
+//   - db.<name>：单次 DB 调用总耗时（含池等待）+ rows；对应 db.<name>_poolwait
+//     仅在该窗口内池争用累计 ≥ slowLogWaitThreshold 时记录。注意：该值是
+//     **连接池全局争用差值**（两次 DB.Stats().WaitDuration 之差），并发下
+//     混入其他 goroutine 的等待，只能读作「本窗口内池被争用的总量」，
+//     不得读作单请求等待（v1.0.5R3 §6 归因修正）；
 //   - serialize：响应 JSON 编码耗时。
 //
 // 契约阶段清单中的「HTTP 等待/配置读/网络枚举」在本请求路径无对应 I/O
@@ -132,12 +134,14 @@ func (r *SlowLogRecorder) Entries() []SlowLogEntry {
 	return out
 }
 
-// dbPhaseTimer 度量一次 DB 调用：总耗时 + 池等待拆分。
+// dbPhaseTimer 度量一次 DB 调用：总耗时 + 池争用拆分。
 //
-// 池等待 = 两次 db.Stats().WaitDuration 差值——database/sql 累计的「等待
-// 空闲连接」时间；本库 SetMaxOpenConns(1)，等待即其他操作（采集写入/
-// 其他读取）占住唯一连接。sql_exec ≈ 总耗时 − 池等待（含 SQLite 内部
-// busy 锁等待与语句执行）。
+// 池争用 = 两次 db.Stats().WaitDuration 差值——database/sql 累计的「等待
+// 空闲连接」时间是**池全局**计数器：差值 = 本窗口内所有 goroutine 的等待
+// 之和，不是单请求等待（v1.0.5R3 §6）。本库 SetMaxOpenConns(1)，争用即
+// 其他操作（采集写入/其他读取）占住唯一连接。sql_exec ≈ 总耗时 − 本请求
+// 实际等待，但本请求实际等待无法从全局差值中精确剥离（单请求精确等待需
+// 存储层度量连接获取段——见 docs/v1.0.6-perf-todo.md「慢查询精确归因」）。
 type dbPhaseTimer struct {
 	rec      *SlowLogRecorder
 	scope    string
@@ -148,7 +152,7 @@ type dbPhaseTimer struct {
 	db       *storage.DB
 }
 
-// beginDBPhase 在 DB 调用前取池等待基线。rec 为 nil 时返回零值计时器
+// beginDBPhase 在 DB 调用前取池争用全局基线。rec 为 nil 时返回零值计时器
 // （end 短路，零成本）。
 func beginDBPhase(rec *SlowLogRecorder, scope, phase string, db *storage.DB) dbPhaseTimer {
 	t := dbPhaseTimer{rec: rec, scope: scope, phase: phase, start: time.Now()}
@@ -160,8 +164,9 @@ func beginDBPhase(rec *SlowLogRecorder, scope, phase string, db *storage.DB) dbP
 	return t
 }
 
-// end 记录总耗时条目；池等待 ≥ slowLogWaitThreshold 时另记 <phase>_wait
-// 条目（rows 仅适用于总耗时条目）。
+// end 记录总耗时条目；池争用全局差值 ≥ slowLogWaitThreshold 时另记
+// <phase>_poolwait 条目（rows 仅适用于总耗时条目）。_poolwait 是池全局
+// 争用差值（并发下含其他 goroutine 的等待），不是单请求等待。
 func (t dbPhaseTimer) end(rows int64) {
 	if t.rec == nil {
 		return
@@ -169,7 +174,7 @@ func (t dbPhaseTimer) end(rows int64) {
 	t.rec.Record(t.scope, t.phase, time.Since(t.start), rows)
 	if t.hasDB {
 		if w := t.db.Stats().WaitDuration - t.waitBase; w >= slowLogWaitThreshold {
-			t.rec.Record(t.scope, t.phase+"_wait", w, 0)
+			t.rec.Record(t.scope, t.phase+"_poolwait", w, 0)
 		}
 	}
 }

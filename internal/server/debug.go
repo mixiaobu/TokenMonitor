@@ -1,6 +1,13 @@
 // Gated debug endpoint: GET /api/v1/debug/stats exposes runtime memory /
 // goroutine / SSE-client counters that are otherwise only inferable from log
 // strings.
+//
+// Release default (contract R3 §6): TWO independent gates —
+//   - TOKENMONITOR_DEBUG=1 controls REGISTRATION (production binaries ship
+//     without it, the path does not exist at all);
+//   - the loopback gate controls ACCESS: even when registered, remote
+//     callers get 403 forbidden_remote (this machine's counters are the
+//     only meaningful reading).
 package server
 
 import (
@@ -40,7 +47,10 @@ func registerDebug(mux *http.ServeMux, hub *SSEHub) {
 	if os.Getenv(debugStatsEnv) != "1" {
 		return
 	}
-	mux.HandleFunc("GET /api/v1/debug/stats", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/v1/debug/stats", func(w http.ResponseWriter, r *http.Request) {
+		if !requireLoopbackDebug(w, r) {
+			return
+		}
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
 		clients := 0

@@ -165,9 +165,9 @@ export interface Overview {
   /** 用量统计开始记录时间(unix ms);冻结文档 §6.2 新增。后端未上线时可能缺失→可选。 */
   usage_started_at?: number
   /** 今日统计完整性(§七/§九):complete|partial|estimated_time|empty|unknown;
-   *  非 complete/empty→概览显示低干扰「部分统计」标识。后端未上线→可选。 */
+   *  非 complete/empty→概览显示低干扰「统计不完整」标识。后端未上线→可选。 */
   usage_completeness?: UsageCompleteness
-  /** 今日缺口明细(恒为数组,无缺口→[]);「部分统计」弹层用。后端未上线→可选。 */
+  /** 今日缺口明细(恒为数组,无缺口→[]);「统计不完整」弹层用。后端未上线→可选。 */
   today_gaps?: UsageGap[]
   /** 权威统计查询健康度(契约 §7.3/R2 §6):省略或 true=Token 数字可信(零用量即真实 0);
    *  false=两个权威来源(通道A日行/通道B聚合)都拿不到数字,响应数字为降级结果——

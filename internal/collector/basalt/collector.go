@@ -148,6 +148,12 @@ func New(db *storage.DB, eng engineMetrics, opts Options) *BasaltCollector {
 	if s, ok := eng.(interface{ SetSlotsInterval(time.Duration) }); ok {
 		s.SetSlotsInterval(c.slotsInterval)
 	}
+	// v1.0.5R3 §2: /metrics 采集间隔注入（差分连续性窗口 max(5×间隔, 15s)；
+	// 同可选接口模式，热更新经 polling.go tick 的 intervals 回调转发）。
+	c.engineIntervalInjected = c.engineMS
+	if s, ok := eng.(interface{ SetEngineInterval(time.Duration) }); ok {
+		s.SetEngineInterval(time.Duration(c.engineIntervalInjected) * time.Millisecond)
+	}
 	return c
 }
 
@@ -219,16 +225,19 @@ type BasaltCollector struct {
 	// polling cadence + single-flight state (polling.go). One in-flight
 	// request per endpoint: a Tick that finds one in flight waits for its
 	// result (bounded by the client timeout) instead of launching a second.
-	engineMS        int
-	hwMS            int
-	slotsInterval   time.Duration
-	lastMetrics     time.Time // /metrics interval-gate anchor (caller Tick clock domain — polling.go header)
-	lastSlots       time.Time // /slots interval-gate anchor (caller Tick clock domain — polling.go header)
-	metricsInFlight bool
-	metricsDone     chan struct{} // closed when the in-flight /metrics fetch ends
-	slotsInFlight   bool
-	slotsDone       chan struct{}
-	refreshInFlight bool
+	engineMS      int
+	hwMS          int
+	slotsInterval time.Duration
+	// engineIntervalInjected 是已转发给引擎的 /metrics 采集间隔（ms；差分
+	// 连续性窗口注入，v1.0.5R3 §2）。热更新仅在值变化时重注入。
+	engineIntervalInjected int
+	lastMetrics            time.Time // /metrics interval-gate anchor (caller Tick clock domain — polling.go header)
+	lastSlots              time.Time // /slots interval-gate anchor (caller Tick clock domain — polling.go header)
+	metricsInFlight        bool
+	metricsDone            chan struct{} // closed when the in-flight /metrics fetch ends
+	slotsInFlight          bool
+	slotsDone              chan struct{}
+	refreshInFlight        bool
 
 	// connection state machine (reconnect.go)
 	conn connTracker

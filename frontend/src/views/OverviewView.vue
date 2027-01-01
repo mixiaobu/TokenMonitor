@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // 概览页 — design-system §5 + 契约 §7:
 // PageHeader(ui;移动隐藏 h1,顶栏承载页名)→ 模型信息区(层级化两行)→ 核心指标六项
-// (今日用量/输入 Token/输出 Token/生成吞吐率/活跃请求/今日请求数;宽屏六列/中屏三列/移动两列三行)
-// → 实时吞吐(Panel)→ 双列区(活动请求 1.6fr | 硬件概况 1fr,gap 24px;移动单列)。
+// (今日用量/输入 Token/输出 Token/生成吞吐率/并发请求/今日请求数;宽屏六列/中屏三列/移动两列三行)
+// → 实时吞吐(Panel)→ 双列区(实时请求 1.6fr | 硬件概况 1fr,gap 24px;移动单列)。
 // 模块间距 16px;模型区上方留白收敛(PageHeader margin 归零,仅 gap)。
 // 状态:init 幂等(首屏 REST + SSE,store 常驻,unmount 不 close);status=error → EmptyState+重试。
 // 标题用「概览」,与导航菜单及 §5 节名一致;清除「总览」字样(本边界内)。
@@ -73,7 +73,7 @@ onMounted(() => {
   flex-direction: column;
   min-width: 0;
 }
-/* 桌面双列:活动请求 1.6fr / 硬件概况 1fr,gap 24px(design-system §5(4)) */
+/* 桌面双列:实时请求 1.6fr / 硬件概况 1fr,gap 24px(design-system §5(4)) */
 .two-col {
   display: grid;
   grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);

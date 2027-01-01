@@ -150,7 +150,7 @@ func (h *Handler) health(w http.ResponseWriter, _ *http.Request) {
 // overview assembles the first-screen payload. `today` goes through the SAME
 // channel-A-driven builder as usage/summary (same source,
 // same values, so overview.today == summary.today holds by construction).
-// usage_completeness + today_gaps feed the low-interference "部分统计"
+// usage_completeness + today_gaps feed the low-interference "统计不完整"
 // marker: hover/click shows 统计开始时间 (usage_started_at),
 // 数据来源 (demo_mode), 缺口时间 (today_gaps), 受影响指标 (completeness).
 func (h *Handler) overview(w http.ResponseWriter, _ *http.Request) {
@@ -182,7 +182,7 @@ func (h *Handler) overview(w http.ResponseWriter, _ *http.Request) {
 		UsageCompleteness: summary.Completeness,
 		AggregatesOK:      aggregatesOKPtr(statsOK),
 	}
-	// 今日缺口明细(「部分统计」浮层用);无缺口→空数组而非 null。
+	// 今日缺口明细(「统计不完整」浮层用);无缺口→空数组而非 null。
 	timer := beginDBPhase(rec, slowScopeOverview, SlowPhaseDBGapsForDay, h.activeDB())
 	if gaps, gerr := h.activeDB().GapsForDay(todayStr); gerr == nil {
 		resp.TodayGaps = gaps
@@ -742,7 +742,18 @@ var continuityGapKinds = map[string]bool{
 // DB paths, schema version, collector state, first-recorded anchor, retention
 // config, recent gaps, and the engine-cumulative block (null when no engine
 // instance is observed — demo mode, or the engine never reported totals).
-func (h *Handler) usageStatus(w http.ResponseWriter, _ *http.Request) {
+//
+// Permission (contract R3 §6, release default): loopback-only. The response
+// carries database-internal info (data_dir/monitor_db/mock_db paths, schema
+// version, collector/channel state) that only this machine needs; remote
+// callers get 403 forbidden_remote. The remote UI's only consumer (usage
+// page gap details) degrades to the same placeholder as a 404 — charts come
+// from summary/trend and are unaffected.
+func (h *Handler) usageStatus(w http.ResponseWriter, r *http.Request) {
+	if !isLoopback(r) {
+		WriteError(w, http.StatusForbidden, CodeForbiddenRemote, "仅允许从本机(127.0.0.1)访问统计数据内部信息")
+		return
+	}
 	db := h.activeDB()
 	s := h.deps.Cfg.Get()
 

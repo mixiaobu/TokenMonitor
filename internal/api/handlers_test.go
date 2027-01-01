@@ -1259,7 +1259,11 @@ func TestUsageStatusNilMockDBGuard(t *testing.T) {
 	h.Register(mux)
 
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/usage/status", nil))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/usage/status", nil)
+	// usage/status 是 loopback 门禁端点(契约 R3 §6):httptest 默认
+	// RemoteAddr 非回环,须显式置位才进门控后的处理逻辑。
+	req.RemoteAddr = "127.0.0.1:1"
+	mux.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("usage/status（Deps.DB=nil）→ %d (%s)", w.Code, w.Body.String())
 	}

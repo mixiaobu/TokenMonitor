@@ -11,6 +11,11 @@
 //   - 去重(§七):明细主键 = <instance_id>:<hex-id>(compositeRequestID 自动加
 //     前缀,幂等)。只提交终态(completed/error)行;进行中(queued/generating)
 //     不落库;挤出 deque 的进行中请求计入 gap(deque_overflow)。
+//     跨源单行(v1.0.5R3 真缺陷修复):hex 与 r_NNNN 是两个 id 空间,行主键
+//     不同,且 started_at 跨源锚点有引擎侧漂移(精确匹配不可靠)——列表源
+//     激活期间 requests[] 行缓冲而非直接提交,列表确认/轮询成功 → 结构丢弃
+//     (deque ⊇ 环);降级/回退 → 排空提交,辅以 started_at 双向台账
+//     (chBHasStart/chBAppendStart)尽力去重:同一请求单行。
 //   - 正文(§四):每个新终态 id 拉一次 ?id=X(单飞、每周期 ≤8、404 容忍不重试)
 //     → request_content 侧表(UpsertRequestContent);只存 output/reasoning/
 //     tool_calls(不存 input 全文)。正文 404 → 行照落、正文缺席。
@@ -64,6 +69,23 @@ type channelBState struct {
 	seen        map[string]struct{}     // terminal hex ids already committed/queued
 	inProgress  map[string]int64        // in-flight hex id → first-seen unix ms (deque-eviction detection)
 	pendingRows []storage.RequestLogRow // requests[] rows buffered while the probe is pending
+
+	// committedStarts / committedStartsRing 是有界跨源去重台账（FIFO，cap
+	// chBCrossLedgerCap）：两个 id 空间（列表源 hex / requests[] r_NNNN）行
+	// 主键不同，started_at(ms) 是唯一的跨源连接键。列表源提交 → 记
+	// committedStarts（requests[] 提交路径消费）；requests[] 提交 → 记
+	// committedStartsRing（列表源提交路径消费）。容量 128 ≥ deque 容量 100，
+	// 覆盖整个切换重叠窗口。实例变更随 seen 一起重置。
+	committedStarts     []int64
+	committedStartsRing []int64
+
+	// staleFilteredStarts 记录列表源被清理水位过滤掉的记录 started_at(ms)
+	// （有界，cap chBCrossLedgerCap）：requests[] 的孪生行（同 started_at）
+	// 经环路径提交时同样抑制——列表源已证明它是清理前的旧请求。环路径**不**
+	// 直接套用水位启发式：迟到完成的低序号请求（seq ≤ 水位、started_at 早于
+	// 水位时刻，但本会话从未提交过）与清理复活在环侧不可区分，直接套用会
+	// 误杀（Scenario09）；只有列表源实际评估并过滤过的记录才可安全抑制。
+	staleFilteredStarts []int64
 
 	// 去重水位时间基准（v1.0.1 §3，见 chBWatermarkLocked）：首次成功读取
 	// 水位时冻结 checkpoint.UpdatedAt 为本会话基准。实例变更（新 id-space/
@@ -240,9 +262,12 @@ func (c *BasaltCollector) chBProbeAccepted(res *fetchResult, now time.Time) {
 	c.chB.failures = 0
 	c.chB.lastError = nil
 	c.chB.adaptiveSecs = c.chBAdaptiveSecs(now)
-	// The list takes over as the sole row source: deque(100) ⊇ ring(12), so any
-	// requests[] rows buffered while the probe was pending are superseded (the
-	// list contains the same requests) — drop them to avoid double-committing.
+	// 列表源接棒为唯一行源：缓冲的 requests[] 行**丢弃**（deque(100) ⊇
+	// 环(12)，列表首轮即覆盖同批请求——环行直接提交会因两个 id 空间落
+	// 双行，E 9203 缺陷；started_at 跨源锚点存在引擎侧漂移（requests[].time
+	// 与 started_at 非同刻），精确匹配不可靠，故用结构丢弃而非匹配去重）。
+	// 残余损失：探测未决窗口内完成且已被 deque 挤出的请求（需一个窗口内
+	// ≥100 次完成的突发，罕见）。缓冲仅服务于降级窗口（chBListFailure 排空）。
 	c.chB.pendingRows = nil
 	// The probe's list response IS the first list poll — consume it now.
 	c.chBApplyList(env, now)
@@ -260,11 +285,9 @@ func (c *BasaltCollector) chBProbeFallback(reason string, now time.Time) {
 	c.chB.reprobeAfter = now.Add(60 * time.Second)
 	c.chBNoteError(errString(reason))
 	log.Printf("basalt: channel B fallback to requests[]: %s", reason)
-	// Drain any rows buffered while the probe was pending → requests[] source.
-	if len(c.chB.pendingRows) > 0 {
-		c.queueRowsLocked(c.chB.pendingRows)
-		c.chB.pendingRows = nil
-	}
+	// 排空缓冲行 → requests[] 行源（跨源去重：此前列表源激活过并已提交的
+	// 请求不重落）。
+	c.chBDrainPendingLocked()
 }
 
 // chBShapeCheck validates the /api/monitor list envelope AND the per-record
@@ -362,6 +385,9 @@ func (c *BasaltCollector) chBListPoll(now time.Time) {
 	c.chB.lastError = nil
 	c.chB.lastListAt = now
 	c.chBApplyList(env, now)
+	// 列表轮询成功 → 丢弃缓冲：deque ⊇ 环，本轮列表已覆盖缓冲行对应的请求
+	// （结构丢弃，见 chBProbeAccepted 注释）。缓冲保留给降级窗口。
+	c.chB.pendingRows = nil
 	c.mu.Unlock()
 }
 
@@ -375,11 +401,79 @@ func (c *BasaltCollector) chBListFailure(err error, now time.Time) {
 		return // "on": never auto-degrade, just back off and retry
 	}
 	if c.chB.failures >= 5 {
+		// 列表源→requests[] 降级：排空缓冲行（跨源去重——列表源激活期间
+		// 已提交的请求不重落；未覆盖的立即提交，不等待）。
+		c.chBDrainPendingLocked()
 		c.chB.listActive = false
 		c.chB.reprobeAfter = now.Add(60 * time.Second)
 		log.Printf("basalt: channel B degrading to requests[] after %d list failures", c.chB.failures)
 	}
 }
+
+// chBRingCommitLocked 是 requests[] 行的统一提交路径（回退/降级稳态与缓冲
+// 排空都走这里）：水位抑制（列表源已过滤为清理前旧请求的记录，其环孪生行
+// 不复活）+ 跨源去重（started_at 命中列表源台账 → 列表已提交过同一请求，
+// 丢弃），提交的行记入环台账（列表源重新激活后反向消费）。
+// started_at=0（无开始时刻）无法跨源判定 → 照常提交不记台账（宁可单请求
+// 双行，不可误丢）。调用方持 c.mu。
+func (c *BasaltCollector) chBRingCommitLocked(rows []storage.RequestLogRow) {
+	if len(rows) == 0 {
+		return
+	}
+	// 水位抑制：列表源已评估并过滤为清理前旧请求的记录（staleFilteredStarts），
+	// 其环孪生行不得经环路径复活。环路径不直接套用水位启发式（迟到完成的
+	// 低序号请求会被误杀——见 staleFilteredStarts 字段注释）。
+	out := rows[:0:0]
+	for _, r := range rows {
+		if r.StartedAt > 0 && chBHasStart(c.chB.staleFilteredStarts, r.StartedAt) {
+			continue // 列表源已证明是清理前的旧请求
+		}
+		if r.StartedAt > 0 && chBHasStart(c.chB.committedStarts, r.StartedAt) {
+			continue // 列表源已提交过同一请求
+		}
+		out = append(out, r)
+		if r.StartedAt > 0 {
+			c.chB.committedStartsRing = chBAppendStart(c.chB.committedStartsRing, r.StartedAt)
+		}
+	}
+	c.queueRowsLocked(out)
+}
+
+// chBDrainPendingLocked 排空缓冲的 requests[] 行（降级/回退出口；经
+// chBRingCommitLocked 跨源去重提交。列表确认/轮询成功走结构丢弃，不排空）。
+// 调用方持 c.mu。
+func (c *BasaltCollector) chBDrainPendingLocked() {
+	if len(c.chB.pendingRows) == 0 {
+		return
+	}
+	rows := c.chB.pendingRows
+	c.chB.pendingRows = nil
+	c.chBRingCommitLocked(rows)
+}
+
+// chBHasStart / chBAppendStart 是有界 started_at 台账的成员判定与追加
+// （FIFO 淘汰最旧；cap chBCrossLedgerCap）。n ≤ 128，线性扫描即可。
+func chBHasStart(ledger []int64, ms int64) bool {
+	for _, v := range ledger {
+		if v == ms {
+			return true
+		}
+	}
+	return false
+}
+
+func chBAppendStart(ledger []int64, ms int64) []int64 {
+	ledger = append(ledger, ms)
+	if over := len(ledger) - chBCrossLedgerCap; over > 0 {
+		ledger = ledger[over:]
+	}
+	return ledger
+}
+
+// chBCrossLedgerCap 是跨源去重台账的容量：deque 容量 100（引擎报告，形状
+// 门限 ≥12），切换重叠窗口至多覆盖整个 deque；128 留余量。内存可忽略
+// （128×8B×2）。
+const chBCrossLedgerCap = 128
 
 // chBApplyList processes one /api/monitor list envelope: commit unseen terminal
 // rows, track in-flight ids for deque-eviction detection, enqueue content. The
@@ -394,6 +488,9 @@ func (c *BasaltCollector) chBApplyList(env chBEnvelope, now time.Time) {
 		c.chB.contentQueue = nil
 		c.chB.watermarkSeeded = false
 		c.chB.watermarkAtMS = 0
+		c.chB.committedStarts = nil
+		c.chB.committedStartsRing = nil
+		c.chB.staleFilteredStarts = nil
 	}
 	if c.chB.seen == nil {
 		c.chB.seen = map[string]struct{}{}
@@ -407,7 +504,7 @@ func (c *BasaltCollector) chBApplyList(env chBEnvelope, now time.Time) {
 	// 实例的持久化去重水位——清理把它推进到清理时刻，而监控重启后进程内
 	// seen 表丢失，只有持久化水位能阻止环形列表里清理前的旧请求复活。
 	// 每轮读一次（非每请求）。
-	wmSeq, wmAt, hasWatermark := c.chBWatermarkLocked()
+	wmSeq, wmAt, hasWatermark := c.chBWatermarkLocked(now)
 
 	// Deque-eviction detection: an in-flight id that vanished from the list was
 	// evicted before reaching a terminal state → gap (never fabricated).
@@ -428,17 +525,30 @@ func (c *BasaltCollector) chBApplyList(env chBEnvelope, now time.Time) {
 		if _, done := c.chB.seen[hexID]; done {
 			continue // already committed (idempotent under replay/restart)
 		}
+		row := mapMonitorRecord(rec, c.registeredInstance)
+		// 跨源去重：该请求已由 requests[] 路径以 r_NNNN id 提交（降级窗口
+		// 内完成的请求）→ 列表源不再以 hex id 重落一行。标 seen 防止台账
+		// 轮换后再次放行。
+		if row.StartedAt > 0 && chBHasStart(c.chB.committedStartsRing, row.StartedAt) {
+			c.chB.seen[hexID] = struct{}{}
+			delete(c.chB.inProgress, hexID)
+			continue
+		}
 		if hasWatermark && isStaleByWatermark(hexID, int64(fnum(rec["started_at"])*1000), wmSeq, wmAt) {
 			// 旧请求：seq ≤ 水位且无法证明晚于水位时间基准（清理前的环形列表
 			// 残留 / 监控重启后 seen 丢失）。不标 seen——同 id 若以更新的
 			// started_at 再现（引擎 id 复用），仍应放行。已到终态，解除
 			// in-progress 跟踪（否则日后被挤出 deque 会误记 eviction gap）。
 			delete(c.chB.inProgress, hexID)
+			// 环路径孪生行抑制台账：列表源已证明该请求是清理前的旧请求。
+			if ms := int64(fnum(rec["started_at"]) * 1000); ms > 0 {
+				c.chB.staleFilteredStarts = chBAppendStart(c.chB.staleFilteredStarts, ms)
+			}
 			continue
 		}
 		c.chB.seen[hexID] = struct{}{}
 		delete(c.chB.inProgress, hexID)
-		rows = append(rows, mapMonitorRecord(rec, c.registeredInstance))
+		rows = append(rows, row)
 		c.chB.contentQueue = append(c.chB.contentQueue, hexID)
 	}
 	for hexID, firstSeen := range c.chB.inProgress {
@@ -448,6 +558,11 @@ func (c *BasaltCollector) chBApplyList(env chBEnvelope, now time.Time) {
 		}
 	}
 	if len(rows) > 0 {
+		for _, r := range rows {
+			if r.StartedAt > 0 {
+				c.chB.committedStarts = chBAppendStart(c.chB.committedStarts, r.StartedAt)
+			}
+		}
 		c.queueRowsLocked(rows)
 	}
 	if env.InFlight != nil && *env.InFlight > 0 {
@@ -460,13 +575,16 @@ func (c *BasaltCollector) chBApplyList(env chBEnvelope, now time.Time) {
 // 或 seq ≤ 0（引擎从未报告过带序号的请求 id）→ hasWatermark=false，
 // 不过滤（与「从未观测」行为一致，保守放行）。调用方持 c.mu。
 //
-// 时间基准（wmAt）在首次成功读取时冻结（watermarkAtMS）：checkpoint.
-// UpdatedAt 会随通道A 每轮采样推进（advanceCheckpointBaselineTx 取 MAX），直接
-// 读取它则「started_at 晚于水位时刻」对本轮之前的请求永远不成立；冻结为
-// 会话基准后，晚于该时刻启动的请求不可能是水位计数过的那条 → 引擎 id
-// 复用，放行。清理删除了行之后，行级 started_at 基准同样不可得，时间
-// 是唯一证据——冻结基准正是清理场景下可用的最强证明。
-func (c *BasaltCollector) chBWatermarkLocked() (seq, at int64, ok bool) {
+// 时间基准（wmAt）= 本会话首次列表评估时刻（now——探测/接棒锚点），冻结
+// （watermarkSeeded）：晚于该时刻启动的请求必然晚于会话开始 → 不可能是
+// 水位计数过的旧请求 → 放行（引擎 id 复用同样放行）。清理删除了行之后，
+// 行级 started_at 基准同样不可得，时间是最强证明。
+//
+// 注意：wmAt 不得取 cp.UpdatedAt——它随通道A 每轮采样推进（每 tick 的
+// flush 都重写 checkpoint），首次读取时刻 ≈ 连接后一个轮询间隔，连接后
+// 最初数秒内启动的新请求会被误判为「清理前旧请求」过滤掉（E 核验实测：
+// 单请求行丢失的竞态根因）。
+func (c *BasaltCollector) chBWatermarkLocked(now time.Time) (seq, at int64, ok bool) {
 	if c.db == nil || c.registeredInstance == "" {
 		return 0, 0, false
 	}
@@ -475,7 +593,7 @@ func (c *BasaltCollector) chBWatermarkLocked() (seq, at int64, ok bool) {
 		return 0, 0, false
 	}
 	if !c.chB.watermarkSeeded {
-		c.chB.watermarkAtMS = cp.UpdatedAt
+		c.chB.watermarkAtMS = now.UnixMilli()
 		c.chB.watermarkSeeded = true
 	}
 	return cp.LastRequestIDSeq, c.chB.watermarkAtMS, true
@@ -652,6 +770,9 @@ func mapMonitorRecord(rec map[string]any, instanceID string) storage.RequestLogR
 	}
 	row.InputTokens = input
 	row.OutputTokens = int64(fnum(usage["completion_tokens"]))
+	// total = input + output（与 requests[] 行 buildRequestRow 同口径；
+	// cached ⊆ input 不重复计入）。缺失字段时不得落 total=0（E 9203 缺陷）。
+	row.TotalTokens = row.InputTokens + row.OutputTokens
 	cached := int64(fnum(mapOf(usage["prompt_tokens_details"])["cached_tokens"]))
 	if cached == 0 {
 		cached = int64(fnum(timings["cache_n"]))

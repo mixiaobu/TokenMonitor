@@ -1,14 +1,14 @@
 <script setup lang="ts">
-// 活动请求 — design-system §5(4):只展示 排队中/预填充/生成中;已完成请求视图层过滤
+// 实时请求 — design-system §5(4):只展示 排队中/预填充/生成中;已完成请求视图层过滤
 // (不改 store)。请求完成即从列表移除(store.requests 由 SSE requests 事件驱动)。
-// 空闲/无活跃请求 → EmptyState 空状态(引擎离线→wifi-off;在线无请求→inbox)。
+// 空闲/无进行中请求 → EmptyState 空状态(引擎离线→wifi-off;在线无请求→inbox)。
 // 桌面:DataTable 六列,全部列固定宽度 → 布局稳定不跳动;阶段列 8px 状态点+文字。
 // 移动(<768,useMobile):三行式卡片;不可得 →「—」,绝不虚构。
 // 标识(契约 §7):主标签 = 槽位编号「槽位 N」(N=slot id);`slot-编号:时间戳` 是内部键
 // (列表 key/身份判断保留,row-key=id),不展示;正式请求 ID(引擎 r_NNNN)仅在用量页
 // 历史请求记录表展示,本表不出现。
-// 术语(契约 §2.4):活动请求/输入 Token/输出 Token/生成速率(单请求)/耗时。
-// 紧凑值:活动请求 Token → formatTokenUsage + ExactValue(exactUnit=Token);
+// 术语(契约 §2.4):实时请求/输入 Token/输出 Token/生成速率(单请求)/耗时。
+// 紧凑值:实时请求 Token → formatTokenUsage + ExactValue(exactUnit=Token);
 // 耗时 → formatLatencyMs;槽位编号保持原始整数(不换算)。
 // 新鲜度:requestsStale(请求采集间隔 + offset 校正,useFreshness 提供)→
 // 列表有数据时头部显示「更新停摆」过期标记。
@@ -63,7 +63,7 @@ function elapsedTitle(v: unknown): string | undefined {
 </script>
 
 <template>
-  <Panel :title="'活动请求'">
+  <Panel :title="'实时请求'">
     <template #actions>
       <!-- 过期标记(§5):采样长时间未推进且列表有数据时提示;空列表由空态语汇承载 -->
       <span

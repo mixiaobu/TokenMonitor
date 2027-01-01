@@ -3,7 +3,7 @@
 // 平均每次用量(单日范围)或日均用量。MetricGrid 网格(宽屏六列/中屏三列/移动两列三行)。
 // 层级:输入 Token 下挂「预填充」用量、缓存复用下挂「缓存命中率」(formatPercentFromRatio);
 // 散落的「实际预填充」单独文字行与常驻「用量统计自 … 开始记录」长句已删——
-// 覆盖范围信息并入「部分统计」徽标弹层(统计开始时间 + 缺失时段,点击固定/悬停临时)。
+// 覆盖范围信息并入「统计不完整」徽标弹层(统计开始时间 + 缺失时段,点击固定/悬停临时)。
 // 紧凑值接线:Token 类 → formatTokenUsage + ExactValue(exactUnit=Token);
 // 请求数 → formatRequestCount + ExactValue(exactUnit=次);标签已含含义,数字后不重复单位;
 // 平均值计算后一次性做最终精度(禁先 Math.round 再缩写)。
@@ -28,7 +28,7 @@ const props = defineProps<{
   loading: boolean
   error: string | null
   singleDay: boolean
-  /** 今日统计完整性(/overview,store 持有);partial/estimated_time/unknown → 「部分统计」徽标。 */
+  /** 今日统计完整性(/overview,store 持有);partial/estimated_time/unknown → 「统计不完整」徽标。 */
   overviewCompleteness?: UsageCompleteness | null
   /** 用量统计开始时间(unix ms;/overview usage_started_at)。 */
   overviewStartedAt?: number | null
@@ -81,7 +81,7 @@ const dailyAvg = computed(() =>
   untrusted.value ? null : (props.summary?.daily_avg_tokens ?? null),
 )
 
-// 「部分统计」徽标:今日统计不完整时渲染,点击固定/悬停临时展示覆盖范围明细。
+// 「统计不完整」徽标:今日统计不完整时渲染,点击固定/悬停临时展示覆盖范围明细。
 const partialStatsVisible = computed(
   () =>
     props.overviewCompleteness === 'partial' ||
@@ -186,7 +186,7 @@ const gapLines = computed<string[]>(() => {
       </div>
     </MetricGrid>
 
-    <!-- 「部分统计」简洁徽标:点击固定/悬停临时看覆盖范围(统计开始时间+缺失时段)。
+    <!-- 「统计不完整」简洁徽标:点击固定/悬停临时看覆盖范围(统计开始时间+缺失时段)。
          常驻长句「用量统计自 … 开始记录」已删(信息并入本弹层,契约 §9)。 -->
     <div v-if="props.summary && partialStatsVisible" class="summary-meta">
       <span
@@ -196,7 +196,7 @@ const gapLines = computed<string[]>(() => {
       >
         <Badge
           tone="warn"
-          text="部分统计"
+          text="统计不完整"
           :title="`统计状态:${completenessText(props.overviewCompleteness)} — 悬停/点击查看明细`"
         />
         <div class="ps-pop" role="tooltip">
@@ -301,7 +301,7 @@ const gapLines = computed<string[]>(() => {
   overflow-wrap: anywhere;
 }
 
-/* 「部分统计」徽标弹出层(绝对定位小卡,不占布局;悬停/点击展示) */
+/* 「统计不完整」徽标弹出层(绝对定位小卡,不占布局;悬停/点击展示) */
 .ps-wrap {
   position: relative;
   display: inline-flex;

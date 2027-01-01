@@ -228,7 +228,7 @@ describe('useFreshness computed', () => {
     expect(hardwareStale.value).toBe(false)
   })
 
-  it('活动请求判定:requestsAt 停摆翻转与恢复', async () => {
+  it('实时请求判定:requestsAt 停摆翻转与恢复', async () => {
     const { useFreshness } = await import('@/composables/useFreshness')
     const { useEngineStore } = await import('@/stores/engine')
     setActivePinia(createPinia())

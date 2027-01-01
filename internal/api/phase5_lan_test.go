@@ -377,6 +377,26 @@ func TestPhase5LANAccessMatrix(t *testing.T) {
 	}
 }
 
+// TestLANUsageStatusGated 契约 R3 §6(发布默认):usage/status 携带数据库
+// 内部信息(路径/schema/通道),与 /api/v1/debug/* 同做 loopback 门禁——
+// 回环 200,远程 403 forbidden_remote。远程 UI 唯一消费方(用量页缺口
+// 明细)按占位降级,图表来自 summary/trend 不受影响。
+func TestLANUsageStatusGated(t *testing.T) {
+	e := newRelistenEnv(t)
+	w := e.do(t, http.MethodGet, "/api/v1/usage/status", loopback, "")
+	if w.Code != http.StatusOK {
+		t.Errorf("loopback GET usage/status → %d (%s)", w.Code, w.Body.String())
+	}
+	w = e.do(t, http.MethodGet, "/api/v1/usage/status", lanAddr, "")
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("LAN GET usage/status → %d, want 403", w.Code)
+	}
+	errObj := keysOf(t, w.Body.Bytes())["error"].(map[string]any)
+	if errObj["code"] != CodeForbiddenRemote {
+		t.Errorf("LAN usage/status code = %v, want %q", errObj["code"], CodeForbiddenRemote)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Task 2 ④⑤⑥: the API key never leaves the process.
 // ---------------------------------------------------------------------------

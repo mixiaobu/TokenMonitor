@@ -54,13 +54,13 @@ type Options struct {
 	// WindowControl, when set, backs POST /api/v1/debug/window: it applies
 	// "show" / "hide" / "toggle" to the desktop window and returns whether
 	// the action was applied (false = rejected, e.g. window exiting).
-	// nil → the endpoint answers HTTP 501. Loopback-only, like the other
-	// state-changing routes.
+	// nil → the endpoint answers HTTP 501. Loopback-only, like every other
+	// debug route (contract R3 §6).
 	WindowControl func(action string) bool
 	// SlowLog, when set, backs GET /api/v1/debug/slowlog: it returns the
 	// stage-timing ring buffer (summary/overview/collector phases) as a
 	// JSON-serializable value. nil → the endpoint answers HTTP 501.
-	// Read-only and open to every client, like the other debug GETs.
+	// Read-only; loopback-only, like the other debug GETs.
 	SlowLog func() any
 }
 
@@ -160,6 +160,14 @@ func New(opts Options) (*Server, error) {
 
 	// SSE endpoint (contract §2).
 	mux.Handle("GET /api/v1/events", opts.SSE)
+
+	// Debug surface (contract R3 §6, RELEASE DEFAULT): everything below is
+	// loopback-only — remote callers get 403 forbidden_remote. The debug
+	// routes carry this machine's runtime counters, window state/control,
+	// SSE diagnostics and stage timings; a LAN client has no use for them
+	// and they leak local state. /api/v1/debug/stats is additionally gated
+	// by TOKENMONITOR_DEBUG (registration), the rest are always registered.
+	// usage/status internal info is gated the same way in the api layer.
 
 	// Gated debug endpoint: GET /api/v1/debug/stats, registered only when
 	// TOKENMONITOR_DEBUG=1 (debug.go).

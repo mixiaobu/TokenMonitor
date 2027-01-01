@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// 核心指标六项 — 今日用量 / 输入 Token / 输出 Token / 生成吞吐率 / 活跃请求 / 今日请求数。
+// 核心指标六项 — 今日用量 / 输入 Token / 输出 Token / 生成吞吐率 / 并发请求 / 今日请求数。
 // 布局:MetricGrid 网格(宽屏六列 / 中屏三列 / 移动两列三行),格子内容自定义:
 // - 今日用量与生成吞吐率为主指标(--fs-hero 视觉权重);其余四项 --fs-primary;
-// - 活跃请求自模型信息区移入本区(去重展示),保持原始整数「running / slots」(不换算);
-// - 「部分统计」徽标并入「今日用量」标签行(不独占一行;悬停/点击看覆盖范围+缺失时段)。
+// - 并发请求自模型信息区移入本区(去重展示),保持原始整数「running / slots」(不换算);
+// - 「统计不完整」徽标并入「今日用量」标签行(不独占一行;悬停/点击看覆盖范围+缺失时段)。
 // 紧凑值接线:Token 类 → formatTokenUsage + ExactValue(exactUnit=Token);
 // 今日请求数 → formatRequestCount + ExactValue(exactUnit=次);标题已含含义,数字后不重复单位;
 // 平均值类计算后一次性做最终精度(本页无平均指标;用量页摘要同规则)。
@@ -56,7 +56,7 @@ const requestCount = computed(() =>
   historyReady.value && !statsUntrusted.value ? (today.value?.request_count ?? null) : null,
 )
 
-/** 活跃请求(自模型信息区移入,去重):原始整数 running / slots,不换算;
+/** 并发请求(自模型信息区移入,去重):原始整数 running / slots,不换算;
  *  不可得 →「—」,绝不虚构。排队数非零时经 title 披露(不撑破格子)。 */
 const concurrency = computed(() => engine.value?.concurrency ?? null)
 const concurrencyText = computed(() => {
@@ -67,7 +67,7 @@ const concurrencyText = computed(() => {
 const concurrencyTitle = computed(() => {
   const c = concurrency.value
   if (!c) return ''
-  const base = `活跃请求 ${c.running} / 槽位 ${c.slots}`
+  const base = `并发请求 ${c.running} / 槽位 ${c.slots}`
   return c.queued > 0 ? `${base} · 排队 ${c.queued}` : base
 })
 
@@ -88,7 +88,7 @@ const notReady = computed(() => !streamReady.value && !historyReady.value && !en
 <template>
   <section class="today-summary">
     <MetricGrid :cols="{ wide: 6, medium: 3, mobile: 2 }">
-      <!-- 今日用量:主指标 + 「部分统计」徽标并入标签行(不独占一行) -->
+      <!-- 今日用量:主指标 + 「统计不完整」徽标并入标签行(不独占一行) -->
       <div class="ts-cell">
         <div class="ts-label">
           <span>今日用量</span>
@@ -136,9 +136,9 @@ const notReady = computed(() => !streamReady.value && !historyReady.value && !en
         <div v-if="speed.sub" class="ts-sub">{{ speed.sub }}</div>
       </div>
 
-      <!-- 活跃请求:原始整数(不换算);自模型信息区移入 -->
+      <!-- 并发请求:原始整数(不换算);自模型信息区移入 -->
       <div class="ts-cell" :title="concurrencyTitle || undefined">
-        <div class="ts-label">活跃请求</div>
+        <div class="ts-label">并发请求</div>
         <div class="ts-value primary">{{ concurrencyText }}</div>
       </div>
 

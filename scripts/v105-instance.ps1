@@ -136,6 +136,10 @@ switch ($Action) {
         $env:APPDATA = $AppData
         Write-Host ("launching: " + $Exe)
         Write-Host ("  TM_INSTANCE=" + $Instance + "  APPDATA=" + $AppData)
+        # Exit forensics (main.go writeExitRecord): isolated instances on this
+        # shared machine sometimes die silently (WebView2 browser-process crash
+        # -> os.Exit(-1), main.go header); the exit file records code+reason.
+        $env:TM_EXIT_FILE = Join-Path $AppData "exit.txt"
         $proc = Start-Process -FilePath $Exe -WorkingDirectory (Split-Path -Parent $Exe) `
             -PassThru -WindowStyle Normal `
             -RedirectStandardOutput $logFile -RedirectStandardError ($logFile + ".err")

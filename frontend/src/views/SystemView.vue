@@ -113,7 +113,7 @@ async function onReinit(): Promise<void> {
         未检测到 GPU
       </p>
 
-      <!-- 统一工具栏:时间范围 + 重新检测同排(减少独占行与垂直留白) -->
+      <!-- 统一工具栏:时间范围 + 重新检测同排;ghost 次级动作权重,窄屏自然换行 -->
       <div class="win-row">
         <span class="win-label">时间范围</span>
         <SegmentedControl
@@ -124,7 +124,7 @@ async function onReinit(): Promise<void> {
         />
         <button
           type="button"
-          class="btn btn-secondary win-reinit"
+          class="btn btn-ghost win-reinit"
           :disabled="reinitBusy"
           @click="onReinit"
         >
@@ -170,14 +170,16 @@ async function onReinit(): Promise<void> {
   font-size: var(--fs-aux);
   color: var(--text-2);
 }
-/* 重新检测按钮靠右,与时间范围同一工具栏行;移动换行后占满整行 */
+/* 重新检测按钮:ghost 次级动作权重(与卡片内次级动作一致,非主 CTA)。
+   桌面与时间范围同排靠右;窄屏放不下时自然换行(不强制占满整行)。 */
 .win-reinit {
   margin-left: auto;
 }
+/* 移动工具栏动作按钮收紧水平内边距(全局 .btn 移动的 16px 面向常规按钮):
+   390px 宽按钮得以与时间范围同排;360/320 空间仍不足则自然换行。 */
 @media (max-width: 767px) {
   .win-reinit {
-    margin-left: 0;
-    width: 100%;
+    padding: 0 var(--sp-2);
   }
 }
 .blocks {

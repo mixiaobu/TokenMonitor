@@ -310,8 +310,8 @@ func TestMalformedMetricsJSON(t *testing.T) {
 // TestEngineMathAcceptance is the mandated end-to-end acceptance:
 // cumulative 1000 → 1150 over 1.5s renders as 100 tok/s (NOT 150), via the
 // reset-guarded live.generated cross-tick diff when live.tok_s is absent.
-// v1.0.5R2 §2.1: the diff requires a stable active-request identity — the
-// fixture carries a stable completed-request id (requests[0]) as identity.
+// v1.0.5R3 §3：身份只取新鲜 /slots 活动集（稳定单解码槽位）——requests[]
+// 环头不再充当身份源；首采样建基线不差分，第二 tick 才差分。
 func TestEngineMathAcceptance(t *testing.T) {
 	e := NewEngine()
 	t1, t2 := testNow, testNow.Add(1500*time.Millisecond)
@@ -319,13 +319,19 @@ func TestEngineMathAcceptance(t *testing.T) {
 		return []byte(fmt.Sprintf(`{
           "engine":{"model":"test-model","commit":"abc123"},
           "live":{"state":"generating","generated":%d,"tok_s":null},
-          "requests":[{"id":"r_0001","slot":0,"time":1767268700,"duration_s":1,"finish":"stop",
-                       "prompt_tokens":100,"reused":0,"output_tokens":88,"decode_tok_s":88}],
+          "requests":[],
           "totals":{"since":1000,"requests":0},
           "started":1767268000
         }`, gen))
 	}
-	// Tick 1: no previous sample yet → the tick renders 0 (no baseline).
+	// 身份锚：稳定单解码槽位（R3：身份仅源于 /slots）。
+	slots := []byte(`[
+      {"id":0,"is_processing":true,"state":"decoding","tok_s":null,"generated":0,"started":1767268700}
+    ]`)
+	if _, err := e.OnSlots(slots, t1); err != nil {
+		t.Fatal(err)
+	}
+	// Tick 1: 首采样 → 建基线，不差分（无上一有效样本）。
 	if _, _, err := e.OnMetrics(body(1000), t1); err != nil {
 		t.Fatal(err)
 	}
@@ -487,10 +493,10 @@ func TestOldFastNewSlowTransition(t *testing.T) {
 	}
 }
 
-// TestSlotsLaterThanMetrics v1.0.5R2 §2.6：/slots 晚于 metrics 到达。
-// 首 tick 身份只能取 requests[] 回退（done:r_0001）；/slots 首次到达后
-// 身份源切换（done:* → 槽位身份）——跨源切换 tick 保守跳过（nil），
-// 此后槽位身份稳定 → 差分恢复。
+// TestSlotsLaterThanMetrics v1.0.5R2 §2.6 / R3 §3：/slots 晚于 metrics 到达。
+// metrics 先行时身份未知（requests[] 环头回退已删除）→ 基线不生效；
+// /slots 首次到达后的 tick 建立首个有效基线（不差分），此后槽位身份
+// 稳定 → 差分恢复。
 func TestSlotsLaterThanMetrics(t *testing.T) {
 	e := NewEngine()
 	metrics := func(gen int) []byte {
@@ -503,22 +509,22 @@ func TestSlotsLaterThanMetrics(t *testing.T) {
           "started":1767268000
         }`, gen))
 	}
-	// metrics 先行（/slots 尚未轮询）：身份 = done:r_0001。
+	// metrics 先行（/slots 尚未轮询）：身份未知 → 基线不生效。
 	if _, _, err := e.OnMetrics(metrics(1000), testNow); err != nil {
 		t.Fatal(err)
 	}
-	// /slots 晚到：activeID = 槽位身份。
+	// /slots 晚到：activeID = 槽位身份（新鲜）。
 	slots := []byte(`[
       {"id":0,"is_processing":true,"state":"decoding","tok_s":null,"generated":0,"started":1767268700}
     ]`)
 	if _, err := e.OnSlots(slots, testNow.Add(500*time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
-	// 跨源切换 tick：身份源变化 → 保守跳过 → nil。
+	// 首个有效基线 tick：身份已知但无上一有效样本 → 不差分 → nil。
 	if _, _, err := e.OnMetrics(metrics(1150), testNow.Add(1500*time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
-	// 槽位身份稳定 → 差分恢复：+150/1.5s → 100 tok/s。
+	// 槽位身份稳定 → 差分：+150/1.5s → 100 tok/s。
 	if _, _, err := e.OnMetrics(metrics(1300), testNow.Add(3*time.Second)); err != nil {
 		t.Fatal(err)
 	}

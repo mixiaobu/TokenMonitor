@@ -29,7 +29,9 @@ func newRuntimeDebugServer(t *testing.T, state func() (string, bool), control fu
 func TestRuntimeDebugRuntimeShape(t *testing.T) {
 	s := newRuntimeDebugServer(t, nil, nil)
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/debug/runtime", nil))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/debug/runtime", nil)
+	req.RemoteAddr = "127.0.0.1:1" // loopback 门禁端点(契约 R3 §6)
+	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -57,7 +59,9 @@ func TestRuntimeDebugRuntimeShape(t *testing.T) {
 func TestRuntimeDebugWindowPlaceholderWithoutInjection(t *testing.T) {
 	s := newRuntimeDebugServer(t, nil, nil)
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/debug/window", nil))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/debug/window", nil)
+	req.RemoteAddr = "127.0.0.1:1"
+	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -74,7 +78,9 @@ func TestRuntimeDebugWindowPlaceholderWithoutInjection(t *testing.T) {
 func TestRuntimeDebugWindowWithInjection(t *testing.T) {
 	s := newRuntimeDebugServer(t, func() (string, bool) { return "hidden", true }, nil)
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/debug/window", nil))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/debug/window", nil)
+	req.RemoteAddr = "127.0.0.1:1"
+	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}

@@ -3,8 +3,11 @@
 //
 // Unlike /api/v1/debug/stats (debug.go, gated by TOKENMONITOR_DEBUG=1)
 // these routes are ALWAYS registered: the verification scripts drive a
-// normal release build, and the surface is tiny (two GETs + one loopback
-// POST) with no secrets exposed.
+// normal release build. The surface carries no secrets, but it is
+// loopback-only (contract R3 §6, release default): the GETs expose
+// runtime/memory/window state of THIS machine and the POST drives the
+// desktop window that only exists here — remote callers get 403
+// forbidden_remote.
 package server
 
 import (
@@ -32,13 +35,16 @@ import (
 //	  the action was applied (false = the state machine rejected it, e.g.
 //	  during Exiting). nil → POST answers HTTP 501.
 //
-// Permissions follow the existing route precedent: the GETs are read-only
-// and open to every client (same treatment as the rest of /api/v1); the
-// POST mutates the DESKTOP window, which only exists on this machine, so
-// it is loopback-only — the same rule as PUT /settings and the cleanup
+// Permissions (contract R3 §6, release default): the whole debug surface is
+// loopback-only — GETs expose this machine's runtime/window state, POST
+// mutates the DESKTOP window which only exists here. Remote callers get
+// 403 forbidden_remote, the same rule as PUT /settings and the cleanup
 // POSTs (api.CodeForbiddenRemote).
 func registerRuntimeDebug(mux *http.ServeMux, windowState func() (string, bool), windowControl func(string) bool) {
-	mux.HandleFunc("GET /api/v1/debug/runtime", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/v1/debug/runtime", func(w http.ResponseWriter, r *http.Request) {
+		if !requireLoopbackDebug(w, r) {
+			return
+		}
 		var ms runtime.MemStats
 		// ReadMemStats stops the world briefly. These endpoints are meant
 		// for low-frequency verification sampling (seconds apart), never a
@@ -56,7 +62,10 @@ func registerRuntimeDebug(mux *http.ServeMux, windowState func() (string, bool),
 		})
 	})
 
-	mux.HandleFunc("GET /api/v1/debug/window", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/v1/debug/window", func(w http.ResponseWriter, r *http.Request) {
+		if !requireLoopbackDebug(w, r) {
+			return
+		}
 		if windowState == nil {
 			// Placeholder shape asserted by runtime_debug_test.go until the
 			// app layer wires the tray state machine in.
@@ -106,4 +115,18 @@ func isLoopbackRemote(r *http.Request) bool {
 		host = r.RemoteAddr
 	}
 	return host == "127.0.0.1" || host == "::1" || strings.EqualFold(host, "localhost")
+}
+
+// requireLoopbackDebug is the loopback gate shared by every /api/v1/debug/*
+// route (contract R3 §6, release default): the debug surface carries runtime
+// counters, window state/control and connection diagnostics of THIS machine
+// only, so a non-loopback caller gets the contract 403 shape (code
+// forbidden_remote) instead of a payload. Returns true when the request may
+// proceed.
+func requireLoopbackDebug(w http.ResponseWriter, r *http.Request) bool {
+	if isLoopbackRemote(r) {
+		return true
+	}
+	api.WriteError(w, http.StatusForbidden, api.CodeForbiddenRemote, "仅允许从本机(127.0.0.1)访问诊断接口")
+	return false
 }

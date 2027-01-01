@@ -1,0 +1,38 @@
+{
+  "demo_mode": false,
+  "engine": {
+    "type": "basalt",
+    "base_url": "http://127.0.0.1:9486",
+    "api_key_set": false,
+    "api_key_masked": ""
+  },
+  "collection": {
+    "engine_interval_ms": 1000,
+    "hardware_interval_ms": 2000,
+    "slots_interval_ms": 1000,
+    "request_retention_days": 30,
+    "history_retention_days": 366
+  },
+  "network": {
+    "lan_enabled": true,
+    "port": 9487,
+    "bind_address": "127.0.0.1",
+    "local_urls": null,
+    "lan_urls": null,
+    "interfaces": null,
+    "addresses": null,
+    "recommended": null
+  },
+  "appearance": {
+    "theme": "system"
+  },
+  "desktop": {
+    "close_to_tray": true,
+    "start_minimized": false
+  },
+  "about": {
+    "name": "TokenMonitor",
+    "version": "1.0.5",
+    "data_dir": "C:\\Users\\mixiaobu\\Desktop\\ai\\LlamaMonitor\\TokenMonitor\\tests\\.v103-wails-appdata-56192\\TokenMonitor"
+  }
+}

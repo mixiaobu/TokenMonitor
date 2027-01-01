@@ -335,6 +335,10 @@ func TestChannelB_MapMonitorRecordFields(t *testing.T) {
 	if row.PrefillTokens == nil || *row.PrefillTokens != 50 {
 		t.Errorf("prefill = %v, want 50 (90-40)", row.PrefillTokens)
 	}
+	// total = input + output（E 9203 缺陷：列表源行缺 total → 0）。
+	if row.TotalTokens != 100 {
+		t.Errorf("TotalTokens = %d, want 100 (90+10)", row.TotalTokens)
+	}
 	// TTFT: first_token_s=2.168s → 2168ms (±1).
 	if row.TTFTMs == nil {
 		t.Fatalf("TTFTMs = nil, want ~2168")
@@ -429,5 +433,135 @@ func TestChannelB_ShapeGate_EmptyListPasses(t *testing.T) {
 	c, clk := chBStart(t, fe, db, []map[string]any{}, 0) // legal: engine up, no requests yet
 	if !chBProbeSettled(t, c, clk) {
 		t.Errorf("listActive = false, want true (empty list is legal → list enabled)")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// R3 真缺陷回归（E 9203）：双源并存单行 + total 正确。
+//
+// 真实引擎的 /api/monitor 记录 id 是随机 hex，与 /metrics requests[] 的
+// r_NNNN 是两个 id 空间——行主键不同。旧实现：列表源激活后 requests[] 完成
+// 行仍走直接提交 → 同一请求落两行（r_ 行 total 正确、hex 行 total=0 且
+// (in,out) 成对重复）。新实现：列表激活期间缓冲，排空/提交路径按 started_at
+// 跨源去重 → 单行。
+// ---------------------------------------------------------------------------
+
+func TestChannelB_DualSourceSingleRowAndTotal(t *testing.T) {
+	fe := newFakeEngine(t)
+	db := newTestDB(t)
+	start := recentEpoch(-3)
+	// 列表源记录：hex id（与 requests[] 的 r_0070 同一请求、同一 started_at）。
+	hexRec := chBRec("abc80127329", "completed")
+	hexRec["started_at"] = start
+	hexRec["finished_at"] = start + 2
+	c, clk := chBStart(t, fe, db, []map[string]any{hexRec}, 0)
+	// 探测已确认列表源（hex 行已提交）。现在同一请求出现在 requests[] 环。
+	fe.AddCompletedRequest(metricsRequestEntry("r_0070", 0, start, 2.0, "stop",
+		90, 10, 40, 500.0, 80.0, 0.05))
+	// 越过最大阶梯档确保列表重轮询（排空缓冲行）。
+	clk.Advance(121 * time.Second)
+	tick(t, c, clk.Now())
+
+	rows := requestLogRows(t, db)
+	if len(rows) != 1 {
+		t.Fatalf("行数 = %d, want 1（双源单行；旧实现会得 2：r_0070 行 + hex 行）: %+v", len(rows), rows)
+	}
+	if want := chBInstanceID() + ":abc80127329"; rows[0].ID != want {
+		t.Errorf("row ID = %q, want %q（列表源 hex 行）", rows[0].ID, want)
+	}
+	if rows[0].TotalTokens != 100 {
+		t.Errorf("TotalTokens = %d, want 100（in 90 + out 10；缺陷形状为 total=0）", rows[0].TotalTokens)
+	}
+	if rows[0].InputTokens != 90 || rows[0].OutputTokens != 10 {
+		t.Errorf("in/out = %d/%d, want 90/10", rows[0].InputTokens, rows[0].OutputTokens)
+	}
+}
+
+// TestChannelB_DegradeWindowNoDuplicate 降级窗口与列表重激活的跨源去重：
+//  1. 列表源提交 hex 行 → 连续 5 次列表失败降级回 requests[]；
+//  2. 新请求同时进入环与 deque → 降级稳态下环行提交（r_ id，跨源台账不
+//     误杀）；
+//  3. 引擎重连 → 探测重确认列表源 → deque 里该请求的 hex 记录被环台账
+//     反向去重（不以 hex id 重落一行）。
+//
+// 旧实现：步骤 2 的环行与 deque 中既有请求都可能双落（id 空间不同）。
+func TestChannelB_DegradeWindowNoDuplicate(t *testing.T) {
+	fe := newFakeEngine(t)
+	db := newTestDB(t)
+	start1 := recentEpoch(-6)
+	start2 := recentEpoch(-3)
+	rec1 := chBRec("abc80127329", "completed")
+	rec1["started_at"] = start1
+	rec1["finished_at"] = start1 + 2
+	c, clk := chBStart(t, fe, db, []map[string]any{rec1}, 0)
+	if rows := requestLogRows(t, db); len(rows) != 1 {
+		t.Fatalf("初始提交行数 = %d, want 1（列表源 hex 行）", len(rows))
+	}
+
+	// 连续 5 次列表失败（越过阶梯档逐次触发）→ 降级回 requests[]。
+	fe.ForceStatus("/api/monitor", 500)
+	for i := 0; i < 5; i++ {
+		clk.Advance(4 * time.Second)
+		tick(t, c, clk.Now())
+	}
+	bc := c // chBStart 返回具体 *BasaltCollector
+	bc.mu.Lock()
+	listActive := bc.chB.listActive
+	bc.mu.Unlock()
+	if listActive {
+		t.Fatalf("5 次列表失败后 listActive = true, want false（应降级）")
+	}
+
+	// 新请求 r_0071 同时进入环与 deque → 降级稳态：环行提交一次。
+	fe.AddCompletedRequest(metricsRequestEntry("r_0071", 1, start2, 2.0, "stop",
+		90, 10, 40, 500.0, 80.0, 0.05))
+	rec2 := chBRec("def80127330", "completed")
+	rec2["started_at"] = start2
+	rec2["finished_at"] = start2 + 2
+	fe.SetMonitorRecords([]map[string]any{rec2, rec1}, 0)
+	clk.Advance(4 * time.Second)
+	tick(t, c, clk.Now())
+
+	rows := requestLogRows(t, db)
+	if len(rows) != 2 {
+		t.Fatalf("降级稳态行数 = %d, want 2（hex rec1 + 环 r_0071）: %+v", len(rows), rows)
+	}
+	var r0071 *storage.RequestLogRow
+	for i := range rows {
+		if strings.Contains(rows[i].ID, "r_0071") {
+			r0071 = &rows[i]
+		}
+	}
+	if r0071 == nil {
+		t.Fatalf("缺少 r_0071 环行: %+v", rows)
+	}
+	if r0071.TotalTokens != 130 {
+		t.Errorf("r_0071 TotalTokens = %d, want 130 (90+40)", r0071.TotalTokens)
+	}
+
+	// 引擎重连 → 连接边沿重武装探测 → 列表源复确认：deque 中 r_0071 的 hex
+	// 记录被环台账反向去重 → 仍是 2 行（不得出现 def80127330 行）。
+	fe.SetDown(true)
+	clk.Advance(2 * time.Second)
+	tick(t, c, clk.Now())
+	fe.SetDown(false)
+	fe.ForceStatus("/api/monitor", 0)
+	clk.Advance(2 * time.Second)
+	tick(t, c, clk.Now())
+	driveUntil(t, c, clk, "list re-activation", func() bool {
+		bc.mu.Lock()
+		defer bc.mu.Unlock()
+		return bc.chB.listActive
+	})
+	clk.Advance(121 * time.Second)
+	tick(t, c, clk.Now())
+	rows = requestLogRows(t, db)
+	if len(rows) != 2 {
+		t.Fatalf("重激活后行数 = %d, want 2（hex rec2 应被环台账去重）: %+v", len(rows), rows)
+	}
+	for _, r := range rows {
+		if strings.Contains(r.ID, "def80127330") {
+			t.Errorf("重激活后出现 hex 重复行 %q（r_0071 已提交过）", r.ID)
+		}
 	}
 }

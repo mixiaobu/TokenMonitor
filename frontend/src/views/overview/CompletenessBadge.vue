@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 低干扰「部分统计」标识 — 仅在今日用量统计不完整时渲染
+// 低干扰「统计不完整」标识 — 仅在今日用量统计不完整时渲染
 // (partial/estimated_time/unknown;complete/empty/旧后端无字段 → 不渲染,向后兼容)。
 // 悬停或点击展示:统计开始时间 / 缺失时段 / 受影响指标(术语冻结 §6)。
 // 不重设计 UI:复用 Badge,弹出层为绝对定位小卡,不占布局空间。
@@ -53,7 +53,7 @@ const affectedText = computed(() => {
   >
     <Badge
       tone="warn"
-      text="部分统计"
+      text="统计不完整"
       :title="`统计状态:${completenessText(usageCompleteness)} — 悬停/点击查看明细`"
     />
     <div class="cb-pop" role="tooltip">

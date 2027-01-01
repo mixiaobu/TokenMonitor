@@ -285,16 +285,17 @@ func (c *BasaltCollector) applyMetricsResultLocked(res *fetchResult, now time.Ti
 	c.reqChanged = true
 
 	if len(completed) > 0 {
-		if c.chBWantsList() && !c.chB.listActive && !c.chB.probed {
-			// channel B probe pending (contract §四 single-source
-			// switch): buffer the requests[] rows instead of queueing. The
-			// probe (same Tick, in pollMonitor) either discards them (list
-			// confirmed → /api/monitor takes over seamlessly, deque ⊇ ring) or
-			// drains them (fallback → requests[] stays the row source). Avoids
-			// double-committing the same request from both sources.
+		if c.chBWantsList() && (c.chB.listActive || !c.chB.probed) {
+			// 探测未决或列表源激活 → 缓冲 requests[] 行（契约 §四 单源
+			// 切换）：列表确认/轮询成功 → 结构丢弃（deque ⊇ 环）；降级/
+			// 回退 → 排空提交。直接提交会让同一请求落两行——两个 id 空间
+			// （hex vs r_NNNN）行主键不同（E 9203 缺陷：hex 行 total=0 与
+			// r_ 行成对重复）。
 			c.chB.pendingRows = append(c.chB.pendingRows, completed...)
 		} else {
-			c.queueRowsLocked(completed)
+			// 通道B off / 无 DB，或回退/降级稳态 → requests[] 行源
+			// （跨源去重提交）。
+			c.chBRingCommitLocked(completed)
 		}
 	}
 
@@ -511,6 +512,14 @@ func (c *BasaltCollector) tick(now time.Time, forward bool) []collector.Event {
 		if e, h := c.intervals(); e > 0 || h > 0 {
 			if e > 0 {
 				c.engineMS = e
+				// v1.0.5R3 §2: 采集间隔热更新 → 重注入引擎差分连续性窗口
+				// （仅值变化时转发；可选接口——测试桩可不实现）。
+				if e != c.engineIntervalInjected {
+					c.engineIntervalInjected = e
+					if s, ok := c.eng.(interface{ SetEngineInterval(time.Duration) }); ok {
+						s.SetEngineInterval(time.Duration(e) * time.Millisecond)
+					}
+				}
 			}
 			if h > 0 {
 				c.hwMS = h

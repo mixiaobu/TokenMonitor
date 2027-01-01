@@ -70,8 +70,10 @@ func (d *DB) QueryCount() int64 { return d.queryCount.Load() }
 func (d *DB) ResetQueryCount() { d.queryCount.Store(0) }
 
 // Stats 报告底层连接池统计（database/sql 原样）。slowlog 用 WaitDuration
-// 前后差值归因「DB 池等待」：本库为单连接池（SetMaxOpenConns(1)），等待
-// 即其他操作（采集写入/其他读取）占住唯一连接（v1.0.5R2 §4 卡顿归因）。
+// 前后差值归因「DB 池争用」：该计数器是**池全局累计**（所有 goroutine 的
+// 等待之和），差值只能读作窗口内池争用总量，不是单请求等待（v1.0.5R3 §6）。
+// 本库为单连接池（SetMaxOpenConns(1)），争用即其他操作（采集写入/其他
+// 读取）占住唯一连接（v1.0.5R2 §4 卡顿归因）。
 func (d *DB) Stats() sql.DBStats { return d.db.Stats() }
 
 // Close closes the database.

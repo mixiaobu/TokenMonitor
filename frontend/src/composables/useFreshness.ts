@@ -44,7 +44,7 @@ export interface FreshnessState {
   engineStale: ComputedRef<boolean>
   /** 硬件实时动态值过期(hardwareAt 停摆;采集器存活信号 collected_at 驱动)。 */
   hardwareStale: ComputedRef<boolean>
-  /** 活动请求采集停摆(requestsAt 停摆:/slots 成功轮询时刻超过请求采集间隔
+  /** 实时请求采集停摆(requestsAt 停摆:/slots 成功轮询时刻超过请求采集间隔
    *  阈值未推进;内容不变不触发——sampled_at 随轮询成功推进,契约 §5)。 */
   requestsStale: ComputedRef<boolean>
 }
@@ -76,7 +76,7 @@ export function useFreshness(): FreshnessState {
     ),
   )
 
-  // 活动请求(契约 §5):用请求采集间隔(slots_interval_ms)判定,
+  // 实时请求(契约 §5):用请求采集间隔(slots_interval_ms)判定,
   // 不借引擎间隔;sampled_at 随 /slots 成功轮询推进,内容不变不停摆。
   const requestsStale = computed<boolean>(() =>
     isSampleStale(store.requestsAt, now.value, store.slotsIntervalMs, DEFAULT_SLOTS_INTERVAL_MS),

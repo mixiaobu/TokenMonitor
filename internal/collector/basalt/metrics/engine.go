@@ -37,17 +37,12 @@ type Engine struct {
 
 	status model.EngineStatus // last engine status view
 	live   model.LiveState    // last live state view
-	// lastGenerated tracks live.generated for the reset-guarded cross-tick
-	// diff rate (only used when live.tok_s is missing AND the active-request
-	// identity is unchanged since the previous tick — v1.0.5R2 §2.1).
-	lastGenerated int64
 	// activeID is the canonical identity of the active-request set from the
 	// latest successful /slots ("" = never polled successfully or no active
-	// slots). It gates the live.generated cross-tick diff: the diff is only
-	// valid while the same request(s) were active across both ticks.
+	// slots). It is trusted ONLY while slotSampledAt stays within
+	// slotsFreshWindow — a stale anchor must not outlive the slots sample
+	// (v1.0.5R3 §3).
 	activeID string
-	// lastActiveID is the identity observed at the PREVIOUS OnMetrics tick.
-	lastActiveID string
 	// slotSampledAt is the instant of the latest successful OnSlots; the
 	// decode-slot count is only trusted while it stays within
 	// slotsFreshWindow (v1.0.5R2 §2.3). Zero = never sampled.
@@ -56,8 +51,14 @@ type Engine struct {
 	// interval, 4s), injected by the collector via SetSlotsInterval. The
 	// default matches the default 1s slots cadence.
 	slotsFreshWindow time.Duration
-	// lastSampleMS is the unix ms of the last OnMetrics; 0 = never sampled.
-	lastSampleMS int64
+	// engineInterval is the /metrics polling cadence (injected via
+	// SetEngineInterval), bounding the diff continuity window
+	// max(5×interval, 15s).
+	engineInterval time.Duration
+	// diffBase is the live.generated cross-tick diff baseline: one object,
+	// updated/invaluated as a WHOLE (v1.0.5R3 §2) — counter, identity,
+	// instance anchor and timestamp always describe the same valid sample.
+	diffBase diffBaseline
 
 	counters counterSet     // cumulative totals, reset-safe diffs
 	tp       throughputRing // 1h throughput ring (one point per tick)
@@ -97,7 +98,20 @@ func NewEngine() *Engine {
 	return &Engine{
 		live:             model.LiveState{State: model.PhaseUnavailable},
 		slotsFreshWindow: defaultSlotsFreshWindow,
+		engineInterval:   defaultEngineInterval,
 	}
+}
+
+// diffBaseline is the live.generated cross-tick diff baseline (v1.0.5R3 §2).
+// 整体更新、整体失效：generated/sampledAt/requestIdentity/engineInstance
+// 永远描述同一次有效计数器样本，禁止混用不同采样时刻的计数器/身份/时间。
+// valid=false 时其余字段只是最后一次观测的残留，不参与差分。
+type diffBaseline struct {
+	valid           bool
+	generated       int64
+	sampledAt       time.Time
+	requestIdentity string // 新鲜 /slots 活动集身份（"" = 未知）
+	engineInstance  string // 基线时刻的引擎实例锚（"" = 未知）
 }
 
 // ---------------------------------------------------------------------------
@@ -225,8 +239,9 @@ func (e *Engine) OnSlots(body []byte, now time.Time) ([]model.RequestInfo, error
 	}
 	e.mu.Lock()
 	e.decodeSlots = &n
-	// 活动请求身份（v1.0.5R2 §2.1 差分守卫）与采样时刻（§2.3 新鲜度）：
-	// 仅解析成功时推进——/slots 失败不更新（调用方已提前返回）。
+	// 活动请求身份（v1.0.5R3 §3 差分身份源：仅在新鲜窗口内可信，过期即
+	// 身份未知）与采样时刻（v1.0.5R2 §2.3 新鲜度）：仅解析成功时推进——
+	// /slots 失败不更新（调用方已提前返回）。
 	e.activeID = activeIdentity(active)
 	e.slotSampledAt = now
 	e.mu.Unlock()
@@ -246,9 +261,30 @@ func (e *Engine) SetSlotsInterval(d time.Duration) {
 	}
 }
 
+// SetEngineInterval wires the /metrics polling cadence: the diff continuity
+// window is max(5×interval, 15s) (v1.0.5R3 §2 — 两个有效样本间隔超过窗口 =
+// 连续性不可证 → 基线失效). Optional injection — the collector calls it at
+// construction and on hot update. d <= 0 restores the default.
+func (e *Engine) SetEngineInterval(d time.Duration) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.engineInterval = defaultEngineInterval
+	if d > 0 {
+		e.engineInterval = d
+	}
+}
+
 // defaultSlotsFreshWindow is the freshness floor when no slots interval is
 // injected (matches the default 1s slots cadence: max(3s, 4s) = 4s).
 const defaultSlotsFreshWindow = 4 * time.Second
+
+// defaultEngineInterval matches config.DefaultEngineIntervalMS — the
+// continuity-window default before the collector injects the real cadence.
+const defaultEngineInterval = time.Second
+
+// defaultContinuityFloor is the continuity-window floor: max(5×engine
+// interval, 15s) never shrinks below 15s (v1.0.5R3 §2).
+const defaultContinuityFloor = 15 * time.Second
 
 // activeIdentity builds the canonical identity of the active-request set:
 // one "<slot>@<startedMs>" part per processing slot, sorted, joined with
@@ -340,12 +376,11 @@ func (e *Engine) Reset() {
 	e.metricsSeen = false
 	e.status = model.EngineStatus{}
 	e.live = model.LiveState{State: model.PhaseUnavailable}
-	e.lastGenerated = 0
 	e.activeID = ""
-	e.lastActiveID = ""
 	e.slotSampledAt = time.Time{}
 	e.slotsFreshWindow = defaultSlotsFreshWindow
-	e.lastSampleMS = 0
+	e.engineInterval = defaultEngineInterval
+	e.diffBase = diffBaseline{}
 	e.counters = counterSet{}
 	e.tp = throughputRing{}
 	e.reqs = requestTracker{}
@@ -594,34 +629,25 @@ func (e *Engine) updateLiveLocked(doc metricsDoc, now time.Time) {
 	ls.PrefillTokS = prefill
 	e.live = ls
 
-	// 生成吞吐率（全局多槽合计）原始采样优先级（v1.0.5R2 §2.1）：
+	// 生成吞吐率（全局多槽合计）原始采样优先级（v1.0.5R3 §2/§3）：
 	//  1. live.tok_s — 引擎 2s 窗口聚合（§3-15），唯一权威实时源。totals
 	//     差分被禁止用于实时速度：totals 只在请求完成时跳变（§2 计数器更新
 	//     时机），会画出假峰/平线（rule A）。
-	//  2. live.generated 跨 tick 差分 — 仅当活跃请求身份上一 tick 与当前
-	//     tick 相同才差分（身份取 /slots 活动列表，缺失时回退 requests[]
-	//     当前请求 id；身份未知或变化 → 跳过该 tick）。live.generated 是
-	//     被跟踪请求的计数器，每个请求开始归零（§3-10）：下降 = reset 守卫
-	//     跳过，绝不负值。历史完成请求的 requests[].decode_tok_s 回退已删除
-	//     （旧快新慢场景会显示错速）。
+	//  2. live.generated 跨 tick 差分回退 — 仅当基线有效且归属可证
+	//     （generatedDiffLocked：整体基线 + 身份/实例/单解码槽位守卫）。
 	//  3. 否则 nil（→ 前端 —）。
+	//
+	// generated 存在即推进基线生命周期（即使 tok_s 在场也保持基线跟随最新
+	// 计数器样本——tok_s 消失后差分才对得上最近一次有效采样）；generated
+	// 缺失的 tick 不更新不失效（基线保留最后一个有效计数器样本）。
 	var decode *float64
-	switch {
-	case doc.Live != nil && doc.Live.TokS != nil:
+	if doc.Live != nil && doc.Live.Generated != nil {
+		decode = e.generatedDiffLocked(now, *doc.Live.Generated)
+	}
+	if doc.Live != nil && doc.Live.TokS != nil {
 		v := *doc.Live.TokS
 		decode = &v
-	case doc.Live != nil && doc.Live.Generated != nil && e.lastSampleMS > 0 && *doc.Live.Generated > 0 &&
-		e.identityStableLocked(doc):
-		dt := now.Sub(time.UnixMilli(e.lastSampleMS))
-		if rate, ok := SampleRate(float64(e.lastGenerated), float64(*doc.Live.Generated), dt); ok {
-			decode = &rate
-		}
 	}
-	if doc.Live != nil && doc.Live.Generated != nil {
-		e.lastGenerated = *doc.Live.Generated
-	}
-	// 身份锚点推进到本 tick（差分守卫比较的是上一 tick 与本 tick 的身份）。
-	e.lastActiveID = e.currentActiveIDLocked(doc)
 	// v1.0.3 §2 环点 gap 规则（用户实机反馈：空闲时线断掉，不画 0）：
 	// 有活动解码 → 环点 decode = 最新真实采样；无活动解码（空闲或仅预填充）
 	// → 环点 decode = nil（gap，图表断线）；prefill 有值照填。
@@ -640,33 +666,107 @@ func (e *Engine) updateLiveLocked(doc metricsDoc, now time.Time) {
 	e.live.DecodeTokS = liveDecode
 
 	e.tp.append(now, ringDecode, prefill)
-	e.lastSampleMS = now.UnixMilli()
 }
 
-// currentActiveIDLocked returns the active-request identity available at
-// this tick: the /slots active-set identity when /slots has been polled
-// successfully, otherwise the newest completed request id from requests[]
-// ("done:<id>" — a completion moves it, a stable ring means a stable active
-// set). "" = unknown (never polled / nothing observed) — the diff guard then
-// skips the tick (v1.0.5R2 §2.1).
-func (e *Engine) currentActiveIDLocked(doc metricsDoc) string {
-	if e.activeID != "" {
-		return e.activeID
+// ---------------------------------------------------------------------------
+// live.generated 跨 tick 差分（v1.0.5R3 §2 基线对象 / §3 身份判定）
+// ---------------------------------------------------------------------------
+
+// Lapilli live.generated 跟踪语义（源码证据：lapilli serve/service_status.py
+// run_state()）：live.generated = **最新一个在途请求**（live_reqs 按开始顺序
+// 插入，取 values()[-1]）的 generated 计数器；请求开始时归零
+// （service_raw.py st.update(..., generated=0, ...)），非 busy 时为 null。
+// live.tok_s 则是全部在途请求速率之和（_tok_s 逐请求求和）——全局口径。
+// 因此多并发时 live.generated 只属于「最新请求」：被其他在途请求跟踪的
+// 计数器歧义存在。归属可证的充分条件 = 新鲜 /slots 恰好一个活动解码槽位
+// （唯一解码请求即唯一归属候选；契约 §3 裁定）。已接受限制：
+//   - 同槽同毫秒连续短请求 → slot@startedMs 身份串碰撞（ started 精度
+//     毫秒级），差分可能跨两个请求——接受；
+//   - 单解码槽位但存在更新的预填充/排队请求时，Lapilli 仍跟踪最新请求
+//     （其 generated 在预填充期为 0），差分读到的可能是它的计数器——
+//     契约裁定以「解码槽位数 == 1」为准，残余歧义接受（live.tok_s 权威）。
+//
+// generatedDiffLocked 推进基线对象生命周期并返回本 tick 的差分速度
+// （nil = 不可差分）。调用方持 e.mu；每个 generated 存在的 tick 都调用。
+func (e *Engine) generatedDiffLocked(now time.Time, gen int64) *float64 {
+	id := e.freshIdentityLocked(now)
+	inst := e.instanceID
+	b := &e.diffBase
+
+	// 失效条件（仅 generated 存在的 tick 评估；缺失 tick 不更新不失效）：
+	// 身份未知/变化、实例未知/变化、时钟回拨、dt ≤ 0（重复时间戳）、
+	// 长时间未采样（连续性不可证）。Engine.Reset / 采集器重建在 Reset()
+	// 中整体清空基线。
+	if b.valid {
+		if id != b.requestIdentity ||
+			inst != b.engineInstance ||
+			now.Before(b.sampledAt) ||
+			!now.After(b.sampledAt) ||
+			now.Sub(b.sampledAt) > e.continuityWindowLocked() {
+			b.valid = false
+		}
 	}
-	if len(doc.Requests) > 0 && doc.Requests[0].ID != "" {
-		return "done:" + doc.Requests[0].ID
+
+	// 差分：两个有效样本 + 归属可证。b.valid 蕴含 id/inst 与基线一致
+	// （否则上面已失效）；gen 下降 = 计数器重置 → 不差分（下面重基线）。
+	var rate *float64
+	if b.valid && gen >= b.generated && e.freshDecodeSlotCountLocked(now) == 1 {
+		if r, ok := SampleRate(float64(b.generated), float64(gen), now.Sub(b.sampledAt)); ok {
+			rate = &r
+		}
 	}
-	return ""
+
+	// 整体更新 / 整体失效：generated 存在 且 身份已知 且 实例已知 → 整体
+	// 更新为 (gen, now, id, inst)；身份或实例未知 → 整体失效（旧身份不得
+	// 长期保留）。同身份 gen 下降（重置/新请求复用槽位）→ 重基线但本 tick
+	// 不差分（差分分支已被 gen >= b.generated 挡住）。
+	if id != "" && inst != "" {
+		b.valid = true
+		b.generated = gen
+		b.sampledAt = now
+		b.requestIdentity = id
+		b.engineInstance = inst
+	} else {
+		b.valid = false
+	}
+	return rate
 }
 
-// identityStableLocked reports whether the active-request identity is known
-// AND unchanged since the previous OnMetrics tick — the precondition of the
-// live.generated cross-tick diff (v1.0.5R2 §2.1): a changed/unknown identity
-// means a request started or completed in between, so the two generated
-// observations may belong to different requests and the diff is skipped.
-func (e *Engine) identityStableLocked(doc metricsDoc) bool {
-	id := e.currentActiveIDLocked(doc)
-	return id != "" && id == e.lastActiveID
+// freshIdentityLocked returns the active-request identity provable at this
+// moment (v1.0.5R3 §3）：最新成功 /slots 的活动集身份（slot@startedMs 规范
+// 串），仅当 slotSampledAt 在新鲜窗口内；否则 "" = 未知（从未轮询 / 采样
+// 过期 / 无活动槽位）。requests[] 环头回退已删除——已完成请求环的环头
+// 稳定不能证明活跃请求身份稳定。
+//
+// 身份源锚点 = /slots 活动集（slot id + startedMs）；startedMs 同毫秒
+// 连续短请求的碰撞是已接受限制（见 generatedDiffLocked 注释）。
+func (e *Engine) freshIdentityLocked(now time.Time) string {
+	if e.slotSampledAt.IsZero() || now.Sub(e.slotSampledAt) > e.slotsFreshWindow {
+		return ""
+	}
+	return e.activeID
+}
+
+// freshDecodeSlotCountLocked returns the decoding-slot count from the fresh
+// /slots sample; -1 = unknown (never sampled / expired). 差分归属守卫：
+// 仅 == 1 时 live.generated 的归属可证（§3 多并发裁定）。
+func (e *Engine) freshDecodeSlotCountLocked(now time.Time) int {
+	if e.decodeSlots == nil || e.slotSampledAt.IsZero() ||
+		now.Sub(e.slotSampledAt) > e.slotsFreshWindow {
+		return -1
+	}
+	return *e.decodeSlots
+}
+
+// continuityWindowLocked is the diff continuity bound: 两个有效计数器样本
+// 的真实时间差超过 max(5×engine 间隔, 15s) → 中间 tick 缺失不可证 →
+// 基线失效（v1.0.5R3 §2）。调用方持 e.mu。
+func (e *Engine) continuityWindowLocked() time.Duration {
+	w := 5 * e.engineInterval
+	if w < defaultContinuityFloor {
+		w = defaultContinuityFloor
+	}
+	return w
 }
 
 // hasDecodeActivityLocked reports whether decode activity exists — the ring
