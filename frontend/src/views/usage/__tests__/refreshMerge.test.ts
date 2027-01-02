@@ -380,6 +380,85 @@ describe('createDedupRunner(单资源在途去重,契约 §6)', () => {
     expect(runner.inFlight).toBe(false)
     runner.dispose()
   })
+
+  it('cancel():onCancel 中止在途并清除脏标记;中止后不补发,取消后可再触发', async () => {
+    let runs = 0
+    let cancels = 0
+    let mode: 'hang' | 'fast' = 'hang'
+    let pendingReject: ((e: unknown) => void) | null = null
+    const runner = createDedupRunner(
+      async () => {
+        runs += 1
+        if (mode === 'fast') return
+        try {
+          await new Promise<void>((_resolve, reject) => {
+            pendingReject = reject
+          })
+        } catch (e) {
+          // 与视图 isAbortError 处理一致:中止静默返回,其他错误照抛
+          if ((e as Error).name !== 'AbortError') throw e
+        }
+      },
+      {
+        onCancel: () => {
+          cancels += 1
+          pendingReject?.(new DOMException('aborted', 'AbortError'))
+        },
+      },
+    )
+    const p1 = runner.trigger()
+    runner.trigger() // 置脏(模拟取消前已有补发需求)
+    runner.cancel() // 路由切换/停用:中止在途 + 清脏
+    await p1
+    expect(runs).toBe(1) // 中止后不补发(脏已清除)
+    expect(cancels).toBe(1)
+    expect(runner.inFlight).toBe(false)
+    // 重新激活(强制校准):显式 trigger 再取,用最新状态
+    mode = 'fast'
+    await runner.trigger()
+    expect(runs).toBe(2)
+    runner.dispose()
+  })
+
+  it('cancel():无在途 → 无操作(不调用 onCancel)', () => {
+    let cancels = 0
+    const runner = createDedupRunner(async () => {}, {
+      onCancel: () => {
+        cancels += 1
+      },
+    })
+    runner.cancel()
+    expect(cancels).toBe(0)
+  })
+
+  it('dispose():调用 onCancel 中止在途(卸载后不再处理响应)', async () => {
+    let cancels = 0
+    let pendingReject: ((e: unknown) => void) | null = null
+    let caught: string | null = null
+    const runner = createDedupRunner(
+      async () => {
+        try {
+          await new Promise<void>((_resolve, reject) => {
+            pendingReject = reject
+          })
+        } catch (e) {
+          caught = (e as Error).name
+        }
+      },
+      {
+        onCancel: () => {
+          cancels += 1
+          pendingReject?.(new DOMException('x', 'AbortError'))
+        },
+      },
+    )
+    const p = runner.trigger()
+    runner.dispose()
+    await p
+    expect(cancels).toBe(1)
+    expect(caught).toBe('AbortError')
+    expect(runner.inFlight).toBe(false)
+  })
 })
 
 describe('七类更新判定(契约 §3)', () => {

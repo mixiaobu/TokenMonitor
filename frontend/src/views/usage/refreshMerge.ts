@@ -5,7 +5,8 @@
 // 2. createMergeScheduler    —— 带最大等待的合并(首事件定截止,后续事件不推迟;
 //    cancel 供强制校准取消待合并窗口,校准与增量去重);
 // 3. createDedupRunner       —— 单资源在途去重(在途中再触发→置脏,完成后用最新状态补发;
-//    whenIdle 供校准等待「全部在途+脏补发」结束)。
+//    whenIdle 供校准等待「全部在途+脏补发」结束;cancel/dispose 经 onCancel 钩子中止在途
+//    请求(AbortController),任务须识别中止静默返回,不写错误态——契约 §3 请求 hygiene)。
 // 4. 更新类型判定(契约 §3):七类更新 → 强制类/增量类;
 // 5. planAggregationRefresh —— 聚合标志门控矩阵(契约 §2 消费侧);
 // 6. clampPageToTotal        —— 强制重取后的页码钳制。
@@ -157,8 +158,17 @@ export function createMergeScheduler(opts: MergeSchedulerOptions) {
  * 单资源在途去重(契约 §6):同一资源同时只允许一个在途请求。
  * 在途中再触发 → 置脏标记;在途完成后若脏 → 用最新状态(任务闭包自行读取)补发一次。
  * 不取消慢请求、不重叠并发、不饿死(每次完成都重查脏标记)、最后状态不丢。
+ * cancel()(路由切换/停用)与 dispose()(卸载)经 onCancel 钩子中止在途 fetch:
+ * 中止后任务静默返回(不写错误态),cancel 不置脏(放弃本轮响应,再取需显式 trigger);
+ * dispose 同时停止后续补发。任务闭包须自持 AbortController 并在 onCancel 中 abort。
  */
-export function createDedupRunner(task: () => Promise<void>) {
+export interface DedupRunnerOptions {
+  /** 取消钩子(cancel/dispose 时调用):典型实现 abort 在途 fetch 的 AbortController。
+   *  任务 catch 须识别中止(isAbortError)静默返回,否则取消会写错误态。 */
+  onCancel?: () => void
+}
+
+export function createDedupRunner(task: () => Promise<void>, opts?: DedupRunnerOptions) {
   let running: Promise<void> | null = null
   let dirty = false
   let disposed = false
@@ -184,6 +194,15 @@ export function createDedupRunner(task: () => Promise<void>) {
       })
       return running
     },
+    /** 取消在途请求(路由切换/keep-alive 停用;契约 §3):onCancel 中止 fetch,
+     *  任务识别中止后静默返回;同时清除脏标记(含取消前已置的脏)——取消语义是
+     *  「放弃本轮响应」,中止后不补发,再取由调用方显式 trigger(如重新激活的强制校准)。
+     *  无在途 → 无操作。 */
+    cancel(): void {
+      if (disposed || running === null) return
+      dirty = false
+      opts?.onCancel?.()
+    },
     /** 等待空闲:在途任务(含脏补发轮)全部结束后 resolve;无在途立即 resolve。
      *  供强制校准判定「校准完成」(契约 §3:校准完成后缓冲非空 → 一次增量 flush)。 */
     whenIdle(): Promise<void> {
@@ -194,10 +213,11 @@ export function createDedupRunner(task: () => Promise<void>) {
     get inFlight(): boolean {
       return running !== null
     },
-    /** 卸载:不再补发(在途响应到达后由 seq 守卫丢弃,无副作用)。 */
+    /** 卸载:停止补发并中止在途请求(onCancel);响应即使到达也由 seq 守卫丢弃。 */
     dispose(): void {
       disposed = true
       dirty = false
+      opts?.onCancel?.()
     },
   }
   return api

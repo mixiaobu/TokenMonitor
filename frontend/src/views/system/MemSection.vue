@@ -24,18 +24,18 @@ const mem = computed(() => props.system.mem)
 // 内存子系统采样失败(status.mem_ok=false)→ 指标位置简洁异常态(不伪造数值)。
 const memFailed = computed(() => props.system.status?.mem_ok === false)
 
+// 使用率不重复做磁贴:下方 ProgressBar 已含数值文本(与 CPU 同规范,去冗余)。
 const tiles = computed(() => [
   { label: '总量', value: formatMemFromMB(mem.value.total_mb) },
   { label: '已用', value: props.stale ? '—' : formatMemFromMB(mem.value.used_mb) },
   { label: '可用', value: formatMemFromMB(mem.value.available_mb) },
-  { label: '使用率', value: props.stale ? '—' : formatPercent(mem.value.percent) },
 ])
 </script>
 
 <template>
   <Panel title="内存">
     <div class="mem-body">
-      <MetricGrid :cols="4" :md-cols="4" :sm-cols="2">
+      <MetricGrid :cols="3" :md-cols="3" :sm-cols="3">
         <MetricTile v-for="t in tiles" :key="t.label" :label="t.label" :value="t.value" />
       </MetricGrid>
 

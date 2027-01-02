@@ -84,34 +84,45 @@ interface MetaItem {
   warn?: boolean
 }
 
-/** 行2 元数据对(顺序固定;引擎未到达 → 空)。过期标记/离线信息按状态追加。 */
-const metaItems = computed<MetaItem[]>(() => {
+/** 行2 二层分组(任务书 §概览 第一部分):运行簇(引擎+版本/量化/运行时长)与
+ *  容量簇(上下文/KV)分簇展示,簇间 1px 竖分隔线;不再平铺拼接。
+ *  过期标记/离线信息按状态追加到运行簇尾。 */
+interface MetaCluster {
+  items: MetaItem[]
+}
+const metaClusters = computed<MetaCluster[]>(() => {
   const e = engine.value
   if (!e) return []
-  const items: MetaItem[] = []
+  const run: MetaItem[] = []
   // 引擎名+版本成对(「Basalt 0.11.0」);后端 name 缺省回退引擎类型名(Basalt 为唯一
   // 引擎类型,契约 §9 要求名称+版本成对,不得只显版本号);版本缺失只显引擎名。
   const engineName = e.name || 'Basalt'
   const pair = [engineName, e.version].filter(Boolean).join(' ')
-  if (pair) items.push({ text: pair })
-  items.push({ text: `Lapilli ${e.lapilli_version ?? '—'}` })
-  items.push({ text: `量化 ${e.quant ?? '—'}` })
-  if (uptimeText.value) items.push({ text: uptimeText.value })
-  items.push({ text: `上下文 ${formatTokenCapacity(e.max_context)}` })
-  items.push({ text: kvText.value })
+  if (pair) run.push({ text: pair })
+  // Lapilli 版本恢复展示(运行簇内 Basalt 之后):分组不得隐藏原有核心数据(审查 R1-1)
+  run.push({ text: `Lapilli ${e.lapilli_version ?? '—'}` })
+  run.push({ text: `量化 ${e.quant ?? '—'}` })
+  if (uptimeText.value) run.push({ text: uptimeText.value })
   // 新鲜度标记(§5):采样长时间未推进(过期判定含 offset 校正与间隔热同步)。
   if (engineStale.value) {
-    items.push({
+    run.push({
       text: '更新停摆',
       warn: true,
       title: '引擎状态长时间未更新(采样停摆);当前值为最近一次成功采样的结果',
     })
   }
   if (!engineOnline.value) {
-    if (lastError.value) items.push({ text: lastError.value, title: lastError.value })
-    if (offlineText.value) items.push({ text: offlineText.value })
+    if (lastError.value) run.push({ text: lastError.value, title: lastError.value })
+    if (offlineText.value) run.push({ text: offlineText.value })
   }
-  return items
+  const cap: MetaItem[] = [
+    { text: `上下文 ${formatTokenCapacity(e.max_context)}` },
+    { text: kvText.value },
+  ]
+  return [
+    { items: run },
+    { items: cap },
+  ].filter(c => c.items.length > 0)
 })
 </script>
 
@@ -127,10 +138,19 @@ const metaItems = computed<MetaItem[]>(() => {
       <span v-if="engine" class="mi-model">{{ modelName }}</span>
     </div>
 
-    <div v-if="metaItems.length > 0" class="mi-row2">
-      <template v-for="(item, i) in metaItems" :key="i">
-        <span class="mi-item tnum" :class="{ warn: item.warn }" :title="item.title || undefined">
-          {{ item.text }}
+    <div v-if="metaClusters.length > 0" class="mi-row2">
+      <template v-for="(cluster, ci) in metaClusters" :key="ci">
+        <span v-if="ci > 0" class="mi-divider" aria-hidden="true"></span>
+        <span class="mi-cluster">
+          <template v-for="(item, i) in cluster.items" :key="i">
+            <span
+              class="mi-item tnum"
+              :class="{ warn: item.warn }"
+              :title="item.title || undefined"
+            >
+              {{ item.text }}
+            </span>
+          </template>
         </span>
       </template>
     </div>
@@ -138,13 +158,13 @@ const metaItems = computed<MetaItem[]>(() => {
 </template>
 
 <style scoped>
-/* 层级化两行:行1 状态+模型名;行2 元数据对。窄屏自然换行,不溢出。 */
+/* 层级化两行:行1 状态+模型名;行2 元数据二簇。窄屏自然换行,不溢出。
+   无 border-bottom:下方 KPI 面板自带边界,避免双重线条。 */
 .model-info {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 2px 0 10px;
-  border-bottom: 1px solid var(--border);
+  gap: var(--sp-2);
+  padding: 0;
   min-width: 0;
 }
 .mi-row1 {
@@ -175,23 +195,42 @@ const metaItems = computed<MetaItem[]>(() => {
   color: var(--text-2);
   font-weight: 400;
 }
-/* 模型名:16px/600;长名合理换行(overflow-wrap),不截断、不挤成小字 */
+/* 模型名:18px/600(页面标题 22 之下第一视觉层);长名合理换行,不截断 */
 .mi-model {
   min-width: 0;
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 600;
   color: var(--text-1);
   overflow-wrap: anywhere;
 }
-/* 元数据行:12px text-2;元数据对自带标签,项间仅间距(无分隔符,减少拥挤);换行自然 */
+/* 元数据行:二簇分组,簇内项间距 12px、簇间 16px + 1px 竖分隔线;换行自然 */
 .mi-row2 {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 12px;
+  gap: 4px var(--sp-4);
   font-size: var(--fs-aux);
   color: var(--text-2);
   min-width: 0;
+}
+.mi-cluster {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px var(--sp-3);
+  min-width: 0;
+}
+.mi-divider {
+  flex: none;
+  width: 1px;
+  height: 12px;
+  background: var(--border-strong);
+}
+/* 移动:簇间换行时分隔线悬空无意义,隐藏(留间距即可) */
+@media (max-width: 767px) {
+  .mi-divider {
+    display: none;
+  }
 }
 .mi-item {
   min-width: 0;

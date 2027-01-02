@@ -358,14 +358,15 @@ export function formatIntervalMs(ms: number | null | undefined): string {
 }
 
 /**
- * 请求延迟/耗时（契约 §2.2）：<1s → 「156 ms」（整数向下截断）；<60s →
- * 「1.2 s」（1 位截断去尾零，1000→"1 s"）；<60m → 「3m 25s」（秒为 0 省略）；
- * 其余 → 「Nh Nm」（分为 0 省略）。负值/null/NaN/Infinity → 「—」。
+ * 请求延迟/耗时（契约 §2.2）：<1s → 「156ms」（整数向下截断）；<60s →
+ * 「1.2s」（1 位截断去尾零，1000→"1s"）；<60m → 「3m 25s」（秒为 0 省略）；
+ * 其余 → 「Nh Nm」（分为 0 省略）。单位紧贴数值（ms/s 无空格），分/时组合用空格，
+ * 全表统一不混排。负值/null/NaN/Infinity → 「—」。
  */
 export function formatLatencyMs(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return EM_DASH
-  if (ms < 1000) return `${Math.floor(ms)} ms`
-  if (ms < 60_000) return `${tenthsToDecimalString(ms)} s`
+  if (ms < 1000) return `${Math.floor(ms)}ms`
+  if (ms < 60_000) return `${tenthsToDecimalString(ms)}s`
   if (ms < 3_600_000) {
     const m = Math.floor(ms / 60_000)
     const s = Math.floor((ms % 60_000) / 1000)

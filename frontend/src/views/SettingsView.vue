@@ -80,11 +80,11 @@ watch(
           <CollectionSection :disabled="remoteLimited" />
           <DataSection :disabled="remoteLimited" @open="cleanupOpen = true" />
         </div>
-        <!-- 右列(42%):网络访问/外观/桌面行为/关于 -->
+        <!-- 右列(42%):网络访问/桌面行为/外观/关于(按实际高度平衡双列) -->
         <div class="settings-col">
           <NetworkSection :disabled="remoteLimited" />
-          <AppearanceSection />
           <DesktopSection v-if="!remoteLimited" :disabled="remoteLimited" />
+          <AppearanceSection />
           <AboutSection />
         </div>
       </div>

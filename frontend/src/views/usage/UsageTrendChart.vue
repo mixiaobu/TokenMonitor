@@ -47,7 +47,7 @@ const option = computed<Record<string, any>>(() => {
 })
 
 const isEmpty = computed(() => !props.loading && props.points.length === 0)
-const chartHeight = computed(() => (isMobile.value ? '220px' : '300px'))
+const chartHeight = computed(() => (isMobile.value ? '220px' : 'var(--chart-bar-h)'))
 </script>
 
 <template>

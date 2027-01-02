@@ -25,7 +25,8 @@ const cpu = computed(() => props.system.cpu)
 const cpuFailed = computed(() => props.system.status?.cpu_ok === false)
 
 const tiles = computed(() => [
-  { label: '处理器', value: formatExactInteger(cpu.value.sockets) },
+  // sockets=插槽/封装数:标签明确化,避免「处理器 2」歧义(审查 R1-4)
+  { label: '处理器插槽', value: formatExactInteger(cpu.value.sockets) },
   { label: '物理核心', value: formatExactInteger(cpu.value.cores) },
   { label: '逻辑处理器', value: formatExactInteger(cpu.value.threads) },
 ])

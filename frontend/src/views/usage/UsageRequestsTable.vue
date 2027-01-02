@@ -24,7 +24,7 @@ import Badge from '@/components/Badge.vue'
 import { useMobile } from '@/composables/useMobile'
 import { useToast } from '@/composables/useToast'
 import { useEngineStore } from '@/stores/engine'
-import { ApiError, getUsageRequests } from '@/api/client'
+import { ApiError, getUsageRequests, isAbortError } from '@/api/client'
 import {
   formatExactInteger,
   formatLatencyMs,
@@ -123,8 +123,12 @@ function statusText(status: string): string {
 }
 
 let seq = 0
+// 在途取消(hygiene):新一轮 abort 上一轮;卸载经 runner dispose→onCancel
+let loadCtrl: AbortController | null = null
 async function load(): Promise<void> {
   const my = ++seq
+  loadCtrl?.abort()
+  loadCtrl = new AbortController()
   loading.value = true
   error.value = null
   try {
@@ -139,7 +143,7 @@ async function load(): Promise<void> {
       status: statusFilter.value
         ? (statusFilter.value as 'completed' | 'interrupted' | 'failed')
         : undefined,
-    })
+    }, { signal: loadCtrl.signal })
     if (my !== seq || disposed) return
     total.value = res.page.total
     // 强制重取后钳页(契约 §3):页码超出最大页 → 钳到最后一个有效页并补发一次
@@ -156,6 +160,7 @@ async function load(): Promise<void> {
       if (r.model) seenModels.value.add(r.model)
     }
   } catch (e) {
+    if (isAbortError(e)) return
     if (my !== seq || disposed) return
     rows.value = []
     total.value = 0
@@ -169,7 +174,7 @@ async function load(): Promise<void> {
 
 // 在途去重(契约 §6):本资源同时只允许一个在途请求;在途中再触发
 // → 置脏,完成后用最新 page/sort/筛选 补发一次(不重叠、不饿死;seq 守卫防过期覆盖)。
-const runner = createDedupRunner(load)
+const runner = createDedupRunner(load, { onCancel: () => loadCtrl?.abort() })
 function triggerLoad(): void {
   void runner.trigger()
 }

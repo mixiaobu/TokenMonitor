@@ -65,6 +65,8 @@ interface CoreTile {
   naTitle?: string
   /** 指标口径提示(title;naTitle 优先)。 */
   hint?: string
+  /** 细进度条(利用率/显存):0–100;null → 空条。 */
+  bar?: number | null
 }
 
 /** 第一层核心指标(4 项):移动端两列(MetricGrid sm-cols=2)。 */
@@ -77,6 +79,7 @@ const coreTiles = computed<CoreTile[]>(() => {
       label: 'GPU 利用率',
       value: dv(formatPercent(g.util)),
       naTitle: g.util == null ? '利用率数据不可得' : undefined,
+      bar: isStale.value || g.util == null ? null : Math.max(0, Math.min(100, g.util)),
     },
     {
       label: '显存占用率',
@@ -84,6 +87,7 @@ const coreTiles = computed<CoreTile[]>(() => {
       aux: isStale.value || memPercent.value == null ? undefined : formatPercent(memPercent.value),
       naTitle: g.mem_used_mb == null ? '显存数据不可得' : undefined,
       hint: '已用显存容量占总量的比例',
+      bar: isStale.value || memPercent.value == null ? null : memPercent.value,
     },
     {
       label: 'GPU 温度',
@@ -165,16 +169,25 @@ const params = computed<Param[]>(() => {
     <!-- 单卡错误态(故障隔离):红字一行,其余卡不受影响 -->
     <p v-if="gpu.error" class="gpu-error" :title="gpu.error">{{ gpu.error }}</p>
 
-    <!-- 第一层:核心指标(与 CPU/内存 Section 同一 MetricTile 视觉风格;移动两列) -->
+    <!-- 第一层:核心指标(与 CPU/内存 Section 同一 MetricTile 视觉风格;移动两列;
+         利用率/显存附细进度条——4px、圆角、蓝/橙水位,不过粗不过鲜艳) -->
     <MetricGrid :cols="{ wide: 4, medium: 4, mobile: 2 }">
       <MetricTile
         v-for="t in coreTiles"
         :key="t.label"
         :label="t.label"
         :value="t.value"
+        emphasis="primary"
         :title="t.naTitle ?? t.hint"
       >
         <span v-if="t.aux" class="core-aux tnum">{{ t.aux }}</span>
+        <div v-if="t.bar !== undefined" class="tile-bar" aria-hidden="true">
+          <div
+            class="tile-bar-fill"
+            :class="{ warn: (t.bar ?? 0) > 90 }"
+            :style="{ width: (t.bar ?? 0) + '%' }"
+          />
+        </div>
       </MetricTile>
     </MetricGrid>
 
@@ -186,7 +199,7 @@ const params = computed<Param[]>(() => {
       </div>
     </div>
 
-    <!-- 第三层:静态详情(UUID/PCI 总线/驱动版本),默认折叠 -->
+    <!-- 第四层:设备详情(UUID/PCI 总线/驱动版本)+ 历史趋势,默认折叠 -->
     <div class="gpu-details">
       <button
         type="button"
@@ -194,41 +207,39 @@ const params = computed<Param[]>(() => {
         :aria-expanded="showDetails"
         @click="showDetails = !showDetails"
       >
-        详情
+        设备详情与历史趋势
         <span class="chevron" :class="{ open: showDetails }">▾</span>
       </button>
       <div v-if="showDetails" class="details-body">
         <KVRow label="UUID" :value="gpu.uuid ?? NA" />
         <KVRow label="PCI 总线" :value="gpu.pci_bus_id ?? NA" />
         <KVRow label="驱动版本" :value="gpu.driver_version ?? NA" />
-      </div>
-    </div>
-
-    <!-- 双图表并排:利用率 % | 显存占用率 %(时间范围由页面顶部统一控制;缺口断线不补 0) -->
-    <div class="charts">
-      <div class="charts-title">历史趋势</div>
-      <div class="charts-row">
-        <div class="chart-cell">
-          <div class="chart-caption">利用率</div>
-          <MiniTrend
-            :system="system"
-            metric="gpu_util"
-            :gpu-index="gpu.index"
-            :win="win"
-            name="GPU 利用率"
-            color-key="decode"
-          />
-        </div>
-        <div class="chart-cell">
-          <div class="chart-caption">显存占用率</div>
-          <MiniTrend
-            :system="system"
-            metric="gpu_mem"
-            :gpu-index="gpu.index"
-            :win="win"
-            name="显存占用率"
-            color-key="prefill"
-          />
+        <!-- 双图表并排:利用率 % | 显存占用率 %(时间范围由页面顶部统一控制;缺口断线不补 0) -->
+        <div class="charts">
+          <div class="charts-row">
+            <div class="chart-cell">
+              <div class="chart-caption">利用率</div>
+              <MiniTrend
+                :system="system"
+                metric="gpu_util"
+                :gpu-index="gpu.index"
+                :win="win"
+                name="GPU 利用率"
+                color-key="decode"
+              />
+            </div>
+            <div class="chart-cell">
+              <div class="chart-caption">显存占用率</div>
+              <MiniTrend
+                :system="system"
+                metric="gpu_mem"
+                :gpu-index="gpu.index"
+                :win="win"
+                name="显存占用率"
+                color-key="prefill"
+              />
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -260,20 +271,24 @@ const params = computed<Param[]>(() => {
   white-space: nowrap;
   min-width: 0;
 }
-/* 参数网格:核心指标下方层级间距;桌面 6 列单行(≥1024)/ 平板 3 列 / 移动 2 列,全断点整除 */
+/* 参数网格:容器驱动列数(任务书 §响应式)——flex wrap + 项最小宽 160px,
+   宽屏自然 6 列单行、宽度收敛时自动 3→2 列,不靠固定媒体查询改列数;
+   项内 label/value 基线对齐,放不下时值换行不挤压标签。 */
 .param-grid {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--sp-3) var(--sp-4);
   margin-top: var(--sp-4);
   min-width: 0;
 }
 .param-cell {
+  flex: 1 1 160px;
+  min-width: 160px;
+  max-width: 100%;
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 0 var(--sp-2);
-  min-width: 0;
 }
 .param-label {
   font-size: var(--fs-aux);
@@ -287,6 +302,25 @@ const params = computed<Param[]>(() => {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+/* 核心指标细进度条:4px 圆角,track=bg-subtle;>90% 橙水位,其余品牌蓝 */
+.tile-bar {
+  margin-top: var(--sp-2);
+  height: 4px;
+  border-radius: 2px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  min-width: 0;
+}
+.tile-bar-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--brand);
+  transition: width 200ms;
+}
+.tile-bar-fill.warn {
+  background: var(--warn-bar);
+}
+
 /* 核心指标辅助行(显存占用率 %):值下方 12.5px text-3 */
 .core-aux {
   flex-basis: 100%;
@@ -346,14 +380,8 @@ const params = computed<Param[]>(() => {
   color: var(--text-2);
   margin-bottom: var(--sp-1);
 }
-@media (max-width: 1023px) {
-  .param-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
 @media (max-width: 767px) {
   .param-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--sp-3);
   }
   /* 移动:双图表上下堆叠(320px 视口单图全宽) */

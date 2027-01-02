@@ -15,12 +15,13 @@
 // 响应后钳页(超出最大页 → 最后一个有效页;total==0 → 回第 1 页+空态)。
 // 卸载安全(契约 §4):disposed + seq 双守卫,dispose 后在途响应不写 ref。
 import { computed, onUnmounted, ref, watch } from 'vue'
+import { ChevronDown } from 'lucide-vue-next'
 import DataTable from '@/components/DataTable.vue'
 import ExactValue from '@/components/ui/ExactValue.vue'
 import Badge from '@/components/Badge.vue'
 import { useMobile } from '@/composables/useMobile'
 import { useToast } from '@/composables/useToast'
-import { ApiError, getUsageDaily } from '@/api/client'
+import { ApiError, getUsageDaily, isAbortError } from '@/api/client'
 import {
   formatExactInteger,
   formatPercentFromRatio,
@@ -79,8 +80,12 @@ const columns = [
 ]
 
 let seq = 0
+// 在途取消(hygiene):新一轮 abort 上一轮;卸载经 runner dispose→onCancel
+let loadCtrl: AbortController | null = null
 async function load(): Promise<void> {
   const my = ++seq
+  loadCtrl?.abort()
+  loadCtrl = new AbortController()
   loading.value = true
   error.value = null
   try {
@@ -91,7 +96,7 @@ async function load(): Promise<void> {
       page_size: PAGE_SIZE,
       sort: sortKey.value,
       order: sortOrder.value,
-    })
+    }, { signal: loadCtrl.signal })
     if (my !== seq || disposed) return
     total.value = res.page.total
     // 强制重取后钳页(契约 §3):页码超出最大页 → 钳到最后一个有效页并补发一次
@@ -104,6 +109,7 @@ async function load(): Promise<void> {
     }
     rows.value = res.page.items
   } catch (e) {
+    if (isAbortError(e)) return
     if (my !== seq || disposed) return
     rows.value = []
     total.value = 0
@@ -115,7 +121,7 @@ async function load(): Promise<void> {
 
 // 在途去重(契约 §6):本资源同时只允许一个在途请求;在途中再触发
 // → 置脏,完成后用最新 page/sort/from/to 补发一次(不重叠、不饿死;seq 守卫防过期覆盖)。
-const runner = createDedupRunner(load)
+const runner = createDedupRunner(load, { onCancel: () => loadCtrl?.abort() })
 function triggerLoad(): void {
   void runner.trigger()
 }
@@ -252,7 +258,13 @@ triggerLoad()
             @click="toggleDay(row.date, row.completeness)"
           >
             <Badge tone="warn" text="部分" />
-            <span class="chevron" :class="{ open: expandedDay === row.date }">▾</span>
+            <!-- 折叠 affordance:chevron 图标(展开态旋转),替代裸 ▾ 字符(审查 R1-2) -->
+            <ChevronDown
+              :size="12"
+              :stroke-width="2"
+              class="chevron"
+              :class="{ open: expandedDay === row.date }"
+            />
           </button>
           <!-- 正常日期(complete)不加醒目徽标:纯文本;异常才加(契约 §9) -->
           <span v-else-if="row.completeness === 'complete'" class="comp-plain">完整</span>
@@ -357,7 +369,12 @@ triggerLoad()
               @click="toggleDay(r.date, r.completeness)"
             >
               <Badge tone="warn" :text="`部分·${formatExactInteger(r.gap_count)}缺口`" />
-              <span class="chevron" :class="{ open: expandedDay === r.date }">▾</span>
+              <ChevronDown
+                :size="12"
+                :stroke-width="2"
+                class="chevron"
+                :class="{ open: expandedDay === r.date }"
+              />
             </button>
             <!-- 正常日期不加醒目徽标:纯文本;异常才加(契约 §9,与桌面一致) -->
             <span v-else-if="r.completeness === 'complete'" class="comp-plain">完整</span>
@@ -448,10 +465,14 @@ triggerLoad()
   white-space: nowrap;
 }
 
+/* chevron 为 lucide SVG 图标(折叠 affordance):垂直居中 + 展开态旋转 */
 .completeness-toggle .chevron {
   display: inline-block;
   font-size: 11px;
   transition: transform 140ms ease;
+  vertical-align: middle;
+  flex: none;
+  color: var(--text-3);
 }
 
 .completeness-toggle .chevron.open {

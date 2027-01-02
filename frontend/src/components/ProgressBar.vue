@@ -2,7 +2,8 @@
 // 细进度条 — <ProgressBar :label :valueText :percent :tone?>
 //   label=左侧明确名称(如「利用率」「显存」,禁止无名裸条),valueText=右侧值文本,
 //   percent=0–100(可 null → 「—」);布局=行1 名称左/值右,行2 细条(4–6px 圆角)。
-// tone=auto:percent>85 danger、>70 warn、否则 brand。
+// tone=auto:percent>90 warn(高水位警告)、否则 brand。负载类条不用红——
+// 红色语义保留给错误/危险(danger tone 显式传入),避免「99% 利用率=故障」误读。
 import { computed } from 'vue'
 
 const props = withDefaults(
@@ -26,8 +27,7 @@ const percent = computed<number | null>(() => {
 const fillClass = computed(() => {
   if (props.tone !== 'auto') return props.tone
   if (percent.value === null) return 'brand'
-  if (percent.value > 85) return 'danger'
-  if (percent.value > 70) return 'warn'
+  if (percent.value > 90) return 'warn'
   return 'brand'
 })
 </script>
@@ -106,7 +106,7 @@ const fillClass = computed(() => {
   background: var(--ok);
 }
 .progress-fill.warn {
-  background: var(--warn);
+  background: var(--warn-bar);
 }
 .progress-fill.danger {
   background: var(--danger);

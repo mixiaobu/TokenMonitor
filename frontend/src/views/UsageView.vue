@@ -26,7 +26,13 @@ defineOptions({ name: 'UsageView' })
 import Panel from '@/components/ui/Panel.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import { useMobile } from '@/composables/useMobile'
-import { ApiError, getUsageStatus, getUsageSummary, getUsageTrend } from '@/api/client'
+import {
+  ApiError,
+  getUsageStatus,
+  getUsageSummary,
+  getUsageTrend,
+  isAbortError,
+} from '@/api/client'
 import { useEngineStore } from '@/stores/engine'
 import type {
   TrendPoint,
@@ -49,7 +55,6 @@ import {
   createInvalidationBuffer,
   createMergeScheduler,
   intersectsQueryRange,
-  classifyBaselineReset,
   classifyUsageEvent,
   planAggregationRefresh,
 } from './usage/refreshMerge'
@@ -85,16 +90,21 @@ const trendLoading = ref(false)
 const trendError = ref<string | null>(null)
 
 let summarySeq = 0
+// 在途请求取消(契约 §3 hygiene):新一轮触发 abort 上一轮;路由切换/停用经 runner onCancel abort
+let summaryCtrl: AbortController | null = null
 async function loadSummary(): Promise<void> {
   const my = ++summarySeq
+  summaryCtrl?.abort()
+  summaryCtrl = new AbortController()
   summaryLoading.value = true
   summaryError.value = null
   try {
-    const res = await getUsageSummary(query.value)
+    const res = await getUsageSummary(query.value, { signal: summaryCtrl.signal })
     if (my !== summarySeq || viewDisposed) return
     summary.value = res.summary
     summaryUntrusted.value = res.aggregates_ok === false
   } catch (e) {
+    if (isAbortError(e)) return
     if (my !== summarySeq || viewDisposed) return
     summary.value = null
     summaryUntrusted.value = false
@@ -105,17 +115,21 @@ async function loadSummary(): Promise<void> {
 }
 
 let trendSeq = 0
+let trendCtrl: AbortController | null = null
 async function loadTrend(): Promise<void> {
   const my = ++trendSeq
+  trendCtrl?.abort()
+  trendCtrl = new AbortController()
   trendLoading.value = true
   trendError.value = null
   try {
     // 粒度不传:由后端按范围自动决定(契约 usage/trend);前端按返回 granularity 渲染。
-    const res = await getUsageTrend(query.value)
+    const res = await getUsageTrend(query.value, { signal: trendCtrl.signal })
     if (my !== trendSeq || viewDisposed) return
     trendPoints.value = res.points
     trendGranularity.value = res.granularity
   } catch (e) {
+    if (isAbortError(e)) return
     if (my !== trendSeq || viewDisposed) return
     trendPoints.value = []
     trendGranularity.value = ''
@@ -125,8 +139,8 @@ async function loadTrend(): Promise<void> {
   }
 }
 
-const summaryRunner = createDedupRunner(loadSummary)
-const trendRunner = createDedupRunner(loadTrend)
+const summaryRunner = createDedupRunner(loadSummary, { onCancel: () => summaryCtrl?.abort() })
+const trendRunner = createDedupRunner(loadTrend, { onCancel: () => trendCtrl?.abort() })
 
 function triggerSummary(): void {
   void summaryRunner.trigger()
@@ -152,16 +166,20 @@ const statusUnavailable = ref(false)
 let statusCompleteness: UsageCompleteness | undefined = undefined
 
 let statusSeq = 0
+let statusCtrl: AbortController | null = null
 async function loadStatus(): Promise<void> {
   const my = ++statusSeq
+  statusCtrl?.abort()
+  statusCtrl = new AbortController()
   statusLoading.value = true
   try {
-    const res = await getUsageStatus()
+    const res = await getUsageStatus({ signal: statusCtrl.signal })
     if (my !== statusSeq || viewDisposed) return
     usageStatus.value = res
     statusCompleteness = res.completeness
     statusUnavailable.value = false
-  } catch {
+  } catch (e) {
+    if (isAbortError(e)) return
     if (my !== statusSeq || viewDisposed) return
     usageStatus.value = null
     statusUnavailable.value = true
@@ -170,7 +188,7 @@ async function loadStatus(): Promise<void> {
   }
 }
 
-const statusRunner = createDedupRunner(loadStatus)
+const statusRunner = createDedupRunner(loadStatus, { onCancel: () => statusCtrl?.abort() })
 function triggerStatus(): void {
   void statusRunner.trigger()
 }
@@ -306,9 +324,8 @@ watch(
     const event = engineStore.lastUsageEvent
     if (!event) {
       if (prevRevision <= 0) return // 首连基线(hello 首次下发):首屏加载已覆盖,不校准
-      // ④SSE 重连 / ⑤服务端重启:新基线回落 → 重启(进程计数归 1),否则重连(计数延续)。
-      // 两者处理路径相同(强制校准);分类为语义判定(单测覆盖 classifyBaselineReset)。
-      void classifyBaselineReset(prevRevision, revision)
+      // ④SSE 重连 / ⑤服务端重启:新基线回落 → 重启(进程计数归 1),否则重连(计数延续);
+      // 两者处理路径相同(强制校准),无需分支(分类语义见 refreshMerge.classifyBaselineReset)。
       forcedRefresh()
       return
     }
@@ -385,6 +402,10 @@ onActivated(() => {
 onDeactivated(() => {
   viewActive = false
   stopCalibration()
+  // 停用即取消在途(契约 §3):激活时 forcedRefresh 重取,不留过期响应
+  summaryRunner.cancel()
+  trendRunner.cancel()
+  statusRunner.cancel()
 })
 
 onUnmounted(() => {
@@ -458,16 +479,15 @@ function onRangeApply(q: UsageQuery): void {
 }
 
 reloadAll()
-void loadStatus()
+triggerStatus()
 </script>
 
 <template>
   <div class="usage-view">
-    <PageHeader title="用量" />
-
-    <div class="range-row">
+    <!-- 日期筛选并入标题行右侧(任务书 §用量:筛选与标题协调);移动自动换行 -->
+    <PageHeader title="用量">
       <UsageRangeControl v-model="rangeKey" @apply="onRangeApply" />
-    </div>
+    </PageHeader>
 
     <UsageSummaryBar
       :summary="summary"
@@ -539,11 +559,7 @@ void loadStatus()
 .usage-view {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-4);
-  min-width: 0;
-}
-
-.range-row {
+  gap: var(--gap-module);
   min-width: 0;
 }
 

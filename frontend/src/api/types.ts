@@ -399,27 +399,61 @@ export interface EngineCumulativeInfo {
   recorded_since?: number
 }
 
-/** GET /api/v1/usage/status 响应(冻结文档 §6.2;响应顶层即这些字段)。 */
+/** GET /api/v1/usage/status 响应(v1.0.6 契约 §3:公开脱敏面,回环与局域网客户端共用)。
+ *  仅含完整性/按日缺口明细/保留天数等计数字段;绝对路径/schema 版本/通道与引擎内部
+ *  移入 /api/v1/usage/diagnostics(仅本机)。旧后端(未拆分)多出的字段被忽略,不破坏。 */
 export interface UsageStatusResponse {
+  demo_mode: boolean
+  /** 受监控时段总体完整性(§七);后端未上线→字段缺省。 */
+  completeness?: UsageCompleteness
+  /** 最近时间缺口明细(按 day 过滤后用于每日表展开)。 */
+  recent_gaps?: UsageGap[]
+  retention?: { request_days?: number; history_days?: number }
+  /** 今日缺口明细(契约 §3 定稿补充;老后端缺省→[])。 */
+  today_gaps?: UsageGap[]
+  /** 按日缺口摘要(每日表日标记;老后端缺省→[])。 */
+  daily_gaps?: UsageDailyGapSummary[]
+  /** 计数字段(公开面计数类;老后端缺省→隐藏对应展示)。 */
+  counts?: {
+    /** 通道A确认请求数。 */
+    requests_confirmed: number
+    /** 每日统计行数。 */
+    daily_rows: number
+    /** 已记录缺口数。 */
+    gaps_recorded: number
+  }
+  /** 用量统计开始记录时间(unix ms);0→暂无记录(公开面不含路径/通道内部,时间戳可公开)。 */
+  first_recorded_at?: number
+}
+
+/** 按日缺口摘要(usage/status.daily_gaps 条目;契约 §3 定稿补充)。 */
+export interface UsageDailyGapSummary {
+  /** 所属日 YYYY-MM-DD。 */
+  date: string
+  /** 该日缺口数。 */
+  gap_count: number
+  /** 该日完整性。 */
+  completeness: UsageCompleteness
+}
+
+/** GET /api/v1/usage/diagnostics 响应(v1.0.6 契约 §3:loopback-only 本机诊断面)。
+ *  绝对路径/schema 版本/通道A·B 内部/引擎内部/首次记录时间;远程客户端 403
+ *  forbidden_remote——前端以 isLocalClient() 预判,远程不请求;误请求后 403 按不可用隐藏。 */
+export interface UsageDiagnosticsResponse {
+  demo_mode: boolean
   data_dir?: string
   monitor_db?: string
   mock_db?: string
-  demo_mode: boolean
   schema_version?: number
-  collector?: CollectorStatusInfo
   /** 用量统计开始记录时间(unix ms);0→暂无记录。 */
   first_recorded_at?: number
-  retention?: { request_days?: number; history_days?: number }
-  /** 最近时间缺口明细(按 day 过滤后用于每日表展开)。 */
-  recent_gaps?: UsageGap[]
+  collector?: CollectorStatusInfo
   /** 引擎累计口径;引擎不可得→null。 */
   engine?: EngineCumulativeInfo | null
   /** 通道A状态(§七:增量聚合驱动);后端未上线→字段缺省。 */
   channel_a?: ChannelAStatusInfo
   /** 通道B状态(§七:终态请求明细);后端未上线→字段缺省。 */
   channel_b?: ChannelBStatusInfo
-  /** 受监控时段总体完整性(§七);后端未上线→字段缺省。 */
-  completeness?: UsageCompleteness
   /** 对账覆盖率(§六/§七:通道B明细/通道A累计,同窗口);
    *  null 或 aligned=false→UI 渲染「—」,绝不虚构 100%。后端未上线→字段缺省。 */
   reconciliation?: ReconciliationCoverage | null

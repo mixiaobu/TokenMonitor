@@ -84,7 +84,7 @@ const option = computed(() =>
   }),
 )
 
-const chartHeight = computed(() => (isMobile.value ? '220px' : '280px'))
+const chartHeight = computed(() => (isMobile.value ? '220px' : 'var(--chart-trend-h)'))
 
 /** 断线:SSE 连接断开;图表保留最后数据画缺口。
  *  空闲提示不在本区重复:核心指标「生成吞吐率」副标已承载(八态语义仅保留一处;
@@ -92,7 +92,8 @@ const chartHeight = computed(() => (isMobile.value ? '220px' : '280px'))
 const disconnected = computed(() => !streamConnected.value)
 
 // 延迟链一次性探针(§2.5):首个吞吐点到达 → 自 watcher 回调(= store 写入已生效)
-// 至 nextTick DOM 更新实测;输出 debug 供 E 采集(接收延迟由 store 同帧记录)。
+// 至 nextTick DOM 更新实测,写入 store.throughputDomLatencyMs(程序可读;
+// 接收/后端/hub/发送各段延迟由 store 同帧记录)。
 let domProbed = false
 watch(
   () => {
@@ -104,20 +105,7 @@ watch(
     domProbed = true
     const t0 = performance.now()
     void nextTick(() => {
-      const domMs = performance.now() - t0
-      engineStore.recordThroughputDomLatency(domMs)
-      console.debug(
-        '[throughput-latency] 接收延迟(ms):',
-        engineStore.throughputRecvLatencyMs,
-        '后端处理(ms):',
-        engineStore.throughputBackendMs,
-        'hub 内(ms):',
-        engineStore.throughputHubMs,
-        '发送→接收(ms,缺 emitted_at 时为发送+网络上界):',
-        engineStore.throughputSendNetMs,
-        'DOM 延迟(ms):',
-        domMs.toFixed(2),
-      )
+      engineStore.recordThroughputDomLatency(performance.now() - t0)
     })
   },
 )
@@ -161,7 +149,7 @@ watch(
 }
 .trend-title {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--title-module);
   font-weight: 600;
   color: var(--text-1);
   flex: none;

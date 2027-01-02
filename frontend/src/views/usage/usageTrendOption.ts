@@ -48,7 +48,8 @@ export function buildUsageTrendOption(args: UsageTrendOptionArgs): Record<string
     '</div>'
 
   // 柱系列公共样式;未来桶 → null(不画柱,时间轴保留);已发生桶含真实 0 照常渲染。
-  const barBase = { type: 'bar', barWidth: '60%', barMaxWidth: 28 }
+  // 柱宽 70%/上限 34px:小时桶稀疏时不显细线,密集时不互相粘连。
+  const barBase = { type: 'bar', barWidth: '70%', barMaxWidth: 34 }
   const series: Record<string, any>[] = []
   if (metric === 'all' || metric === 'input') {
     series.push({
@@ -95,7 +96,7 @@ export function buildUsageTrendOption(args: UsageTrendOptionArgs): Record<string
             textStyle: { fontSize: 11, color: p.text2 },
           }
         : { show: false },
-    grid: { ...(base.grid ?? {}), top: 32, left: 4, right: 8, containLabel: true },
+    grid: { ...(base.grid ?? {}), top: 36, left: 4, right: 8, containLabel: true },
     xAxis: {
       ...(base.xAxis ?? {}),
       type: 'category',
@@ -111,7 +112,11 @@ export function buildUsageTrendOption(args: UsageTrendOptionArgs): Record<string
     yAxis: {
       ...(base.yAxis ?? {}),
       type: 'value',
-      // 单指标纵轴自适应(不设 min/max);Token 紧凑档无单位
+      // 单指标纵轴自适应(不设 min/max);单位 Token 由轴名明示,刻度值不带单位
+      name: 'Token',
+      nameLocation: 'end',
+      nameGap: 6,
+      nameTextStyle: { color: p.text2, fontSize: 11, align: 'left' },
       axisLabel: {
         ...(base.yAxis?.axisLabel ?? {}),
         formatter: (v: number) => formatTokenUsageAxis(v),

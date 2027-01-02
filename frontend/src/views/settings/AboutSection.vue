@@ -6,9 +6,13 @@ import { computed } from 'vue'
 import Panel from '@/components/ui/Panel.vue'
 import CopyRow from '@/components/ui/CopyRow.vue'
 import SettingRow from '@/components/settings/SettingRow.vue'
+import { isLocalClient } from '@/api/client'
 import { useSettingsStore } from '@/stores/settings'
 
 const store = useSettingsStore()
+
+// 数据目录=绝对路径(本机信息):远程客户端隐藏该行(局域网不泄漏路径;契约 §3)
+const showDataDir = isLocalClient()
 
 const about = computed(() => store.settings?.about ?? null)
 
@@ -26,7 +30,7 @@ const versionText = computed(() => {
       <SettingRow label="版本" width="auto">
         <span class="about-value tnum">{{ versionText }}</span>
       </SettingRow>
-      <SettingRow label="数据目录" width="wide">
+      <SettingRow v-if="showDataDir" label="数据目录" width="wide">
         <CopyRow :value="about.data_dir" />
       </SettingRow>
     </template>

@@ -507,13 +507,13 @@ describe('§2.2 时间三函数', () => {
   })
 
   it('formatLatencyMs（请求延迟/耗时）', () => {
-    expect(formatLatencyMs(156)).toBe('156 ms') // 契约示例
-    expect(formatLatencyMs(0)).toBe('0 ms')
-    expect(formatLatencyMs(999)).toBe('999 ms')
-    expect(formatLatencyMs(1000)).toBe('1 s') // 去尾零
-    expect(formatLatencyMs(1200)).toBe('1.2 s') // 契约示例
-    expect(formatLatencyMs(1250)).toBe('1.2 s') // 1 位向下截断
-    expect(formatLatencyMs(59999)).toBe('59.9 s')
+    expect(formatLatencyMs(156)).toBe('156ms') // 单位紧贴数值
+    expect(formatLatencyMs(0)).toBe('0ms')
+    expect(formatLatencyMs(999)).toBe('999ms')
+    expect(formatLatencyMs(1000)).toBe('1s') // 去尾零
+    expect(formatLatencyMs(1200)).toBe('1.2s') // 1 位截断
+    expect(formatLatencyMs(1250)).toBe('1.2s') // 1 位向下截断
+    expect(formatLatencyMs(59999)).toBe('59.9s')
     expect(formatLatencyMs(60000)).toBe('1m') // 秒 0 省略
     expect(formatLatencyMs(205000)).toBe('3m 25s') // 契约示例
     expect(formatLatencyMs(3599999)).toBe('59m 59s')

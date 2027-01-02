@@ -1,7 +1,6 @@
 // REST API 客户端 — 严格按 docs/api-contract.md §4 签名实现(C/D/E 只读调用)。
 import type {
   DailyStat,
-  EngineStatus,
   HardwareStatusInfo,
   Overview,
   Paged,
@@ -15,6 +14,7 @@ import type {
   TestResult,
   ThroughputPoint,
   TrendPoint,
+  UsageDiagnosticsResponse,
   UsageQuery,
   UsageRequestsQuery,
   UsageSummary,
@@ -44,6 +44,36 @@ export function qs(params: object): string {
     sp.append(k, String(v))
   }
   return sp.toString()
+}
+
+/** 是否为 AbortController 取消产生的错误(fetch 拒绝 DOMException name=AbortError)。
+ *  视图取消在途请求(路由切换/卸载)后,任务须识别本判定静默返回,不得写错误态。 */
+export function isAbortError(e: unknown): boolean {
+  return e instanceof DOMException ? e.name === 'AbortError' : (e as Error | null)?.name === 'AbortError'
+}
+
+/** 主机名 → 是否本机客户端(纯函数,可单测)。
+ *  wails.localhost:桌面窗口恒载自该主机名,REST 经 assetserver 代理到内置服务,
+ *  服务端视角为回环连接(与后端 isLoopback 门禁同语义)。
+ *  回环族(127.0.0.1/localhost/::1/0.0.0.0):页面即从本机地址加载,服务端见回环 RemoteAddr。
+ *  其余(LAN/公网 IP、域名):远程客户端,与后端 isLoopback 门禁同语义。 */
+export function isLocalHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase()
+  return (
+    h === 'wails.localhost' ||
+    h === 'localhost' ||
+    h === '127.0.0.1' ||
+    h === '0.0.0.0' ||
+    h === '::1'
+  )
+}
+
+/** 本客户端是否本机(回环)视角:决定「仅本机接口」(/api/v1/usage/diagnostics、
+ *  清理入口等)是否请求/展示。局域网客户端(手机/其他电脑经 LAN IP 访问)恒 false,
+ *  不请求仅本机接口,也不渲染本机诊断面(契约 §3:局域网不泄漏路径/调试/内部信息)。
+ *  双保险:误判为本机时服务端仍 403 forbidden_remote,调用方按不可用隐藏即可。 */
+export function isLocalClient(): boolean {
+  return isLocalHostname(window.location.hostname)
 }
 
 /** fetch 封装:JSON 请求/响应;非 2xx 抛 ApiError(解析 {"error":{code,message}})。 */
@@ -84,33 +114,39 @@ export interface HealthResponse {
   server_today?: string
 }
 
-export const getHealth = () => api<HealthResponse>('/api/v1/health')
+export const getHealth = (init?: RequestInit) => api<HealthResponse>('/api/v1/health', init)
 
-export const getOverview = () => api<Overview>('/api/v1/overview')
+export const getOverview = (init?: RequestInit) => api<Overview>('/api/v1/overview', init)
 
-export const getEngineStatus = () =>
-  api<{ demo_mode: boolean; engine: EngineStatus }>('/api/v1/engine/status')
+export const getEngineRequests = (init?: RequestInit) =>
+  api<{ demo_mode: boolean; items: RequestInfo[] }>('/api/v1/engine/requests', init)
 
-export const getEngineRequests = () =>
-  api<{ demo_mode: boolean; items: RequestInfo[] }>('/api/v1/engine/requests')
-
-export const getThroughput = (window: '5m' | '15m' | '1h') =>
+export const getThroughput = (window: '5m' | '15m' | '1h', init?: RequestInit) =>
   api<{ demo_mode: boolean; window: string; points: ThroughputPoint[] }>(
     `/api/v1/engine/throughput?window=${window}`,
+    init,
   )
 
-export const getUsageSummary = (q: UsageQuery) =>
+export const getUsageSummary = (q: UsageQuery, init?: RequestInit) =>
   api<{ demo_mode: boolean; summary: UsageSummary; aggregates_ok?: boolean }>(
     '/api/v1/usage/summary?' + qs(q),
+    init,
   )
 
-export const getUsageTrend = (q: UsageQuery & { granularity?: 'hour' | 'day' }) =>
+export const getUsageTrend = (
+  q: UsageQuery & { granularity?: 'hour' | 'day' },
+  init?: RequestInit,
+) =>
   api<{ demo_mode: boolean; granularity: string; points: TrendPoint[] }>(
     '/api/v1/usage/trend?' + qs(q),
+    init,
   )
 
-export const getUsageDaily = (q: PagedQuery & { from?: string; to?: string }) =>
-  api<{ demo_mode: boolean; page: Paged<DailyStat> }>('/api/v1/usage/daily?' + qs(q))
+export const getUsageDaily = (
+  q: PagedQuery & { from?: string; to?: string },
+  init?: RequestInit,
+) =>
+  api<{ demo_mode: boolean; page: Paged<DailyStat> }>('/api/v1/usage/daily?' + qs(q), init)
 
 /** GET /api/v1/usage/requests 响应(§七:窗口级记账字段)。
  *  recorded=窗口内通道B明细计数(不受 model/status 过滤影响);
@@ -122,51 +158,67 @@ export interface UsageRequestsResponse {
   confirmable?: number | null
 }
 
-export const getUsageRequests = (q: UsageRequestsQuery) =>
-  api<UsageRequestsResponse>('/api/v1/usage/requests?' + qs(q))
+export const getUsageRequests = (q: UsageRequestsQuery, init?: RequestInit) =>
+  api<UsageRequestsResponse>('/api/v1/usage/requests?' + qs(q), init)
 
-/** GET /api/v1/usage/status(冻结文档 §6.2;后端可能尚未上线→调用方须容错 404)。
- *  响应顶层即 UsageStatusResponse 字段(demo_mode 在内)。
- *  用量页唯一消费方:每日统计的缺口明细(recent_gaps)。 */
-export const getUsageStatus = () => api<UsageStatusResponse>('/api/v1/usage/status')
+/** GET /api/v1/usage/status(v1.0.6 契约 §3:公开脱敏面,回环/局域网均可访问)。
+ *  用量页唯一消费方:每日统计的缺口明细(recent_gaps)+ 完整性刷新门控。
+ *  旧后端未上线→404,调用方容错(缺口明细不可得占位)。 */
+export const getUsageStatus = (init?: RequestInit) =>
+  api<UsageStatusResponse>('/api/v1/usage/status', init)
 
-export const getSystem = () => api<{ demo_mode: boolean; system: SystemStatus }>('/api/v1/system')
+/** GET /api/v1/usage/diagnostics(v1.0.6 契约 §3:loopback-only 本机诊断面)。
+ *  数据目录/DB 路径/schema 版本/通道A·B 内部/引擎内部/首次记录时间。
+ *  调用方须先 isLocalClient() 预判(远程不请求);服务端 403 forbidden_remote 兜底。 */
+export const getUsageDiagnostics = (init?: RequestInit) =>
+  api<UsageDiagnosticsResponse>('/api/v1/usage/diagnostics', init)
+
+export const getSystem = (init?: RequestInit) =>
+  api<{ demo_mode: boolean; system: SystemStatus }>('/api/v1/system', init)
 
 /** POST /api/v1/system/reinit(冻结 §D11):重新枚举 GPU(NVML Shutdown+Init、
  *  重读静态身份),保留历史环;仅 real 模式有效(demo 返回 ok + 现有 status)。
  *  前端调用后不得清空本地曲线(§D11);后端未上线→404,调用方容错提示。 */
-export const reinitSystem = () =>
+export const reinitSystem = (init?: RequestInit) =>
   api<{ demo_mode: boolean; ok: boolean; status: HardwareStatusInfo | null }>(
     '/api/v1/system/reinit',
-    { method: 'POST' },
+    { method: 'POST', ...init },
   )
 
 export const getSystemHistory = (
   metric: 'gpu_util' | 'gpu_mem' | 'gpu_temp' | 'cpu' | 'mem',
   window: '5m' | '15m' | '1h',
   gpu?: number,
+  init?: RequestInit,
 ) =>
   api<{ demo_mode: boolean; points: { ts: number; value: number | null }[] }>(
     `/api/v1/system/history?${qs({ metric, window, gpu })}`,
+    init,
   )
 
-export const getSettings = () => api<{ settings: Settings }>('/api/v1/settings')
+export const getSettings = (init?: RequestInit) =>
+  api<{ settings: Settings }>('/api/v1/settings', init)
 
 /** GET /api/v1/settings/network(§八):异步网卡地址块+延迟探测。
  *  refresh=true→?refresh=1 手动刷新(服务端有界等待新枚举/新探测,≤3s)。 */
-export const getSettingsNetwork = (refresh?: boolean) =>
-  api<SettingsNetworkResponse>('/api/v1/settings/network?' + qs({ refresh: refresh ? '1' : '' }))
+export const getSettingsNetwork = (refresh?: boolean, init?: RequestInit) =>
+  api<SettingsNetworkResponse>(
+    '/api/v1/settings/network?' + qs({ refresh: refresh ? '1' : '' }),
+    init,
+  )
 
-export const putSettings = (patch: SettingsPatch) =>
+export const putSettings = (patch: SettingsPatch, init?: RequestInit) =>
   api<{ settings: Settings; restart_required: boolean; note: string }>('/api/v1/settings', {
     method: 'PUT',
     body: JSON.stringify(patch),
+    ...init,
   })
 
-export const testEngine = (base_url?: string) =>
+export const testEngine = (base_url?: string, init?: RequestInit) =>
   api<TestResult>('/api/v1/engine/test', {
     method: 'POST',
     body: JSON.stringify({ base_url }),
+    ...init,
   })
 
 // ---------------------------------------------------------------------------
@@ -209,11 +261,12 @@ export interface CleanupResult {
   rebases_baseline: boolean
 }
 
-export const getCleanupPreview = (type: CleanupType, scope: CleanupScope) =>
-  api<CleanupPreview>('/api/v1/usage/cleanup/preview?' + qs({ type, scope }))
+export const getCleanupPreview = (type: CleanupType, scope: CleanupScope, init?: RequestInit) =>
+  api<CleanupPreview>('/api/v1/usage/cleanup/preview?' + qs({ type, scope }), init)
 
-export const runCleanup = (type: CleanupType, scope: CleanupScope) =>
+export const runCleanup = (type: CleanupType, scope: CleanupScope, init?: RequestInit) =>
   api<CleanupResult>('/api/v1/usage/cleanup', {
     method: 'POST',
     body: JSON.stringify({ type, scope }),
+    ...init,
   })

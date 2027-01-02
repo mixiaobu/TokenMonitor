@@ -63,10 +63,15 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
     axisLine: { show: false },
     axisTick: { show: false },
     splitLine: { lineStyle: { color: palette.grid, width: 1 } },
+    // 纵轴单位明示 tok/s(轴名,轴顶左置);刻度值本身不带单位(<10000 千分位全显,
+    // ≥10000 K/M/B),避免每个刻度重复单位造成噪音。
+    name: 'tok/s',
+    nameLocation: 'end',
+    nameGap: 6,
+    nameTextStyle: { color: palette.text3, fontSize: 11, align: 'left' },
     axisLabel: {
       fontSize: 11,
       color: palette.text3,
-      // 纵轴无单位(<10000 千分位全显,≥10000 K/M/B);单位 tok/s 由面板标题「实时吞吐」明示
       formatter: (v: number) => formatThroughputAxis(v),
     },
   }
@@ -119,7 +124,8 @@ export function buildThroughputOption(args: ThroughputOptionArgs): Record<string
     grid: {
       left: 8,
       right: 12,
-      top: mode === 'all' ? 30 : 12,
+      // 轴名(tok/s)与双轴图例需要顶部留白
+      top: mode === 'all' ? 34 : 24,
       bottom: 4,
       containLabel: true,
     },

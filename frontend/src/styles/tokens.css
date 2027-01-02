@@ -6,7 +6,7 @@
   --bg-subtle: #EEF1F6;
   --text-1: #18212F;
   --text-2: #596579;
-  --text-3: #626E86; /* 对比度:辅助文字/轴标签/单位 ≥4.5:1(对白 5.1:1;主文字不动) */
+  --text-3: #6B7280; /* 中性灰(去蓝偏):辅助文字/轴标签/单位 ≥4.5:1(对白 4.8:1) */
   --border: #E3E8EF;
   --border-strong: #CBD3DE;
   --brand: #2563EB;
@@ -16,6 +16,8 @@
   --ok-soft: rgba(21, 122, 85, 0.12);
   --warn: #A66A11;
   --warn-soft: rgba(166, 106, 17, 0.12);
+  /* 警告条填充色(进度条/水位条):清晰警告橙,与文字 warn(对比度优先)分离(审查 R1-3) */
+  --warn-bar: #D97706;
   --danger: #D33F3F;
   --danger-soft: rgba(211, 63, 63, 0.12);
   /* 图表(浅色) */
@@ -30,13 +32,14 @@
   --font-mono: "Cascadia Mono", "Consolas", "Courier New", monospace;
   /* 字号(桌面;移动覆盖见下方媒体查询) */
   --fs-nav: 14px;      /* 导航 */
-  --title-page: 21px;  /* 页面标题 */
-  --title-module: 15px;/* 模块标题 */
-  --fs-body: 13.5px;   /* 正文(13–14;移动 14) */
-  --fs-aux: 12.5px;    /* 数据标签/辅助(禁更小灰字) */
-  --fs-core: 28px;     /* 关键数字核心档(移动 24) */
+  --title-page: 22px;  /* 页面标题(20–24) */
+  --title-module: 16px;/* 模块标题(15–17) */
+  --fs-body: 14px;     /* 正文(14) */
+  --fs-aux: 12.5px;    /* 数据标签/辅助(12–13;禁更小灰字) */
+  --fs-core: 28px;     /* 关键数字核心档 26–32(移动 24) */
   --fs-hero: var(--fs-core); /* 关键数字 hero(别名保留;移动覆盖见媒体查询) */
-  --fs-primary: 24px;  /* 关键数字 primary(22–26;移动 22) */
+  --fs-primary: 22px;  /* 关键数字 primary(18–24;移动 20) */
+  --fs-metric: 20px;   /* 次级指标数字(硬件核心指标档;移动 18) */
   --fs-data: 17px;     /* 表格/次级数据数字 */
   /* 间距(4px 体系) */
   --sp-1: 4px;
@@ -58,11 +61,13 @@
   /* 布局(容器统一:四页同容器同边界) */
   --nav-h: 56px;       /* 桌面顶导高度 */
   --content-max: 1280px; /* 页面内容最大宽 */
-  --page-pad: 24px;      /* 页面左右留白(移动 16px) */
-  --gap-module: 18px;    /* 模块间距 */
-  --pad-card: 18px;      /* 卡片内距 */
+  --page-pad: 24px;      /* 页面左右留白 24–40(移动 16px) */
+  --gap-module: 20px;    /* 模块间距(20–24) */
+  --pad-card: 20px;      /* 卡片内距(20–24) */
   --ctl-h: 32px;         /* 控件统一高:输入/选择/按钮/开关 */
-  --chart-mini-h: 180px; /* 系统页内嵌趋势图高(GPU/CPU/内存三类卡片统一) */
+  --chart-mini-h: 160px; /* 系统页内嵌趋势图高(GPU/CPU/内存三类卡片统一) */
+  --chart-trend-h: 220px; /* 概览实时吞吐图高(桌面) */
+  --chart-bar-h: 260px;   /* 用量趋势柱状图高(桌面) */
   --mobnav-h: 56px;    /* 移动底部导航高度(safe-area 另加) */
   --touch-min: 44px;   /* 触控目标下限 */
   /* 层级规范:相对顺序 内容内弹出 < 保存栏 < 导航 < 遮罩 < Toast。
@@ -75,14 +80,17 @@
   --z-toast: 100;      /* Toast(最顶层,body Teleport) */
 }
 
-/* 移动端(≤767px):正文字号提升、关键数字收敛。
+/* 移动端(≤767px):关键数字收敛、间距收紧(任务书:移动模块/卡片 14–16)。
    注:--page-pad 的移动取值由 base.css 的断点规则管理,此处不重复定义。 */
 @media (max-width: 767px) {
   :root {
     --fs-body: 14px;
     --fs-hero: 24px;
-    --fs-primary: 22px;
+    --fs-primary: 20px;
+    --fs-metric: 18px;
     --page-pad: 16px; /* 移动页面留白 */
+    --gap-module: 14px; /* 移动模块间距(14–16) */
+    --pad-card: 16px;   /* 移动卡片内距(14–16) */
   }
 }
 
@@ -92,6 +100,7 @@
   :root {
     --fs-hero: 20px;
     --fs-primary: 18px;
+    --fs-metric: 17px;
   }
 }
 
@@ -111,6 +120,7 @@
   --ok-soft: rgba(67, 176, 133, 0.16);
   --warn: #D6A04A;
   --warn-soft: rgba(214, 160, 74, 0.16);
+  --warn-bar: #F59E0B;
   --danger: #E56B6B;
   --danger-soft: rgba(229, 107, 107, 0.14);
   /* 图表(深色) */

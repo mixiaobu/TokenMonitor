@@ -29,6 +29,8 @@ body {
   background: var(--bg-page);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  /* 全站数字等宽:实时刷新数字不跳布局(任务书 §字体) */
+  font-variant-numeric: tabular-nums;
 }
 
 #app {

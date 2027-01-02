@@ -130,6 +130,9 @@ export const useEngineStore = defineStore('engine', () => {
   let stream: StreamConnection | null = null
   let initialized = false
   let visibilityBound = false
+  /** 代际计数:teardown(应用卸载/HMR)时 +1。在途 REST 请求发出时捕获代际,
+   *  响应到达时代际已变 → 一律丢弃,不复活 teardown 已复位的 ref(契约 §3 请求 hygiene)。 */
+  let generation = 0
   /** 跨天低频校准定时器(全应用唯一;init 建立、teardown 释放)。 */
   let dayBoundTimer: number | undefined
   const DAY_BOUND_POLL_MS = 60_000
@@ -187,8 +190,10 @@ export const useEngineStore = defineStore('engine', () => {
 
   /** 低频 /health 校准(引擎空闲/离线/SSE 断开时同样跨天:不依赖引擎与事件流)。 */
   async function refreshServerToday(): Promise<void> {
+    const gen = generation
     try {
       const res = await getHealth()
+      if (gen !== generation) return
       applyServerTime(res.server_time)
       applyServerToday(res.server_today)
     } catch {
@@ -202,8 +207,10 @@ export const useEngineStore = defineStore('engine', () => {
    */
   async function refreshForDayChange(): Promise<void> {
     const revisionAtIssue = usageRevision.value
+    const gen = generation
     try {
       const ov = await getOverview()
+      if (gen !== generation) return
       if (usageRevision.value > revisionAtIssue) return
       engine.value = ov.engine
       today.value = ov.today
@@ -306,6 +313,7 @@ export const useEngineStore = defineStore('engine', () => {
   async function seed() {
     status.value = 'loading'
     errorMessage.value = null
+    const gen = generation
     // 请求发出时刻的 revision:响应到达前若已收到 usage_updated,响应即过期,
     // 统计类字段(today/engine/live/完整性等)不得覆盖更新的事件数据;
     // throughput 按 ts 去重合并,幂等,不受影响。
@@ -316,6 +324,8 @@ export const useEngineStore = defineStore('engine', () => {
       getEngineRequests(),
       getThroughput('1h'),
     ])
+    // teardown 已发生(代际变更):响应一律丢弃,不写任何 ref。
+    if (gen !== generation) return
     const staleByEvents = usageRevision.value > revisionAtIssue
     if (!streamReady.value && !staleByEvents) {
       const [ov, sys, reqs] = results
@@ -532,6 +542,7 @@ export const useEngineStore = defineStore('engine', () => {
 
   /** 断开 SSE + 清理监听并复位(应用卸载/HMR;正常生命周期由 App.vue 管理)。 */
   function teardown() {
+    generation += 1 // 在途 REST 响应到达后按代际丢弃(不复活已复位的 ref)
     stream?.close()
     stream = null
     if (visibilityBound) {

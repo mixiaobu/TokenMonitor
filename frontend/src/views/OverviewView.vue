@@ -60,9 +60,9 @@ onMounted(() => {
 .overview-page {
   display: flex;
   flex-direction: column;
-  /* 模块间距 16px(spec §5);PageHeader 自带 margin-bottom 与本 gap 叠加,
+  /* 模块间距 20px(规范 --gap-module);PageHeader 自带 margin-bottom 与本 gap 叠加,
      收敛为仅 gap 间距(契约 §9:模型区上方留白收敛) */
-  gap: var(--sp-4);
+  gap: var(--gap-module);
   min-width: 0;
 }
 .overview-page :deep(.page-header) {

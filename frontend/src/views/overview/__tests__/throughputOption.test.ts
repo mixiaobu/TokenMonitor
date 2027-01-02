@@ -132,3 +132,16 @@ describe('buildThroughputOption(术语与断线)', () => {
     expect(fmt(0)).toBe('0 tok/s')
   })
 })
+
+describe('buildThroughputOption(v1.0.6 视觉规范:纵轴单位/网格顶)', () => {
+  it('纵轴单位由轴名明示 tok/s;单指标网格顶 24px、双指标 34px(轴名/图例留白)', () => {
+    const base = { points: [], palette, nowTs: 3000, windowMs: 5 * 60 * 1000 }
+    const single = buildThroughputOption({ ...base, mode: 'decode' }) as Record<string, any>
+    expect(single.yAxis.name).toBe('tok/s')
+    expect(single.grid.top).toBe(24)
+    const dual = buildThroughputOption({ ...base, mode: 'all' }) as Record<string, any>
+    expect(dual.grid.top).toBe(34)
+    expect(Array.isArray(dual.yAxis)).toBe(true)
+    expect(dual.yAxis[0].name).toBe('tok/s')
+  })
+})

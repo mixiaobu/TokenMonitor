@@ -1,19 +1,17 @@
 <script setup lang="ts">
-// 用量摘要 — 六项:总用量 / 输入 Token / 输出 Token / 缓存复用 / 请求数 /
-// 平均每次用量(单日范围)或日均用量。MetricGrid 网格(宽屏六列/中屏三列/移动两列三行)。
-// 层级:输入 Token 下挂「预填充」用量、缓存复用下挂「缓存命中率」(formatPercentFromRatio);
-// 散落的「实际预填充」单独文字行与常驻「用量统计自 … 开始记录」长句已删——
-// 覆盖范围信息并入「统计不完整」徽标弹层(统计开始时间 + 缺失时段,点击固定/悬停临时)。
+// 用量摘要三分组面板(任务书 §用量:核心指标关联分组,不平铺):
+// 与概览 KPI 带同构——整体面板 + 留白细分隔线,三组:
+//  ① 总用量(hero)+ 子行 输入/输出/预填充;
+//  ② 缓存复用 + 子行 缓存命中率(口径=输入的子集);
+//  ③ 请求数 + 子行 平均每次用量(单日)或日均用量(多日)。
+// 「统计不完整」徽标并入①标签行(点击固定/悬停临时看覆盖范围),不孤立成行。
 // 紧凑值接线:Token 类 → formatTokenUsage + ExactValue(exactUnit=Token);
-// 请求数 → formatRequestCount + ExactValue(exactUnit=次);标签已含含义,数字后不重复单位;
-// 平均值计算后一次性做最终精度(禁先 Math.round 再缩写)。
+// 请求数 → formatRequestCount + ExactValue(exactUnit=次);平均值计算后一次性最终精度。
 // 口径诚实:缓存复用 = 输入的子集,不重复堆叠;命中率 Σinput=0 → 不显示副标;
 // summary=null(加载中/失败)→ 全部「—」,不虚构。
-// 数字不可信(aggregates_ok=false,untrusted=true):六个值回退「—」+ 顶部「暂不可用」提示,
-// 不得把降级数字渲染成真实 0;恢复成功后由父级重置 untrusted 自动回填。
+// 数字不可信(aggregates_ok=false,untrusted=true):值回退「—」+ 顶部提示,不渲染成真实 0。
 import { computed, ref } from 'vue'
 import ExactValue from '@/components/ui/ExactValue.vue'
-import MetricGrid from '@/components/ui/MetricGrid.vue'
 import Badge from '@/components/Badge.vue'
 import {
   formatPercentFromRatio,
@@ -51,7 +49,7 @@ const requestCount = computed(() =>
   untrusted.value ? null : (props.summary?.request_count ?? null),
 )
 
-/** 实际预填充(输入下挂副标;legacy 行/通道B兜底 → null → 不显示副标,布局不变)。 */
+/** 实际预填充(①子行;legacy 行/通道B兜底 → null → 不显示)。 */
 const prefillTok = computed(() =>
   untrusted.value ? null : (props.summary?.prefill_tokens ?? null),
 )
@@ -110,108 +108,100 @@ const gapLines = computed<string[]>(() => {
     <p v-if="untrusted" class="us-untrusted">
       统计数字暂不可用(权威统计查询失败,非真实 0);下次成功刷新后自动恢复
     </p>
-    <MetricGrid :cols="{ wide: 6, medium: 3, mobile: 2 }">
+
+    <div class="summary-band" aria-label="用量摘要">
+      <!-- 组1:总用量(子行 输入/输出/预填充)+ 完整性徽标并入标签行 -->
       <div class="us-cell">
-        <div class="us-label">总用量</div>
+        <div class="us-label">
+          <span>总用量</span>
+          <span
+            v-if="props.summary && partialStatsVisible"
+            class="ps-wrap"
+            :class="{ pinned: partialPinned }"
+            @click="partialPinned = !partialPinned"
+          >
+            <Badge
+              tone="warn"
+              text="统计不完整"
+              :title="`统计状态:${completenessText(props.overviewCompleteness)} — 悬停/点击查看明细`"
+            />
+            <div class="ps-pop" role="tooltip">
+              <div class="ps-row">
+                <i>统计开始时间</i>
+                <b>{{ startedText }}</b>
+              </div>
+              <div class="ps-row ps-gaps">
+                <i>缺失时段</i>
+                <b>
+                  <span v-for="(line, i) in gapLines" :key="i" class="ps-gap-line">{{ line }}</span>
+                </b>
+              </div>
+            </div>
+          </span>
+        </div>
         <div class="us-value hero">
           <ExactValue v-if="totalTok !== null" :value="totalTok" exact-unit="Token">
             {{ formatTokenUsage(totalTok) }}
           </ExactValue>
           <span v-else>—</span>
         </div>
-      </div>
-
-      <!-- 输入:下挂实际预填充(与摘要同快照;不可得 → 无副标) -->
-      <div class="us-cell">
-        <div class="us-label">输入 Token</div>
-        <div class="us-value primary">
-          <ExactValue v-if="inputTok !== null" :value="inputTok" exact-unit="Token">
-            {{ formatTokenUsage(inputTok) }}
-          </ExactValue>
-          <span v-else>—</span>
-        </div>
-        <div v-if="prefillTok !== null" class="us-sub">
-          预填充
-          <ExactValue :value="prefillTok" exact-unit="Token">
-            {{ formatTokenUsage(prefillTok) }}
-          </ExactValue>
-        </div>
-      </div>
-
-      <div class="us-cell">
-        <div class="us-label">输出 Token</div>
-        <div class="us-value primary">
-          <ExactValue v-if="outputTok !== null" :value="outputTok" exact-unit="Token">
-            {{ formatTokenUsage(outputTok) }}
-          </ExactValue>
-          <span v-else>—</span>
+        <div class="us-sub tnum">
+          <span class="us-sub-item">
+            输入
+            <ExactValue v-if="inputTok !== null" :value="inputTok" exact-unit="Token">
+              {{ formatTokenUsage(inputTok) }}
+            </ExactValue>
+            <template v-else>—</template>
+          </span>
+          <span class="us-sub-item">
+            输出
+            <ExactValue v-if="outputTok !== null" :value="outputTok" exact-unit="Token">
+              {{ formatTokenUsage(outputTok) }}
+            </ExactValue>
+            <template v-else>—</template>
+          </span>
+          <span v-if="prefillTok !== null" class="us-sub-item">
+            预填充
+            <ExactValue :value="prefillTok" exact-unit="Token">
+              {{ formatTokenUsage(prefillTok) }}
+            </ExactValue>
+          </span>
         </div>
       </div>
 
-      <!-- 缓存复用:下挂缓存命中率;口径=输入的子集 -->
+      <!-- 组2:缓存复用(子行 命中率) -->
       <div class="us-cell" :title="cachedTitle">
-        <div class="us-label">缓存复用</div>
+        <div class="us-label"><span>缓存复用</span></div>
         <div class="us-value primary">
           <ExactValue v-if="cachedTok !== null" :value="cachedTok" exact-unit="Token">
             {{ formatTokenUsage(cachedTok) }}
           </ExactValue>
           <span v-else>—</span>
         </div>
-        <div v-if="cachedSub" class="us-sub">缓存命中率 {{ cachedSub }}</div>
+        <div v-if="cachedSub" class="us-sub tnum">命中率 {{ cachedSub }}</div>
       </div>
 
+      <!-- 组3:请求数(子行 平均每次/日均) -->
       <div class="us-cell">
-        <div class="us-label">请求数</div>
+        <div class="us-label"><span>请求数</span></div>
         <div class="us-value primary">
           <ExactValue v-if="requestCount !== null" :value="requestCount" exact-unit="次">
             {{ formatRequestCount(requestCount) }}
           </ExactValue>
           <span v-else>—</span>
         </div>
-      </div>
-
-      <!-- 单日 → 平均每次用量;多日 → 日均用量(计算后一次性最终精度) -->
-      <div class="us-cell us-cell-last">
-        <div class="us-label">{{ props.singleDay ? '平均每次用量' : '日均用量' }}</div>
-        <div class="us-value primary">
-          <ExactValue
-            v-if="props.singleDay ? avgPerReq !== null : dailyAvg !== null"
-            :value="props.singleDay ? avgPerReq : dailyAvg"
-            exact-unit="Token"
-          >
-            {{ formatTokenUsage(props.singleDay ? avgPerReq : dailyAvg) }}
-          </ExactValue>
-          <span v-else>—</span>
+        <div class="us-sub tnum">
+          <span class="us-sub-item">
+            {{ props.singleDay ? '平均每次' : '日均' }}
+            <ExactValue
+              :value="props.singleDay ? avgPerReq : dailyAvg"
+              exact-unit="Token"
+            >
+              {{ formatTokenUsage(props.singleDay ? avgPerReq : dailyAvg) }}
+            </ExactValue>
+          </span>
         </div>
       </div>
-    </MetricGrid>
-
-    <!-- 「统计不完整」简洁徽标:点击固定/悬停临时看覆盖范围(统计开始时间+缺失时段)。
-         常驻长句「用量统计自 … 开始记录」已删(信息并入本弹层,契约 §9)。 -->
-    <div v-if="props.summary && partialStatsVisible" class="summary-meta">
-      <span
-        class="ps-wrap"
-        :class="{ pinned: partialPinned }"
-        @click="partialPinned = !partialPinned"
-      >
-        <Badge
-          tone="warn"
-          text="统计不完整"
-          :title="`统计状态:${completenessText(props.overviewCompleteness)} — 悬停/点击查看明细`"
-        />
-        <div class="ps-pop" role="tooltip">
-          <div class="ps-row">
-            <i>统计开始时间</i>
-            <b>{{ startedText }}</b>
-          </div>
-          <div class="ps-row ps-gaps">
-            <i>缺失时段</i>
-            <b>
-              <span v-for="(line, i) in gapLines" :key="i" class="ps-gap-line">{{ line }}</span>
-            </b>
-          </div>
-        </div>
-      </span>
     </div>
 
     <p v-if="props.error" class="summary-error">
@@ -230,13 +220,33 @@ const gapLines = computed<string[]>(() => {
   opacity: 0.55;
 }
 
-.us-cell {
+/* 与概览 KPI 带同构:整体面板 + 细分隔线 */
+.summary-band {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-container);
   min-width: 0;
 }
 
-.us-label {
+.us-cell {
   min-width: 0;
-  margin-bottom: var(--sp-1);
+  padding: var(--sp-5) var(--sp-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.us-cell + .us-cell {
+  border-left: 1px solid var(--border);
+}
+
+.us-label {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
   font-size: var(--fs-aux);
   color: var(--text-3);
 }
@@ -246,7 +256,6 @@ const gapLines = computed<string[]>(() => {
   font-weight: 600;
   line-height: 1.2;
   color: var(--text-1);
-  font-variant-numeric: tabular-nums; /* 数字变化不跳布局(契约 §11) */
   white-space: nowrap; /* 紧凑档数值单行不断裂 */
 }
 
@@ -257,24 +266,27 @@ const gapLines = computed<string[]>(() => {
   font-size: var(--fs-primary);
 }
 
+/* 关联子行:12.5px text-3;项间 16px 留白分隔 */
 .us-sub {
   display: flex;
   align-items: baseline;
-  gap: 4px;
-  margin-top: 2px;
-  min-width: 0;
-  font-size: 11px;
-  color: var(--text-3);
   flex-wrap: wrap;
+  gap: 2px var(--sp-4);
+  min-width: 0;
+  font-size: var(--fs-aux);
+  color: var(--text-3);
 }
 
-.summary-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--sp-2);
-  margin-top: var(--sp-3);
+.us-sub-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--sp-1);
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
 }
 
 .summary-error {
@@ -371,6 +383,17 @@ const gapLines = computed<string[]>(() => {
     height: 36px;
     padding: 0 12px;
     font-size: 12.5px;
+  }
+  /* 移动:单列堆叠,分隔线转横线 */
+  .summary-band {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .us-cell {
+    padding: var(--sp-4);
+  }
+  .us-cell + .us-cell {
+    border-left: none;
+    border-top: 1px solid var(--border);
   }
 }
 </style>

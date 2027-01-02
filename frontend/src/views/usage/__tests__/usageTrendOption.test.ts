@@ -158,3 +158,24 @@ describe('未来桶推进(纯逻辑,契约 §6)', () => {
     expect(fmtAt([{ dataIndex: 0, axisValue: '13:00', seriesName: '输入 Token', value: 100 }])).not.toContain('未发生')
   })
 })
+
+describe('buildUsageTrendOption(v1.0.6 视觉规范:轴名/柱宽/网格顶)', () => {
+  it('纵轴单位由轴名明示 Token(刻度值不带单位)', () => {
+    const opt = build()
+    expect(opt.yAxis.name).toBe('Token')
+    expect(opt.yAxis.nameLocation).toBe('end')
+  })
+
+  it('柱宽 70% / 上限 34px:稀疏桶不显细线、密集桶不粘连', () => {
+    const opt = build()
+    for (const s of opt.series) {
+      expect(s.barWidth).toBe('70%')
+      expect(s.barMaxWidth).toBe(34)
+    }
+  })
+
+  it('网格顶部留白 36px(轴名不被裁切)', () => {
+    const opt = build()
+    expect(opt.grid.top).toBe(36)
+  })
+})

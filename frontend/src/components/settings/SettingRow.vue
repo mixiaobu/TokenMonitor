@@ -67,6 +67,14 @@ withDefaults(
   flex: 1 1 auto;
   min-width: 0;
 }
+/* 窄控件(开关/下拉/短输入)右对齐成列:同列开关/控件边缘对齐(任务书 §设置);
+   宽输入/填充控件保持左起,避免长字段被推离标签。 */
+.w-narrow .row-control,
+.w-auto .row-control {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
 /* 控件限宽(桌面):地址/Key 320–440,间隔/天数/端口 120–160(参考宽度) */
 .w-wide .row-control > :deep(*) {
   max-width: 440px;
