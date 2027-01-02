@@ -36,11 +36,11 @@ const schemaVersionCurrent = 3
 const prePhase35BackupSuffix = "-pre-phase3.5.db"
 
 // migrate upgrades an existing database in place. New databases are created
-// with the full phase-3 schema by createSchema (the schema constant), so for
+// with the full current schema by createSchema (the schema constant), so for
 // them migrate only stamps the version. For legacy databases it detects
 // missing columns via PRAGMA table_info and ALTERs them in — SQLite supports
 // ADD COLUMN with defaults, and existing rows take the default (which is
-// exactly the pre-phase-3 semantics: completeness 'complete', gap_count 0,
+// exactly the legacy semantics: completeness 'complete', gap_count 0,
 // ttft_ms NULL).
 //
 // The v2→v3 step (contract §2): before any v3 change runs,
@@ -61,7 +61,7 @@ func migrate(db *sql.DB, dbPath string) error {
 	var cur int
 	err := db.QueryRow(`SELECT version FROM schema_version WHERE id = 1`).Scan(&cur)
 	if err == sql.ErrNoRows {
-		cur = 0 // pre-phase-2 database (or a database this build just created)
+		cur = 0 // no version row (legacy database, or one this build just created)
 		err = nil
 	}
 	if err != nil {
@@ -192,8 +192,8 @@ func applySchemaUpgrades(tx *sql.Tx, cur int) error {
 	return nil
 }
 
-// requestContentDDL is the phase-3.5 channel-B content side table
-// (contract §2.4): same id as the request_log row it belongs to; text
+// requestContentDDL is the channel-B content side table (contract §2.4):
+// same id as the request_log row it belongs to; text
 // columns stay out of request_log to protect aggregation/retention/backup.
 const requestContentDDL = `CREATE TABLE IF NOT EXISTS request_content (
 	id              TEXT PRIMARY KEY,

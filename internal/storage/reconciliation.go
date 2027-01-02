@@ -53,8 +53,8 @@ func (d *DB) ReconciliationCoverage(fromMS, toMS int64) (*model.ReconciliationCo
 	// ---- Denominator: channel A daily rows, summed per covered local day.
 	// A missing row for any covered day makes the denominator unreliable
 	// (engine downtime means "unknown", not "zero") → Aligned=false.
-	// v1.0.5 §7.3 附带优化（F 基线 trend_30d 904ms/op）：逐日 N+1 查询改为
-	// 一次范围扫描——窗口日数 ≤366，单查询即可取回全部日行，语义不变。
+	// 附带优化（基线 trend_30d 904ms/op）：逐日 N+1 查询改为一次范围扫描
+	// ——窗口日数 ≤366，单查询即可取回全部日行，语义不变。
 	sums, err := d.dailyWindowSums(fromMS, toMS)
 	if err != nil {
 		return nil, err

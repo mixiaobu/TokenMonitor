@@ -31,8 +31,8 @@ type EngineStatus struct {
 	KV           *KVStatus    `json:"kv"`
 	OfflineSince *int64       `json:"offline_since"`
 	LastError    *string      `json:"last_error"`
-	// Phase 2 Basalt engine info — all nullable: null when the engine does
-	// not report the field. NEVER filled from reference configuration.
+	// Basalt engine info — all nullable: null when the engine does not report
+	// the field. NEVER filled from reference configuration.
 	LapilliVersion *string `json:"lapilli_version"` // engine.lapilli (e.g. "0.17.0")
 	Quant          *string `json:"quant"`           // engine.quant (e.g. "NVFP4")
 	KVType         *string `json:"kv_type"`         // engine.kv (e.g. "int8")
@@ -68,8 +68,8 @@ type RequestInfo struct {
 	StartedAt    int64    `json:"started_at"`
 	FinishedAt   *int64   `json:"finished_at"`
 	FinishReason *string  `json:"finish_reason"`
-	// Phase 2 Basalt request details — all nullable: null when the engine
-	// does not report the value (e.g. no speculative decoding configured).
+	// Basalt request details — all nullable: null when the engine does not
+	// report the value (e.g. no speculative decoding configured).
 	SlotID        *int     `json:"slot_id"`        // serving slot number
 	FirstTokenMs  *float64 `json:"first_token_ms"` // ttft (ms)
 	PrefillMs     *float64 `json:"prefill_ms"`     // prompt processing time (ms)
@@ -90,9 +90,9 @@ type GPUStatus struct {
 	MemClockMHZ  *float64 `json:"mem_clock_mhz"`
 	FanPercent   *float64 `json:"fan_percent"`
 	PowerW       *float64 `json:"power_w"`
-	// Phase 4 (freeze §D3) — additive, all nullable. Identity/static fields
-	// are cached at enumeration; dynamic fields are per-sample (null when the
-	// sensor is absent or errored — never 0-filled).
+	// Additive (freeze §D3), all nullable. Identity/static fields are cached
+	// at enumeration; dynamic fields are per-sample (null when the sensor is
+	// absent or errored — never 0-filled).
 	UUID          *string  `json:"uuid"`           // stable NVML device identity (primary key for history)
 	PciBusID      *string  `json:"pci_bus_id"`     // e.g. "00000000:3B:00.0"
 	DriverVersion *string  `json:"driver_version"` // e.g. "582.99"
@@ -110,7 +110,7 @@ type CPUStatus struct {
 	Cores   *int     `json:"cores"`
 	Threads *int     `json:"threads"`
 	Percent *float64 `json:"percent"`
-	// Sockets = physical processor packages (Phase 4 freeze §D3). This box is
+	// Sockets = physical processor packages (freeze §D3). This box is
 	// dual-socket (2× Xeon 8168), so 48 cores / 96 threads span 2 sockets.
 	Sockets *int `json:"sockets"`
 }
@@ -129,14 +129,14 @@ type SystemStatus struct {
 	CPU         CPUStatus   `json:"cpu"`
 	Mem         MemStatus   `json:"mem"`
 	CollectedAt int64       `json:"collected_at"`
-	// Status describes the local hardware collector's health (Phase 4 freeze
-	// §D3). Nil in demo mode (mock collector) — the UI then shows no status
-	// banner. In real mode it reports per-subsystem availability + errors.
+	// Status describes the local hardware collector's health (freeze §D3).
+	// Nil in demo mode (mock collector) — the UI then shows no status banner.
+	// In real mode it reports per-subsystem availability + errors.
 	Status *HardwareStatusInfo `json:"status,omitempty"`
 }
 
-// HardwareStatusInfo is the Phase 4 hardware-collector health block
-// (freeze §D3). Every subsystem is independently nullable so the UI can show
+// HardwareStatusInfo is the hardware-collector health block (freeze §D3).
+// Every subsystem is independently nullable so the UI can show
 // "GPU unavailable / CPU ok / memory ok" without guessing. NVMLAvailable=false
 // means the GPU list is empty (not zero-valued) and the UI offers re-detect.
 type HardwareStatusInfo struct {
@@ -218,7 +218,7 @@ type LiveState struct {
 	State       Phase    `json:"state"`
 	DecodeTokS  *float64 `json:"decode_tok_s"`
 	PrefillTokS *float64 `json:"prefill_tok_s"`
-	Queued      *int     `json:"queued"` // phase 2: live.queued (null when not reported)
+	Queued      *int     `json:"queued"` // live.queued (null when not reported)
 }
 
 // ThroughputPoint mirrors contract §0 ThroughputPoint.
@@ -356,7 +356,7 @@ type RequestLogItem struct {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 3 usage-accounting types (freeze doc PHASE3-ACCOUNTING-FREEZE.md §6.4)
+// usage-accounting types (freeze doc PHASE3-ACCOUNTING-FREEZE.md §6.4)
 // ---------------------------------------------------------------------------
 
 // HourlyBucket is one local-day+hour rollup row (usage_hourly table).
@@ -573,7 +573,7 @@ type EngineSettings struct {
 type CollectionConfig struct {
 	EngineIntervalMS     int `json:"engine_interval_ms"`
 	HardwareIntervalMS   int `json:"hardware_interval_ms"`
-	SlotsIntervalMS      int `json:"slots_interval_ms"` // phase 2: active-slot polling interval (basalt mode)
+	SlotsIntervalMS      int `json:"slots_interval_ms"` // active-slot polling interval (basalt mode)
 	RequestRetentionDays int `json:"request_retention_days"`
 	HistoryRetentionDays int `json:"history_retention_days"`
 }
@@ -599,8 +599,8 @@ type NetIface struct {
 	Virtual bool   `json:"virtual"`
 }
 
-// NetAddress is a structured network address entry (phase 1.5 settings §8):
-// Kind classifies the address (loopback | lan_ipv4 | ipv6 | virtual | vpn),
+// NetAddress is a structured network address entry: Kind classifies the
+// address (loopback | lan_ipv4 | ipv6 | virtual | vpn),
 // URL is the http access URL — "" when the listen configuration does not
 // support the address family or LAN access is off (address shown without a
 // link), Label/Iface name the owning interface.
@@ -636,8 +636,8 @@ type AboutInfo struct {
 
 // SettingsPatch mirrors contract §0 SettingsPatch (nil = leave unchanged).
 type SettingsPatch struct {
-	// DemoMode switches the data source (phase 2): true = demo data,
-	// false = real Basalt engine. nil = leave unchanged. Switching rebuilds
+	// DemoMode switches the data source: true = demo data, false = real Basalt
+	// engine. nil = leave unchanged. Switching rebuilds
 	// the collector; only loopback clients may change it (server-enforced).
 	DemoMode   *bool               `json:"demo_mode,omitempty"`
 	Engine     *PatchEngine        `json:"engine,omitempty"`
@@ -695,8 +695,8 @@ type TestDetail struct {
 	Status  string `json:"status,omitempty"`
 	Model   string `json:"model,omitempty"`
 	Version string `json:"version,omitempty"`
-	// Phase 2: which monitoring capabilities the engine actually serves
-	// (e.g. ["health","models","metrics","slots","status"]). Empty/omitted
+	// Which monitoring capabilities the engine actually serves (e.g.
+	// ["health","models","metrics","slots","status"]). Empty/omitted
 	// in demo mode.
 	Capabilities []string `json:"capabilities,omitempty"`
 }

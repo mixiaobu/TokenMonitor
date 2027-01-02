@@ -263,7 +263,7 @@ func createSchema(db *sql.DB, dbPath string) error {
 	if err := migrate(db, dbPath); err != nil {
 		return err
 	}
-	// v1.0.6 索引注册表（B 提案落 DDL，indexes.go）：幂等，旧库自动补齐。
+	// 索引注册表（indexes.go，EXPLAIN 提案裁定落地）：幂等，旧库自动补齐。
 	if err := applyIndexDDL(db); err != nil {
 		return err
 	}

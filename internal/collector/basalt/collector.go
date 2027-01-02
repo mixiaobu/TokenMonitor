@@ -481,8 +481,8 @@ func (c *BasaltCollector) SystemStatus() *model.SystemStatus {
 //     KPI 与环最新非 nil 点同 tick 同源（§3 口径统一）;
 //   - 仅预填充（无解码槽位 + live.phase=prefill）→ decode=0、state=prefill
 //     （标签 预填充）+ prefill 实际值（§5）;
-//   - 在线确认空闲 → decode=0（D 的 rule-G 兜底，标签 空闲）;
-//   - 数据缺失 → nil（D 的 unavailable，绝不伪装空闲）。
+//   - 在线确认空闲 → decode=0（rule-G 兜底，标签 空闲）;
+//   - 数据缺失 → nil（unavailable，绝不伪装空闲）。
 func (c *BasaltCollector) LiveState() model.LiveState {
 	t0 := time.Now()
 	c.mu.Lock()

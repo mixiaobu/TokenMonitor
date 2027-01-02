@@ -48,8 +48,8 @@ var ErrCleanupCancelled = errors.New("清理已取消")
 //
 //   - request_log + request_content older than requestRetentionDays
 //     (default 30): rows whose started_at/created_at precede the local
-//     midnight N days ago survive (same boundary semantics as the phase-3
-//     Prune — the boundary day itself is kept); request_content rows with an
+//     midnight N days ago survive (same boundary semantics as Prune — the
+//     boundary day itself is kept); request_content rows with an
 //     unknown created_at (NULL) are KEPT — age cannot be proven.
 //   - daily_usage + usage_hourly older than historyRetentionDays
 //     (default 366): whole local dates before the cutoff.

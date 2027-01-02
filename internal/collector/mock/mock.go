@@ -1,5 +1,5 @@
-// Package mock implements the phase-1 demo data source (docs/architecture.md
-// §4, docs/api-contract.md §3).
+// Package mock implements the demo data source (docs/architecture.md §4,
+// docs/api-contract.md §3).
 //
 // It seeds 30+ days of consistent history into mock.db (daily_usage +
 // request_log) and runs a live simulation: a request state machine
@@ -98,7 +98,7 @@ type liveReq struct {
 	finishTime    time.Time
 }
 
-// Mock is the phase-1 collector. It implements collector.Collector.
+// Mock is the demo collector. It implements collector.Collector.
 type Mock struct {
 	mu  sync.Mutex
 	db  *storage.DB

@@ -601,12 +601,12 @@ func TestPhase5ThroughputEventBoundedSize(t *testing.T) {
 //
 // The collector storm feeds the hub directly (s.sse.OnCollectorEvent — the
 // same entry point the collector loop uses) because every REAL PUT pays a
-// full RefreshNetwork: ≈1.4s on this 11-adapter test machine (22×
-// GetAdaptersAddresses syscalls via EnumInterfaces + EnumNetAddresses), so
-// 200 PUTs would take ~5 minutes. The two real PUTs here cover the wiring;
-// the RefreshNetwork cost itself is reported to the lead as a config-domain
-// finding (ApplyPatchEx refreshes unconditionally, even for theme-only
-// patches).
+// full RefreshNetwork when a network input changed: ≈1.4s on this 11-adapter
+// test machine (22× GetAdaptersAddresses syscalls), so 200 PUTs would take
+// ~5 minutes. The two real PUTs here cover the wiring. (Historical: before
+// v1.0.6 the double net.Interfaces enumeration halved that cost, and
+// ApplyPatchEx refreshed even theme-only patches; both are fixed —
+// single-enumeration RefreshNetwork + NetEnum-gated ApplyPatchEx.)
 func TestPhase5StreamSizeBound(t *testing.T) {
 	s, addr := newBareServer(t, Options{})
 

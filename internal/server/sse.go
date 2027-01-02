@@ -88,7 +88,7 @@ const (
 )
 
 // NewSSEHub builds a hub. intervals feeds the hello payload; demoMode reports
-// the hello frame's demo_mode (nil → false, phase-2 production default);
+// the hello frame's demo_mode (nil → false, production default);
 // snapshot feeds the per-connection snapshot event (contract §2).
 func NewSSEHub(intervals func() (int, int), demoMode func() bool, snapshot func() any) *SSEHub {
 	h := &SSEHub{

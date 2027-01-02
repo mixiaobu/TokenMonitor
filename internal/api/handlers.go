@@ -59,7 +59,7 @@ type Deps struct {
 	CurrentAddr func() string
 	// SlowLog 是 summary/overview 全链路阶段计时记录器（v1.0.5R2 §4）：
 	// handler 侧记录，GET /api/v1/debug/slowlog 经 server.Options.SlowLog
-	// 读取（B 接线）。nil = 不记录（所有记录点 nil-safe 短路）。
+	// 读取（app 启动接线）。nil = 不记录（所有记录点 nil-safe 短路）。
 	SlowLog *SlowLogRecorder
 	// TodayCache 是「已提交统计快照」缓存（v1.0.5 §6 + v1.0.6 §2）：
 	// overview 命中判定与发布、清理失效、SSE snapshot 的 Today 块同 revision
@@ -77,7 +77,7 @@ func (h *Handler) demoMode() bool { return h.deps.Cfg.DemoMode() }
 // activeDB returns the database matching the current data source: mock.db in
 // demo mode, monitor.db in real mode. 正式栈 DemoMode 恒 false(本就走 RealDB);
 // DemoMode=true 且 DB 为 nil(防御:测试注入 DemoDB 后才可能翻转)时回退
-// RealDB。无 RealDB 的 phase-1 接线保持用 DB 服务两种模式。
+// RealDB。无 RealDB 的接线（单元测试形态）保持用 DB 服务两种模式。
 func (h *Handler) activeDB() *storage.DB {
 	if h.demoMode() && h.deps.DB != nil {
 		return h.deps.DB

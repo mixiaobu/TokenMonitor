@@ -615,8 +615,8 @@ func isStaleByWatermark(requestID string, startedAtMS, watermarkSeq, watermarkAt
 	return startedAtMS <= watermarkAt
 }
 
-// parseRequestSeq 解析引擎请求 id 的序号（r_NNNN → NNNN，与 D 的
-// LastRequestSeq 同一 id-space 约定）。id 无数字后缀 → ok=false。
+// parseRequestSeq 解析引擎请求 id 的序号（r_NNNN → NNNN，与
+// metrics.Engine.LastRequestSeq 同一 id-space 约定）。id 无数字后缀 → ok=false。
 func parseRequestSeq(id string) (int64, bool) {
 	i := len(id)
 	for i > 0 && id[i-1] >= '0' && id[i-1] <= '9' {

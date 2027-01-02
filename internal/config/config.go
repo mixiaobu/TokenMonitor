@@ -779,41 +779,6 @@ func BindSupportsFamily(bind string, ip net.IP) bool {
 	return (b.To4() != nil) == (ip.To4() != nil)
 }
 
-// EnumInterfaces lists IPv4/IPv6 unicast addresses of all interfaces,
-// marking virtual adapters. Link-local addresses are skipped.
-func EnumInterfaces() []model.NetIface {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return []model.NetIface{}
-	}
-	out := make([]model.NetIface, 0, len(ifaces))
-	for _, ifi := range ifaces {
-		virtual := ifi.Flags&net.FlagLoopback != 0 || IsVirtualName(ifi.Name)
-		addrs, err := ifi.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			var ip net.IP
-			switch v := a.(type) {
-			case *net.IPNet:
-				ip = v.IP
-			case *net.IPAddr:
-				ip = v.IP
-			}
-			if ip == nil || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLoopback() {
-				continue
-			}
-			out = append(out, model.NetIface{
-				Name:    ifi.Name,
-				Address: ip.String(),
-				Virtual: virtual,
-			})
-		}
-	}
-	return out
-}
-
 // EnumNetAddresses enumerates every non-link-local unicast address of every
 // interface as a structured NetAddress. URLs are generated only when the
 // configured bind supports the address family AND (the address is loopback
@@ -906,9 +871,6 @@ func PickRecommended(addrs []model.NetAddress, routeIP string) *model.NetAddress
 // RefreshNetwork recomputes local_urls / lan_urls / interfaces / addresses /
 // recommended for s from its current port/bind/lan settings.
 func RefreshNetwork(s *model.Settings) {
-	ifaces := EnumInterfaces()
-	s.Network.Interfaces = ifaces
-
 	port := s.Network.Port
 	if port <= 0 {
 		port = DefaultPort
@@ -918,8 +880,20 @@ func RefreshNetwork(s *model.Settings) {
 		bind = DefaultBindAddress
 	}
 
-	// Structured addresses — source of truth for the UI.
+	// Structured addresses — source of truth for the UI. 单次枚举:v1.0.6 前
+	// EnumInterfaces 与 EnumNetAddresses 各遍历一遍 net.Interfaces()(冷枚举
+	// ~700ms ×2);现 Addresses 为超集源,Interfaces 由它滤除 loopback 派生
+	// ——过滤规则(skip unspecified/link-local)与 Virtual 标记(FlagLoopback/
+	// 名称)同原 EnumInterfaces 等价,顺序一致。
 	s.Network.Addresses = EnumNetAddresses(bind, s.Network.LANEnabled, port)
+	ifaces := make([]model.NetIface, 0, len(s.Network.Addresses))
+	for _, a := range s.Network.Addresses {
+		if a.Kind == KindLoopback {
+			continue
+		}
+		ifaces = append(ifaces, model.NetIface{Name: a.Label, Address: a.Address, Virtual: a.Virtual})
+	}
+	s.Network.Interfaces = ifaces
 	s.Network.Recommended = nil
 	if s.Network.LANEnabled {
 		s.Network.Recommended = PickRecommended(s.Network.Addresses, defaultRouteIP())

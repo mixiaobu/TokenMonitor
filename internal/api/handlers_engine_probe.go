@@ -83,8 +83,8 @@ func (h *Handler) engineTest(w http.ResponseWriter, r *http.Request) {
 	h.engineTestReal(w, r, baseURL)
 }
 
-// engineTestDemo keeps the phase-1 behaviour for demo_mode=true (§6: demo
-// mode keeps existing behaviour — probe /health only, demo notice).
+// engineTestDemo 的 demo_mode=true 探测行为(§6:demo 模式只探 /health +
+// demo 提示,不做全量能力探测)。
 func (h *Handler) engineTestDemo(w http.ResponseWriter, r *http.Request, baseURL string) {
 	result := model.TestResult{DemoMode: true}
 	target := strings.TrimRight(baseURL, "/") + "/health"

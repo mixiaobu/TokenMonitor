@@ -136,7 +136,7 @@ func (h *Handler) putSettings(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case cur == "":
 			// No listener identity (unit-test env / not serving yet):
-			// keep the phase-4 restart_required semantics.
+			// keep the restart_required semantics (no hot re-listen target).
 		case cur == newAddr:
 			restart = false // already listening there (concurrent identical patch)
 		default:
