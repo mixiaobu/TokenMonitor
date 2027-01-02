@@ -472,7 +472,9 @@ func scenarioSSEDisconnectReconnect(t *testing.T, rig *scenarioRig, dur time.Dur
 	recA.WaitForFrames("hello", 1, 5*time.Second)
 
 	stop := make(chan struct{})
+	ticksDone := make(chan struct{})
 	go func() {
+		defer close(ticksDone)
 		tk := time.NewTicker(500 * time.Millisecond)
 		defer tk.Stop()
 		for {
@@ -491,6 +493,9 @@ func scenarioSSEDisconnectReconnect(t *testing.T, rig *scenarioRig, dur time.Dur
 	// 断开期间持续产数 10s（契约场景：断开 10s）。
 	time.Sleep(10 * time.Second)
 	close(stop)
+	// join ticker goroutine：close(stop) 只 signalling，in-flight Tick 的提交
+	// 可能晚于 revAfter 读取落地 → hello 基线比 revAfter 大 1（flaky 根因）。
+	<-ticksDone
 	revAfter := rig.env.Notifier.CurrentRevision()
 
 	ctxB, cancelB := context.WithCancel(rig.ctx)
@@ -504,8 +509,14 @@ func scenarioSSEDisconnectReconnect(t *testing.T, rig *scenarioRig, dur time.Dur
 		UsageRevision int64 `json:"usage_revision"`
 	}
 	_ = json.Unmarshal(hello[0].Data, &hp)
-	if hp.UsageRevision != revAfter {
-		t.Errorf("重连 hello usage_revision=%d, 期望 %d（当前值）", hp.UsageRevision, revAfter)
+	// 裁定（lead 终检分诊）：hello 基线用连接时刻 revision——断言取 ≥ 而非
+	// ==：revAfter 读取与 hello 构造之间仍可能落一次在途发布（双保险之一
+	// 是上面的 ticksDone drain，之二是本断言）。hello 同时不得早于断开前基线。
+	if hp.UsageRevision < revAfter {
+		t.Errorf("重连 hello usage_revision=%d, 期望 ≥ %d（当前值）", hp.UsageRevision, revAfter)
+	}
+	if hp.UsageRevision < revBefore {
+		t.Errorf("重连 hello usage_revision=%d, 期望 ≥ %d（断开前基线）", hp.UsageRevision, revBefore)
 	}
 	time.Sleep(500 * time.Millisecond)
 	for _, f := range recB.framesOfType("usage_updated") {

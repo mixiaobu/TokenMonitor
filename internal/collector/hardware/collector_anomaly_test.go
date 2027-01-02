@@ -283,19 +283,30 @@ func TestNVMLInitDeniedErrNoPermission(t *testing.T) {
 	if !st.Status.CPUOK || !st.Status.MemOK {
 		t.Error("cpu_ok/mem_ok must stay true when only NVML is denied")
 	}
-	// Phase 5 task 4 (§D2/§D7): a FAILED init is retried EVERY tick — a driver
-	// that is "not ready YET" recovers automatically, no manual Reinit.
+	// Phase 5 task 4 (§D2/§D7) + contract v1.0.6 §4: a FAILED init is retried
+	// AUTOMATICALLY (async init goroutine, hardware-interval cadence) and ticks
+	// NEVER block on the failing Init — CPU/memory keep sampling meanwhile.
 	callsBefore := r.mp.Calls().Init
+	ticksStart := time.Now()
 	r.tickN(3)
-	if got := r.mp.Calls().Init; got != callsBefore+3 {
-		t.Errorf("Init calls %d → %d across 3 ticks, want +3 (per-tick retry)", callsBefore, got)
+	if elapsed := time.Since(ticksStart); elapsed > 500*time.Millisecond {
+		t.Errorf("3 ticks took %s with a failing Init, want <500ms (ticks must not block on NVML)", elapsed)
 	}
-	// The provider recovers on its own: the NEXT tick re-Inits, latches and
-	// samples GPUs again.
+	if got := r.mp.Calls().Init; got < callsBefore+1 {
+		t.Errorf("Init calls %d → %d across 3 ticks, want ≥+1 (retry in flight)", callsBefore, got)
+	}
+	// The provider recovers on its own: the retry loop latches and samples GPUs
+	// again, no manual Reinit. Speed the retry cadence for the test.
+	r.hwMS.Store(20)
 	r.mp.SetBehavior(twoGPUHealthy())
+	deadline := time.Now().Add(3 * time.Second)
 	st = r.tick()
+	for (!st.Status.NVMLAvailable || len(st.GPUs) != 2) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		st = r.tick()
+	}
 	if !st.Status.NVMLAvailable {
-		t.Error("NVMLAvailable = false after the provider recovered on its own — per-tick retry never latched")
+		t.Error("NVMLAvailable = false after the provider recovered on its own — retry loop never latched")
 	}
 	if len(st.GPUs) != 2 {
 		t.Errorf("GPUs = %d after self-recovery, want 2", len(st.GPUs))
@@ -1278,6 +1289,13 @@ func TestStopIsIdempotentAndReleasable(t *testing.T) {
 	// Phase 5 task 4: Stop releases NVML and drops the init latch, so the
 	// restarted collector re-Inits and samples GPUs again (without the reset
 	// every GPU call would fail with ErrUninitialized until a manual Reinit).
+	// NVML Init is async (contract v1.0.6 §4): poll for the GPU list instead
+	// of sampling it inside the 60ms startup window.
+	deadline := time.Now().Add(3 * time.Second)
+	for len(st.GPUs) != 2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+		st = r.hw.SystemStatus()
+	}
 	if len(st.GPUs) != 2 {
 		t.Errorf("GPUs = %d after restart, want 2 (Stop must reset the init latch)", len(st.GPUs))
 	}

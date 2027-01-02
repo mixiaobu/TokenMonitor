@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/logger"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 
@@ -82,6 +83,10 @@ type Options struct {
 	// collector to the mock generator. Tests and the responsive server set
 	// it; the regular desktop path does not — mock.db is never created there.
 	DemoDB bool
+	// GPUProvider 覆盖真实 NVML GPU 提供者(nil → NewNVMLProvider())。
+	// 契约 v1.0.6 §4 降级面核验的测试注入点:用失败提供者验证 GPU 不可用时
+	// HTTP/SSE/Basalt 采集/CPU 内存/已记录统计/托盘数据面全部正常。
+	GPUProvider hardware.GPUProvider
 }
 
 // stack is the fully wired application WITHOUT the desktop window: every
@@ -182,6 +187,9 @@ func Run(opts Options) error {
 		// + return true 阻止关闭(后台全继续);否则落盘 + return false 放行
 		// 完整退出(托盘 Exit / 关闭收托关闭 / 托盘不可用)。
 		OnBeforeClose: desktop.OnBeforeClose,
+		// 渲染器崩溃恢复(契约 v1.0.6 §4):拦截 wails 的 ProcessFailed
+		// 日志行,渲染器类失败时 COM 级导航重载页面(见 renderer_recovery.go)。
+		Logger: &rendererCrashLogger{fallback: logger.NewDefaultLogger(), desktop: desktop},
 		AssetServer: &assetserver.Options{
 			// Assets intentionally nil: every request goes to Handler (the
 			// reverse proxy). Validate() passes because Handler is set.
@@ -276,6 +284,15 @@ func buildStack(opts Options) (st *stack, err error) {
 	hub.SetPhaseHook(func(phase string, d time.Duration) {
 		slowlog.Record("collector", phase, d, 0)
 	})
+	// 存储操作级分段计时(契约 §1:阶段命名由存储层定、slowlog 消费;
+	// <op>_connwait/_exec/_scan,scope="storage"):两个库接同一记录器。
+	// 默认关闭语义由 storage.DB 钩子的 nil 检查承载(热路径一次原子 Load)。
+	if diag := slowlog.StorageDiagnostics(); diag != nil {
+		monitorDB.SetDiagnostics(diag)
+		if mockDB != nil {
+			mockDB.SetDiagnostics(diag)
+		}
+	}
 
 	// 今日统计快照缓存(契约 §6):权威口径 = hub.Today()(采集器 aggregateToday,
 	// 与 REST/SSE 同一计算源);读取路径(托盘)零 DB。提交侧经 usageevent sink
@@ -284,8 +301,11 @@ func buildStack(opts Options) (st *stack, err error) {
 		return hub.Today()
 	})
 	st.todayCache = todayCache
-	usageNotifier.SetTodaySink(func(stats model.TodayStats) {
-		todayCache.Set(stats, time.Now())
+	// v1.0.6 契约 §2：统计事务提交成功后采纳事件的 today+completeness
+	// （事件与权威 DB 同源，零额外 DB 读）；概览快照的 revision 由
+	// REST overview handler 完整发布（PublishSnapshot）。
+	usageNotifier.SetTodaySink(func(stats model.TodayStats, completeness string) {
+		todayCache.Adopt(stats, completeness, time.Now())
 	})
 
 	// App context — hoisted above the hardware wiring so the hardware
@@ -322,11 +342,15 @@ func buildStack(opts Options) (st *stack, err error) {
 			return
 		}
 		if st.hw == nil {
+			gpuProvider := opts.GPUProvider
+			if gpuProvider == nil {
+				gpuProvider = hardware.NewNVMLProvider() // real NVML GPU provider
+			}
 			st.hw = hardware.NewHardwareCollector(
-				hardware.NewNVMLProvider(), // real NVML GPU provider
-				hardware.NewSysProvider(),  // gopsutil CPU/memory
-				intervals,                  // re-read every tick (hot interval update)
-				hub.PublishEvent,           // system events → hub → SSE
+				gpuProvider,
+				hardware.NewSysProvider(), // gopsutil CPU/memory
+				intervals,                 // re-read every tick (hot interval update)
+				hub.PublishEvent,          // system events → hub → SSE
 			)
 			// Register BEFORE Start: the hub's tick loop must filter Basalt
 			// "system" events from the very first tick (no double-emit window).
@@ -372,7 +396,13 @@ func buildStack(opts Options) (st *stack, err error) {
 	// the live DB value makes the snapshot correct in every mode and state.
 	sseHub := server.NewSSEHub(intervals, opts.Store.DemoMode, func() any {
 		snap := hub.Snapshot()
-		snap.Today = hub.Today()
+		// v1.0.6 契约 §2：今日块优先读已提交统计快照缓存（纯内存，零 DB）；
+		// 未命中（未就绪/失效/跨天）回退权威口径 hub.Today()。
+		if s, ok := todayCache.GetSnapshot(time.Now()); ok {
+			snap.Today = s.Today
+		} else {
+			snap.Today = hub.Today()
+		}
 		// §D10: overlay the LIVE hardware snapshot — the hub cache refreshes
 		// only on collector ticks, and in real mode Basalt's system events are
 		// filtered, so without this a snapshot frame could serve a stale or
@@ -418,6 +448,8 @@ func buildStack(opts Options) (st *stack, err error) {
 			ReloadCollector: reloadCollector,
 			// 清理发布点：POST /api/v1/usage/cleanup 提交成功后经此发布 usage_updated。
 			UsageNotifier: usageNotifier,
+			// 已提交统计快照缓存(v1.0.6 契约 §2):overview 命中/发布与清理失效共用。
+			TodayCache: todayCache,
 			// summary/overview 阶段计时记录器(slowlog 端点数据源)。
 			SlowLog: slowlog,
 		},
@@ -533,15 +565,20 @@ func (st *stack) proxyHandler() *httputil.ReverseProxy {
 // databases. Nil-safe and idempotent: buildStack's failure path calls it on
 // a partially built stack, and Run's defer calls it after a normal exit.
 func shutdownStack(st *stack) {
+	// 退出分类取证(契约 v1.0.6 §4):停机阶段标记——包装器/日志可据此把
+	// 「卡死在哪个阶段」与正常/崩溃/外部终止区分开(配合 main.go 的退出记录)。
+	log.Printf("app: teardown begin")
 	if st.cancel != nil {
 		st.cancel()
 	}
 	if st.hub != nil {
 		st.hub.Stop()
 	}
+	log.Printf("app: collectors stopped")
 	if st.stopHardware != nil {
 		st.stopHardware()
 	}
+	log.Printf("app: hardware stopped")
 	if st.srv != nil {
 		shCtx, shCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if err := st.srv.Shutdown(shCtx); err != nil {
@@ -549,6 +586,7 @@ func shutdownStack(st *stack) {
 		}
 		shCancel()
 	}
+	log.Printf("app: http stopped")
 	// Join the pruning goroutine BEFORE closing the databases: cancel() only
 	// stops FUTURE prunes — one already running
 	// must finish first, or its SQL would hit a closed *sql.DB. Bounded wait:
@@ -572,4 +610,5 @@ func shutdownStack(st *stack) {
 		}
 		st.mockDB = nil
 	}
+	log.Printf("app: databases closed, teardown done")
 }

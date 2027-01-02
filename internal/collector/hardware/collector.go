@@ -15,6 +15,8 @@ package hardware
 
 import (
 	"context"
+	"errors"
+	"log"
 	"math"
 	"strconv"
 	"strings"
@@ -55,7 +57,28 @@ type HardwareCollector struct {
 	cancel      context.CancelFunc
 	done        chan struct{}
 	stopping    bool
+
+	// 异步 NVML 初始化(契约 v1.0.6 §4):Init 可能阻塞(驱动初始化/RM 客户端
+	// 竞争;实测健康路径 ~50ms,病态路径曾观测 >10min 首采)。阻塞的 Init 若留
+	// 在 Tick 关键路径上,CPU/内存采样与首帧发射会被一起拖住——因此 Init 跑在
+	// 独立 goroutine,Tick 只读就绪标志(nvmlInit),永不等待。initRunning/
+	// initDone 守护该 goroutine 的生命周期:Stop 有界 join(hwStopGrace),卡死
+	// 时跳过 Shutdown(原生调用未返回不卸载 DLL,进程退出由 OS 回收)。
+	// 全部字段由 mu 保护。
+	initRunning  bool
+	initDone     chan struct{}
+	initErr      string          // 最近一次 Init 失败原因(未就绪时供 lastErr 展示)
+	initAttempts int64           // Init 尝试次数(日志归因)
+	initLoggedAt int64           // 上次失败日志时刻(unix ms,节流用)
+	lastSlowLog  int64           // 上次慢 tick 日志时刻(unix ms,节流用)
+	runCtx       context.Context // Start 的采样上下文(init goroutine 随其退出)
 }
+
+// hwStopGrace 是 Stop 等待采样/初始化 goroutine 退出的上界。健康路径两者都
+// 在毫秒级退出;上界只为「原生调用卡死」兜底——超过即记录并跳过 NVML
+// Shutdown(见 Stop)。与 shutdownStack 的 srv/prune 5s 上界同量级。
+// var 而非 const:测试缩短上界验证有界行为(生产路径不修改)。
+var hwStopGrace = 5 * time.Second
 
 // NewHardwareCollector builds a collector from the two providers (GPUProvider
 // + SysProvider). intervals is read every tick (§D8);
@@ -75,7 +98,9 @@ func NewHardwareCollector(gpu GPUProvider, sys SysProvider, intervals func() (en
 // Start begins sampling on its own goroutine: one immediate sample, then a
 // tick every hardware-interval ms. The interval is re-read EVERY tick (§D8) —
 // changing it in settings hot-swaps the cadence without recreating this
-// goroutine or clearing history. Idempotent; pair with Stop (no leak).
+// goroutine or clearing history. NVML Init runs OFF the tick path (async,
+// contract v1.0.6 §4): a blocking Init delays only the GPU list, never
+// CPU/memory sampling or the first emit. Idempotent; pair with Stop (no leak).
 func (h *HardwareCollector) Start(ctx context.Context) {
 	h.mu.Lock()
 	if h.running {
@@ -88,18 +113,26 @@ func (h *HardwareCollector) Start(ctx context.Context) {
 	h.done = make(chan struct{})
 	runCtx, cancel := context.WithCancel(ctx)
 	h.cancel = cancel
+	h.runCtx = runCtx
 	h.mu.Unlock()
 
 	go func() {
 		defer close(h.done)
-		// NVML init is not a one-shot sticky attempt.
-		// The first Tick (below) runs retryNVMLInitLocked, and so does every
-		// subsequent tick while Init keeps failing — a driver that is merely
-		// "not ready YET" (service restarting, TCC mode settling after boot,
-		// remote-desktop session hiccups) recovers AUTOMATICALLY at the next
-		// tick instead of requiring a manual Reinit. A successful init latches
+		// NVML init is not a one-shot sticky attempt: the async init goroutine
+		// retries at the hardware interval until it succeeds, so a driver that
+		// is merely "not ready YET" (service restarting, TCC mode settling
+		// after boot, remote-desktop session hiccups) recovers AUTOMATICALLY
+		// instead of requiring a manual Reinit. A successful init latches
 		// (nvmlInit=true) so healthy systems pay exactly one Init, ever.
+		h.startNVMLInit()
+		firstTickStart := time.Now()
 		h.Tick(time.Now()) // first sample immediately so the UI has data
+		// 首采归因日志(契约 §4:>10min 首采必须事后可解释)。
+		h.mu.Lock()
+		latched := h.nvmlInit
+		h.mu.Unlock()
+		log.Printf("hardware: 首采完成，耗时 %s（NVML 就绪=%v）",
+			time.Since(firstTickStart).Round(time.Millisecond), latched)
 		interval := h.currentIntervalMS()
 		ticker := time.NewTicker(time.Duration(interval) * time.Millisecond)
 		defer ticker.Stop()
@@ -123,6 +156,12 @@ func (h *HardwareCollector) Start(ctx context.Context) {
 // Stop ends the sampling goroutine and releases NVML (Shutdown is idempotent
 // per the provider contract). Idempotent and safe before Start. Waits for the
 // goroutine to exit so teardown never leaks (freeze §3.3 app-wiring note).
+//
+// 有界 join(契约 v1.0.6 §4):原生调用卡死时采样/初始化 goroutine 永不退出,
+// 无界等待会把进程退出一起拖死。超过 hwStopGrace 即记录并跳过 gpu.Shutdown
+// ——卡死的调用可能正持有生命周期互斥锁,nvmlShutdown 只会排在它后面;DLL
+// 无论如何保持映射(「NVML 未返回禁止卸载 DLL」),被遗弃的 goroutine 在 NVML
+// 返回时自行收尾,进程退出由 OS 回收。
 func (h *HardwareCollector) Stop() {
 	h.mu.Lock()
 	if !h.running || h.stopping {
@@ -132,10 +171,16 @@ func (h *HardwareCollector) Stop() {
 	h.stopping = true
 	cancel := h.cancel
 	done := h.done
+	initDone := h.initDone
 	h.mu.Unlock()
 
 	cancel()
-	<-done
+	samplerStuck := !joinBounded(done, hwStopGrace)
+	initStuck := initDone != nil && !joinBounded(initDone, hwStopGrace)
+	if samplerStuck || initStuck {
+		log.Printf("hardware: Stop 有界等待 %s 超时(sampler_stuck=%v init_stuck=%v),跳过 NVML Shutdown(原生调用未返回,DLL 保持映射)",
+			hwStopGrace, samplerStuck, initStuck)
+	}
 
 	h.mu.Lock()
 	h.running = false
@@ -153,7 +198,9 @@ func (h *HardwareCollector) Stop() {
 	h.tickMu.Lock()
 	defer h.tickMu.Unlock()
 
-	_ = h.gpu.Shutdown()
+	if !samplerStuck && !initStuck {
+		_ = h.gpu.Shutdown()
+	}
 
 	// Lifecycle: Shutdown releases NVML → the init latch must
 	// drop, or a later Start would sample against a shut-down provider
@@ -162,6 +209,7 @@ func (h *HardwareCollector) Stop() {
 	// the next Start's first tick re-Inits automatically.
 	h.mu.Lock()
 	h.nvmlInit = false
+	h.initRunning = false
 	h.mu.Unlock()
 }
 
@@ -302,39 +350,136 @@ func (h *HardwareCollector) SystemHistory(metric string, window time.Duration, g
 	return h.ring.Query(key, window, time.Now())
 }
 
-// retryNVMLInitLocked attempts GPU-provider Init when the previous attempt
-// failed. Callers must hold tickMu. Returns the raw Init
-// error (nil = provider ready, whether just latched or already latched).
-// Success latches nvmlInit=true and clears a lastErr that still describes the
-// init failure; failure refreshes the stored message so h.lastErr always
-// reflects the most recent attempt. A latched success makes this a
-// lock+bool check — the steady-state tick never calls into the provider.
+// retryNVMLInitLocked guarantees an NVML Init attempt is IN FLIGHT when the
+// previous one failed, without ever blocking on the native call. Callers must
+// hold tickMu. When no init goroutine is running it starts one (async,
+// contract v1.0.6 §4) and returns the most recent failure text (nil = latched
+// or attempt in flight with no failure yet). The goroutine retries at the
+// hardware interval until success or ctx cancel — a driver that is "not ready
+// YET" recovers AUTOMATICALLY; a latched success makes this a lock+bool check
+// (the steady-state tick never calls into the provider).
 func (h *HardwareCollector) retryNVMLInitLocked() error {
 	h.mu.Lock()
 	if h.nvmlInit {
 		h.mu.Unlock()
 		return nil
 	}
+	if !h.initRunning {
+		h.initRunning = true
+		h.initDone = make(chan struct{})
+		go h.runNVMLInit()
+	}
+	errText := h.initErr
 	h.mu.Unlock()
+	if errText == "" {
+		return nil
+	}
+	return errors.New(errText)
+}
 
-	err := h.gpu.Init()
-
+// startNVMLInit launches the async init goroutine when none is running and
+// NVML is not latched. Called by Start (before the first Tick) and by Reinit
+// when its synchronous Init attempt failed (keep auto-recovery alive).
+func (h *HardwareCollector) startNVMLInit() {
 	h.mu.Lock()
-	if err == nil {
-		h.nvmlInit = true
-		// Clear the stored error only if it still describes the (old) init
-		// failure — a later subsystem error must survive the recovery.
-		if h.lastErr != "" && strings.Contains(h.lastErr, "gpu: init") {
-			h.lastErr = ""
+	defer h.mu.Unlock()
+	if h.nvmlInit || h.initRunning {
+		return
+	}
+	h.initRunning = true
+	h.initDone = make(chan struct{})
+	go h.runNVMLInit()
+}
+
+// runNVMLInit is the async Init owner (contract v1.0.6 §4): calls gpu.Init()
+// at the hardware interval until it succeeds (latch nvmlInit, clear the stored
+// init error) or the collector context is cancelled. Emits attribution logs:
+// the first failure immediately, later failures throttled to one per minute,
+// and the success with its duration — a >10min first sample must be explainable
+// from the log after the fact (which phase blocked, for how long).
+func (h *HardwareCollector) runNVMLInit() {
+	defer func() {
+		h.mu.Lock()
+		h.initRunning = false
+		h.mu.Unlock()
+		close(h.initDone)
+	}()
+	ctx := h.runCtxLocked()
+	start := time.Now()
+	for attempt := int64(1); ; attempt++ {
+		h.mu.Lock()
+		h.initAttempts = attempt
+		h.mu.Unlock()
+
+		err := h.gpu.Init()
+		if err == nil {
+			h.mu.Lock()
+			h.nvmlInit = true
+			// Clear the stored error only if it still describes the (old) init
+			// failure — a later subsystem error must survive the recovery.
+			if h.lastErr != "" && strings.Contains(h.lastErr, "gpu: init") {
+				h.lastErr = ""
+			}
+			h.initErr = ""
+			h.mu.Unlock()
+			log.Printf("hardware: NVML 初始化成功，耗时 %s（第 %d 次尝试）",
+				time.Since(start).Round(time.Millisecond), attempt)
+			return
 		}
-	} else {
-		msg := "gpu: init: " + err.Error()
+
+		msg := err.Error()
+		h.mu.Lock()
+		h.initErr = msg
 		if h.lastErr == "" || strings.Contains(h.lastErr, "gpu: init") {
-			h.lastErr = msg
+			h.lastErr = "gpu: init: " + msg
+		}
+		// 首次失败立即记录;后续失败每分钟最多一条(卡死复现时的归因证据,
+		// 又不致每 2s 刷一条)。
+		shouldLog := attempt == 1 || time.Now().UnixMilli()-h.initLoggedAt >= 60_000
+		if shouldLog {
+			h.initLoggedAt = time.Now().UnixMilli()
+		}
+		attempts := h.initAttempts
+		h.mu.Unlock()
+		if shouldLog {
+			log.Printf("hardware: NVML 初始化失败(第 %d 次,已持续 %s): %s",
+				attempts, time.Since(start).Round(time.Millisecond), msg)
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Duration(h.currentIntervalMS()) * time.Millisecond):
 		}
 	}
+}
+
+// runCtxLocked returns the collector context for the init goroutine (nil-safe:
+// a collector booted through Reinit without Start — test rigs — has no ctx and
+// the goroutine then lives until it latches or the process exits).
+func (h *HardwareCollector) runCtxLocked() context.Context {
+	h.mu.Lock()
+	ctx := h.runCtx
 	h.mu.Unlock()
-	return err
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+// joinBounded waits for ch to close up to grace. Returns true when the owner
+// exited in time. NOT a "goroutine-simulated timeout": the owner keeps running
+// and owns its cleanup; the wait only bounds the CALLER (contract v1.0.6 §4:
+// 禁止无限 goroutine 模拟超时).
+func joinBounded(ch chan struct{}, grace time.Duration) bool {
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-ch:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 // Reinit re-enumerates the GPUs (§D11): NVML Shutdown→Init, re-read static

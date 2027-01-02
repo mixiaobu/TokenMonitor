@@ -634,7 +634,8 @@ func (e *Engine) updateLiveLocked(doc metricsDoc, now time.Time) {
 	//     差分被禁止用于实时速度：totals 只在请求完成时跳变（§2 计数器更新
 	//     时机），会画出假峰/平线（rule A）。
 	//  2. live.generated 跨 tick 差分回退 — 仅当基线有效且归属可证
-	//     （generatedDiffLocked：整体基线 + 身份/实例/单解码槽位守卫）。
+	//     （generatedDiffLocked：整体基线 + 身份/实例/单解码槽位守卫 +
+	//     最新请求非预填充守卫）。
 	//  3. 否则 nil（→ 前端 —）。
 	//
 	// generated 存在即推进基线生命周期（即使 tok_s 在场也保持基线跟随最新
@@ -642,7 +643,12 @@ func (e *Engine) updateLiveLocked(doc metricsDoc, now time.Time) {
 	// 缺失的 tick 不更新不失效（基线保留最后一个有效计数器样本）。
 	var decode *float64
 	if doc.Live != nil && doc.Live.Generated != nil {
-		decode = e.generatedDiffLocked(now, *doc.Live.Generated)
+		// v1.0.6 §5 复核：live.phase=prefill 时 live.generated 属于最新请求
+		// （预填充期恒 0）——单解码槽位但存在更新的预填充请求时，差分端点
+		// 归属不可证（读到的可能是预填充请求的计数器，恒 0 会画成假 0），
+		// 不差分（nil）；基线照常推进。
+		latestPrefill := doc.Live.Phase != nil && *doc.Live.Phase == "prefill"
+		decode = e.generatedDiffLocked(now, *doc.Live.Generated, latestPrefill)
 	}
 	if doc.Live != nil && doc.Live.TokS != nil {
 		v := *doc.Live.TokS
@@ -688,7 +694,10 @@ func (e *Engine) updateLiveLocked(doc metricsDoc, now time.Time) {
 //
 // generatedDiffLocked 推进基线对象生命周期并返回本 tick 的差分速度
 // （nil = 不可差分）。调用方持 e.mu；每个 generated 存在的 tick 都调用。
-func (e *Engine) generatedDiffLocked(now time.Time, gen int64) *float64 {
+// latestPrefill = 最新请求处于预填充期（live.phase=prefill）：live.generated
+// 属于该请求且预填充期恒 0——即使解码槽位数 == 1，差分端点也可能读到预填充
+// 请求的计数器（v1.0.6 §5 归属复核），本 tick 不差分但基线照常推进。
+func (e *Engine) generatedDiffLocked(now time.Time, gen int64, latestPrefill bool) *float64 {
 	id := e.freshIdentityLocked(now)
 	inst := e.instanceID
 	b := &e.diffBase
@@ -707,10 +716,12 @@ func (e *Engine) generatedDiffLocked(now time.Time, gen int64) *float64 {
 		}
 	}
 
-	// 差分：两个有效样本 + 归属可证。b.valid 蕴含 id/inst 与基线一致
-	// （否则上面已失效）；gen 下降 = 计数器重置 → 不差分（下面重基线）。
+	// 差分：两个有效样本 + 归属可证 + 最新请求非预填充。b.valid 蕴含
+	// id/inst 与基线一致（否则上面已失效）；gen 下降 = 计数器重置 →
+	// 不差分（下面重基线）。
 	var rate *float64
-	if b.valid && gen >= b.generated && e.freshDecodeSlotCountLocked(now) == 1 {
+	if b.valid && gen >= b.generated && !latestPrefill &&
+		e.freshDecodeSlotCountLocked(now) == 1 {
 		if r, ok := SampleRate(float64(b.generated), float64(gen), now.Sub(b.sampledAt)); ok {
 			rate = &r
 		}

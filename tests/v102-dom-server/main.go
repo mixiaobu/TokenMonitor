@@ -492,7 +492,7 @@ func main() {
 		} else {
 			log.Printf("对账模式：轮询真实引擎 %s（只读，不提交推理任务）", engineBase)
 		}
-		bc, err := basalt.NewBasaltCollector(db, basalt.Config{
+		bc, err := basalt.NewBasaltCollector(db, basalt.Options{
 			BaseURL:         engineBase,
 			SlotsIntervalMS: *intervalMS,
 		})

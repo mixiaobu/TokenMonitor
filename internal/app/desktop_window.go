@@ -104,6 +104,10 @@ type Desktop struct {
 	// 没有 wails ctx,经此取用。mu 保护;shutdown 在锁内置 nil,销毁后
 	// 调试端点/残留回调拿不到失效 ctx。
 	wailsCtx context.Context
+
+	// lastRendererReload 是上次渲染器崩溃重载触发时刻(mu 保护,防抖用,
+	// 见 renderer_recovery.go)。
+	lastRendererReload time.Time
 }
 
 // newDesktop 创建协调器。startHidden 取自 Store.StartMinimizedToTray()。
@@ -181,7 +185,16 @@ func (d *Desktop) OnBeforeClose(ctx context.Context) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	trayOK := d.tray != nil
-	if decideCloseAction(d.state.Load(), d.store.CloseToTray(), trayOK) == closeHide {
+	// 退出分类取证(契约 v1.0.6 §4):记录拦截决策——「隐藏收托」与「完整退出」
+	// 的分叉点是退出归因的第一判据。
+	action := decideCloseAction(d.state.Load(), d.store.CloseToTray(), trayOK)
+	actionName := "quit"
+	if action == closeHide {
+		actionName = "hide-to-tray"
+	}
+	log.Printf("app: OnBeforeClose → %s (state=%d close_to_tray=%v tray_ok=%v)",
+		actionName, d.state.Load(), d.store.CloseToTray(), trayOK)
+	if action == closeHide {
 		// 隐藏收托:除 hideWindow 内的 wsSession.Shutdown(落盘几何)外不做
 		// 任何 shutdownStack 动作——采集/SQLite/NVML/HTTP/SSE/单实例全部继续。
 		d.hideWindowLocked(ctx)

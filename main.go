@@ -18,6 +18,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"log"
 	"net"
 	"os"
 	"runtime"
@@ -53,6 +54,9 @@ var embeddedFrontend embed.FS
 var exitReason = "normal exit (wails.Run returned)"
 
 func main() {
+	// 取证时间戳:stdlib log(hardware 首采/停机阶段/退出决策)默认无时间戳,
+	// 包装器取证需要时间线;在唯一出口处设置一次。
+	log.SetFlags(log.LstdFlags)
 	code, reason := guardedRun()
 	writeExitRecord(code, reason)
 	os.Exit(code)
@@ -83,14 +87,27 @@ func guardedRun() (code int, reason string) {
 	return 0, exitReason
 }
 
+// processStart 是进程启动时刻(退出记录用:uptime 归因「启动期卡死」与
+// 「运行期死亡」)。
+var processStart = time.Now()
+
 // writeExitRecord 把退出码与原因写入 TM_EXIT_FILE 指定的文件。写入失败
 // 静默(取证设施,不允许它影响退出流程本身)。
+//
+// 第一行保持「<code> <reason>」格式(外部包装器按行首整数解析);其后追加
+// 取证附加行(pid/启动时刻/存活时长/停机阶段线索)——契约 v1.0.6 §4 退出
+// 分类扩展:包装器据此区分 托管作业回收/渲染器退出/真崩溃(五类表判据见
+// docs 报告)。
 func writeExitRecord(code int, reason string) {
 	path := os.Getenv("TM_EXIT_FILE")
 	if path == "" {
 		return
 	}
-	_ = os.WriteFile(path, []byte(fmt.Sprintf("%d %s\n", code, reason)), 0o644)
+	body := fmt.Sprintf("%d %s\npid=%d started=%s uptime=%s\n",
+		code, reason, os.Getpid(),
+		processStart.Format(time.RFC3339),
+		time.Since(processStart).Round(time.Millisecond))
+	_ = os.WriteFile(path, []byte(body), 0o644)
 }
 
 func run() error {

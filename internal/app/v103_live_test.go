@@ -199,7 +199,7 @@ func newV103Env(t *testing.T) *v103Env {
 	t.Cleanup(fe.Close)
 
 	notifier := usageevent.NewNotifier()
-	bc, err := basalt.NewBasaltCollector(db, basalt.Config{BaseURL: fe.URL, SlotsIntervalMS: 100})
+	bc, err := basalt.NewBasaltCollector(db, basalt.Options{BaseURL: fe.URL, SlotsIntervalMS: 100})
 	if err != nil {
 		t.Fatalf("创建 Basalt 采集器失败: %v", err)
 	}
