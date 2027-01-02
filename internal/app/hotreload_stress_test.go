@@ -348,7 +348,7 @@ func TestStressHotReload_Ports20(t *testing.T) {
 		return p
 	}
 
-	startAddr := env.st.srv.Addr()
+	startAddr := env.st.srv.CurrentAddr()
 	oldPorts := []int{portOf(t, startAddr)}
 
 	for i := range 20 {
@@ -365,21 +365,21 @@ func TestStressHotReload_Ports20(t *testing.T) {
 			t.Errorf("iteration %d: note missing hot-update marker: %q", i, note)
 		}
 		// The listener identity must follow immediately.
-		got := portOf(t, env.st.srv.Addr())
+		got := portOf(t, env.st.srv.CurrentAddr())
 		if got != p {
-			t.Fatalf("iteration %d: server addr %s, want port %d", i, env.st.srv.Addr(), p)
+			t.Fatalf("iteration %d: server addr %s, want port %d", i, env.st.srv.CurrentAddr(), p)
 		}
 		// The NEW port answers; the previous one is dead (no residue).
 		newAddr := fmt.Sprintf("127.0.0.1:%d", p)
 		if !dialOK(newAddr) {
 			t.Fatalf("iteration %d: %s not accepting after relisten", i, newAddr)
 		}
-		oldPorts = append(oldPorts, portOf(t, env.st.srv.Addr()))
+		oldPorts = append(oldPorts, portOf(t, env.st.srv.CurrentAddr()))
 		time.Sleep(320 * time.Millisecond) // ≥ relisten drain grace (C: ≥300ms)
 	}
 
 	// Every previously used port (except the current one) must refuse.
-	current := portOf(t, env.st.srv.Addr())
+	current := portOf(t, env.st.srv.CurrentAddr())
 	seen := map[int]bool{}
 	for _, p := range oldPorts {
 		if seen[p] || p == current {
@@ -425,7 +425,7 @@ func TestStressHotReload_PortInUse(t *testing.T) {
 	// re-listen (production never diverges — the server binds the config).
 	// This PUT also moves the listener onto the CONFIGURED bind host, which
 	// is what the foreign block below must match.
-	alignPort := portOf(t, env.st.srv.Addr())
+	alignPort := portOf(t, env.st.srv.CurrentAddr())
 	env.put(t, model.SettingsPatch{Network: &model.PatchNetwork{Port: &alignPort}})
 	if s, code, _ := env.last(); code != http.StatusOK || s.Network.Port != alignPort {
 		t.Fatalf("align PUT: status %d", code)
@@ -454,7 +454,7 @@ func TestStressHotReload_PortInUse(t *testing.T) {
 	}
 	// Old listener still serving, config rolled back to it. Dial the
 	// loopback form — the listener host may be the wildcard address.
-	cur := portOf(t, env.st.srv.Addr())
+	cur := portOf(t, env.st.srv.CurrentAddr())
 	if !dialOK(fmt.Sprintf("127.0.0.1:%d", cur)) {
 		t.Errorf("old listener dead after failed relisten")
 	}
@@ -482,7 +482,7 @@ func TestStressHotReload_LAN20(t *testing.T) {
 	env := newStressEnv(t)
 	time.Sleep(200 * time.Millisecond)
 	base := goroutines()
-	addrBefore := env.st.srv.Addr()
+	addrBefore := env.st.srv.CurrentAddr()
 
 	lastWant := false
 	for i := range 20 {
@@ -499,7 +499,7 @@ func TestStressHotReload_LAN20(t *testing.T) {
 		if strings.Contains(note, "热更新") {
 			t.Errorf("iteration %d: LAN toggle must NOT relisten, note=%q", i, note)
 		}
-		if got := env.st.srv.Addr(); got != addrBefore {
+		if got := env.st.srv.CurrentAddr(); got != addrBefore {
 			t.Fatalf("iteration %d: address moved %s → %s on a LAN toggle", i, addrBefore, got)
 		}
 		time.Sleep(30 * time.Millisecond)
@@ -561,7 +561,7 @@ func TestStressHotReload_Mixed(t *testing.T) {
 
 	engineMS := 1500
 	hwMS := 1000
-	port := portOf(t, env.st.srv.Addr())
+	port := portOf(t, env.st.srv.CurrentAddr())
 	demo := false
 	theme := "dark"
 	lan := false
@@ -597,7 +597,7 @@ func TestStressHotReload_Mixed(t *testing.T) {
 	// listener answers on the persisted address, task count is stable.
 	p := env.persisted(t)
 	wantAddr := fmt.Sprintf("127.0.0.1:%d", p.Network.Port)
-	if got := env.st.srv.Addr(); got != wantAddr && !strings.Contains(got, fmt.Sprintf(":%d", p.Network.Port)) {
+	if got := env.st.srv.CurrentAddr(); got != wantAddr && !strings.Contains(got, fmt.Sprintf(":%d", p.Network.Port)) {
 		t.Errorf("final addr %s does not match persisted port %d", got, p.Network.Port)
 	}
 	if !dialOK(wantAddr) {
@@ -630,7 +630,7 @@ func TestStackShutdownReleasesEverything(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildStack: %v", err)
 	}
-	addr := st.srv.Addr()
+	addr := st.srv.CurrentAddr()
 	time.Sleep(300 * time.Millisecond)
 	if !dialOK(addr) {
 		t.Fatalf("server not up on %s", addr)

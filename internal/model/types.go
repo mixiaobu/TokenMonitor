@@ -221,14 +221,6 @@ type LiveState struct {
 	Queued      *int     `json:"queued"` // phase 2: live.queued (null when not reported)
 }
 
-// Overview mirrors contract §0 Overview.
-type Overview struct {
-	DemoMode bool         `json:"demo_mode"`
-	Engine   EngineStatus `json:"engine"`
-	Today    TodayStats   `json:"today"`
-	Live     LiveState    `json:"live"`
-}
-
 // ThroughputPoint mirrors contract §0 ThroughputPoint.
 type ThroughputPoint struct {
 	TS          int64    `json:"ts"`
@@ -728,14 +720,6 @@ func B(v bool) *bool { return &v }
 
 // DerefF64 dereferences a nullable float, returning 0 for nil.
 func DerefF64(v *float64) float64 {
-	if v == nil {
-		return 0
-	}
-	return *v
-}
-
-// DerefI64 dereferences a nullable int64, returning 0 for nil.
-func DerefI64(v *int64) int64 {
 	if v == nil {
 		return 0
 	}

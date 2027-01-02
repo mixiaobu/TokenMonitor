@@ -246,9 +246,6 @@ func (s *Server) ListenAndServe() error {
 	return srv.Serve(lis)
 }
 
-// Addr returns the listener address once listening started ("" before).
-func (s *Server) Addr() string { return s.CurrentAddr() }
-
 // CurrentAddr returns the address the service is ACTUALLY listening on
 // ("host:port") — it follows hot re-listens. Before the first bind it
 // returns the configured Options.Addr fallback.
