@@ -299,18 +299,28 @@ func TestConcurrentEmitKeepsBroadcastOrder(t *testing.T) {
 // 不触碰 sink（不可得 ≠ 0）。
 func TestTodaySinkAdoptsEventToday(t *testing.T) {
 	n := NewNotifier()
-	var got []model.TodayStats
-	n.SetTodaySink(func(s model.TodayStats) { got = append(got, s) })
+	type adoption struct {
+		stats        model.TodayStats
+		completeness string
+	}
+	var got []adoption
+	n.SetTodaySink(func(s model.TodayStats, c string) {
+		got = append(got, adoption{stats: s, completeness: c})
+	})
 	l := &recordingListener{}
 	n.SetListener(l)
 
-	n.Emit(UsageUpdatedFields{Today: &model.TodayStats{TotalTokens: 100, RequestCount: 2}})
+	n.Emit(UsageUpdatedFields{Today: &model.TodayStats{TotalTokens: 100, RequestCount: 2},
+		Completeness: "partial"})
 	n.Emit(UsageUpdatedFields{}) // today=nil：不可得，不覆盖缓存
 	if len(got) != 1 {
 		t.Fatalf("sink 采纳次数 = %d, want 1（today=nil 不得触碰 sink）", len(got))
 	}
-	if got[0].TotalTokens != 100 || got[0].RequestCount != 2 {
-		t.Errorf("sink 采纳值 = %+v, want TotalTokens=100 RequestCount=2", got[0])
+	if got[0].stats.TotalTokens != 100 || got[0].stats.RequestCount != 2 {
+		t.Errorf("sink 采纳值 = %+v, want TotalTokens=100 RequestCount=2", got[0].stats)
+	}
+	if got[0].completeness != "partial" {
+		t.Errorf("sink 采纳 completeness = %q, want partial（v1.0.6 §2 概览快照）", got[0].completeness)
 	}
 }
 
@@ -320,7 +330,7 @@ func TestTodaySinkAdoptsEventToday(t *testing.T) {
 func TestTodaySinkWorksWithoutListener(t *testing.T) {
 	n := NewNotifier()
 	var got []model.TodayStats
-	n.SetTodaySink(func(s model.TodayStats) { got = append(got, s) })
+	n.SetTodaySink(func(s model.TodayStats, _ string) { got = append(got, s) })
 
 	n.Emit(UsageUpdatedFields{Today: &model.TodayStats{TotalTokens: 7}})
 	if len(got) != 1 || got[0].TotalTokens != 7 {

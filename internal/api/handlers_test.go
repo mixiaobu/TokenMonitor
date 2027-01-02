@@ -112,7 +112,9 @@ func TestEndpointSmoke(t *testing.T) {
 		{"/api/v1/usage/trend?range=7d", []string{"demo_mode", "granularity", "points"}},
 		{"/api/v1/usage/daily", []string{"demo_mode", "page"}},
 		{"/api/v1/usage/requests", []string{"demo_mode", "page", "recorded", "confirmable"}},
-		{"/api/v1/usage/status", []string{"data_dir", "monitor_db", "mock_db", "demo_mode", "schema_version", "collector", "first_recorded_at", "retention", "recent_gaps", "engine", "channel_a", "channel_b", "completeness", "reconciliation"}},
+		// status 拆分（v1.0.6 §3）：公开脱敏面 + loopback 诊断面。
+		{"/api/v1/usage/status", []string{"demo_mode", "completeness", "first_recorded_at", "retention", "today_gaps", "recent_gaps", "daily_gaps", "counts", "collector"}},
+		{"/api/v1/usage/diagnostics", []string{"data_dir", "monitor_db", "mock_db", "demo_mode", "schema_version", "collector", "first_recorded_at", "retention", "recent_gaps", "engine", "channel_a", "channel_b", "completeness", "reconciliation"}},
 		{"/api/v1/usage/hourly", []string{"demo_mode", "date", "buckets"}},
 		{"/api/v1/system", []string{"demo_mode", "system"}},
 		{"/api/v1/system/history?metric=gpu_util&window=15m&gpu=0", []string{"demo_mode", "metric", "window", "gpu", "points"}},
@@ -725,12 +727,13 @@ func itoa(v int) string {
 func TestUsageStatusAndHourly(t *testing.T) {
 	env := newTestEnv(t)
 
-	t.Run("usage/status real-mode shape", func(t *testing.T) {
+	// status 拆分（v1.0.6 §3）：公开面 + loopback 诊断面分别钉形状。
+	t.Run("usage/status real-mode public shape", func(t *testing.T) {
 		w := env.do(t, http.MethodGet, "/api/v1/usage/status", "127.0.0.1:1", "")
 		if w.Code != http.StatusOK {
 			t.Fatalf("usage/status → %d (%s)", w.Code, w.Body.String())
 		}
-		var resp model.UsageStatusResponse
+		var resp UsageStatusPublicResponse
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
@@ -740,14 +743,14 @@ func TestUsageStatusAndHourly(t *testing.T) {
 		if resp.Collector.Mode != "real" {
 			t.Errorf("collector.mode = %q, want real", resp.Collector.Mode)
 		}
-		if resp.Engine != nil {
-			t.Errorf("engine = %+v, want null (mock collector has no engine cumulative)", resp.Engine)
-		}
-		if resp.SchemaVersion != 3 {
-			t.Errorf("schema_version = %d, want 3 (PHASE3.5 v3 schema)", resp.SchemaVersion)
-		}
 		if resp.RecentGaps == nil {
 			t.Errorf("recent_gaps = null, want [] (never null)")
+		}
+		if resp.TodayGaps == nil {
+			t.Errorf("today_gaps = null, want [] (never null)")
+		}
+		if resp.DailyGaps == nil {
+			t.Errorf("daily_gaps = null, want [] (never null)")
 		}
 		if resp.FirstRecordedAt <= 0 {
 			t.Errorf("first_recorded_at = %d, want > 0 (mock seeds history)", resp.FirstRecordedAt)
@@ -758,6 +761,30 @@ func TestUsageStatusAndHourly(t *testing.T) {
 		// Collector-side state overlaid from the mock's AccountingStatus.
 		if resp.Collector.LastPollAt <= 0 {
 			t.Errorf("collector.last_poll_at = %d, want > 0 (mock has ticked)", resp.Collector.LastPollAt)
+		}
+		// 公开面不含内部字段（契约 §3 脱敏）。
+		body := w.Body.String()
+		for _, leaked := range []string{"data_dir", "schema_version", "channel_a", "reconciliation"} {
+			if strings.Contains(body, "\""+leaked+"\"") {
+				t.Errorf("usage/status 泄漏内部字段 %q（应在 diagnostics）", leaked)
+			}
+		}
+	})
+
+	t.Run("usage/diagnostics real-mode internal shape", func(t *testing.T) {
+		w := env.do(t, http.MethodGet, "/api/v1/usage/diagnostics", "127.0.0.1:1", "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("usage/diagnostics → %d (%s)", w.Code, w.Body.String())
+		}
+		var resp model.UsageStatusResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if resp.Engine != nil {
+			t.Errorf("engine = %+v, want null (mock collector has no engine cumulative)", resp.Engine)
+		}
+		if resp.SchemaVersion != 3 {
+			t.Errorf("schema_version = %d, want 3 (PHASE3.5 v3 schema)", resp.SchemaVersion)
 		}
 	})
 
@@ -772,7 +799,7 @@ func TestUsageStatusAndHourly(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("usage/status → %d (%s)", w.Code, w.Body.String())
 		}
-		var resp model.UsageStatusResponse
+		var resp UsageStatusPublicResponse
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
@@ -782,8 +809,17 @@ func TestUsageStatusAndHourly(t *testing.T) {
 		if resp.Collector.Mode != "demo" {
 			t.Errorf("collector.mode = %q, want demo", resp.Collector.Mode)
 		}
-		if resp.Engine != nil {
-			t.Errorf("engine = %+v, want null (mock collector has no engine cumulative)", resp.Engine)
+		// 引擎累计块在诊断面：mock 无 EngineCumulative → engine 恒 null。
+		dw := env.do(t, http.MethodGet, "/api/v1/usage/diagnostics", "127.0.0.1:1", "")
+		if dw.Code != http.StatusOK {
+			t.Fatalf("usage/diagnostics → %d (%s)", dw.Code, dw.Body.String())
+		}
+		var dresp model.UsageStatusResponse
+		if err := json.Unmarshal(dw.Body.Bytes(), &dresp); err != nil {
+			t.Fatalf("decode diagnostics: %v", err)
+		}
+		if dresp.Engine != nil {
+			t.Errorf("engine = %+v, want null (mock collector has no engine cumulative)", dresp.Engine)
 		}
 	})
 
@@ -1229,9 +1265,11 @@ func TestDemoIsolation(t *testing.T) {
 
 // TestUsageStatusNilMockDBGuard 钉住 v1.0.4 活 bug 修复（F 发现）：正式栈
 // real 模式下 Deps.DB 恒 nil（mock.db 仅在 Options.DemoDB 置位时打开），
-// usage/status 的 mock_db 字段若无 nil 守卫，会在 nil 接收者上调 Path()
-// panic——net/http 按连接 recover，进程不死但端点每次请求都失败。
+// mock_db 路径字段若无 nil 守卫，会在 nil 接收者上调 Path() panic——
+// net/http 按连接 recover，进程不死但端点每次请求都失败。
 // 修复后：200 + mock_db 空串（= 无 demo 库的缺省语义）。
+// v1.0.6 §3 拆分后 monitor_db/mock_db 在 diagnostics（loopback 门禁），
+// 本测试改打 /api/v1/usage/diagnostics。
 func TestUsageStatusNilMockDBGuard(t *testing.T) {
 	dir := t.TempDir()
 	mockDB, err := storage.Open(filepath.Join(dir, "mock.db"))
@@ -1259,13 +1297,13 @@ func TestUsageStatusNilMockDBGuard(t *testing.T) {
 	h.Register(mux)
 
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/usage/status", nil)
-	// usage/status 是 loopback 门禁端点(契约 R3 §6):httptest 默认
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/usage/diagnostics", nil)
+	// usage/diagnostics 是 loopback 门禁端点(契约 v1.0.6 §3):httptest 默认
 	// RemoteAddr 非回环,须显式置位才进门控后的处理逻辑。
 	req.RemoteAddr = "127.0.0.1:1"
 	mux.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("usage/status（Deps.DB=nil）→ %d (%s)", w.Code, w.Body.String())
+		t.Fatalf("usage/diagnostics（Deps.DB=nil）→ %d (%s)", w.Code, w.Body.String())
 	}
 	var resp model.UsageStatusResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {

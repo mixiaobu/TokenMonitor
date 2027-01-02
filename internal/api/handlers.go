@@ -1,10 +1,6 @@
 package api
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -65,6 +61,11 @@ type Deps struct {
 	// handler 侧记录，GET /api/v1/debug/slowlog 经 server.Options.SlowLog
 	// 读取（B 接线）。nil = 不记录（所有记录点 nil-safe 短路）。
 	SlowLog *SlowLogRecorder
+	// TodayCache 是「已提交统计快照」缓存（v1.0.5 §6 + v1.0.6 §2）：
+	// overview 命中判定与发布、清理失效、SSE snapshot 的 Today 块同 revision
+	// 读取；nil = 不缓存（单元测试/旧接线，overview 恒走权威 DB 路径，行为
+	// 不变）。app 启动接线（与托盘共用同一实例）。
+	TodayCache *collector.TodayCache
 }
 
 // demoMode reports the current data source: true = demo, false = real Basalt.
@@ -114,6 +115,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/usage/daily", h.usageDaily)
 	mux.HandleFunc("GET /api/v1/usage/requests", h.usageRequests)
 	mux.HandleFunc("GET /api/v1/usage/status", h.usageStatus)
+	// 统计内部信息（路径/schema/通道/引擎/对账）：loopback-only（v1.0.6 §3）。
+	mux.HandleFunc("GET /api/v1/usage/diagnostics", h.usageDiagnostics)
 	mux.HandleFunc("GET /api/v1/usage/hourly", h.usageHourly)
 	// 数据清理（仅 loopback 可执行，后端强制；局域网客户端只读）：
 	// 预览 + 执行。type=requests|history|all，scope=7d|30d|90d|all。
@@ -153,42 +156,76 @@ func (h *Handler) health(w http.ResponseWriter, _ *http.Request) {
 // usage_completeness + today_gaps feed the low-interference "统计不完整"
 // marker: hover/click shows 统计开始时间 (usage_started_at),
 // 数据来源 (demo_mode), 缺口时间 (today_gaps), 受影响指标 (completeness).
+//
+// v1.0.6 §2 已提交快照缓存：权威重建成功后发布概览级快照
+// （TodayCache.PublishSnapshot，携带构建前读取的 revision）；后续请求
+// 命中条件 = 完整发布 + 日键相符 + revision 与当前一致 → 纯内存响应
+// （零 DB）。提交（usageevent sink → Adopt）或清理（Invalidate）作
+// 完整发布标记的作废，下一次请求惰性重建——「提交成功后才发布」由 Adopt
+// 的作废语义保证（禁止提交前更新对外缓存）。SSE snapshot 的 Today 块经
+// 同一缓存（collector.TodayCache.GetSnapshot）保持同 revision。
 func (h *Handler) overview(w http.ResponseWriter, _ *http.Request) {
 	rec := h.deps.SlowLog
 	t0 := time.Now()
 	defer func() { rec.Record(slowScopeOverview, SlowPhaseHandlerTotal, time.Since(t0), 0) }()
 	now := time.Now()
 	todayStr := now.Format(dateLayout)
+	// 快照命中：完整发布且 revision 一致 → 零 DB 纯内存响应。
+	if snap, ok := h.publishedTodaySnapshot(now); ok {
+		rec.Record(slowScopeOverview, SlowPhaseSnapshotHit, 0, int64(len(snap.TodayGaps)))
+		h.writeOverview(w, snap.Today, snap.Completeness, snap.TodayGaps,
+			snap.FirstRecordedAt, snap.AggregatesOK)
+		return
+	}
 	ur := usageRange{Kind: "today", From: todayStr, To: todayStr, Days: 1}
 	fms, tme, err := rangeBounds(ur)
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeInternal, "今日范围计算失败: "+err.Error())
 		return
 	}
+	// revision 在构建前读取：构建期间落地的提交会把 current 推到 rev+1，
+	// 发布快照标记 rev——下一次请求 revision 不符即重建（禁止把提交后
+	// 的 revision 冒充到含提交的数据上）。
+	rev := h.currentUsageRevision()
 	summary, statsOK := h.buildSummary(slowScopeOverview, ur, fms, tme)
 	today := todayStatsFromSummary(summary)
+	// 今日缺口明细(「统计不完整」浮层用);无缺口→空数组而非 null。
+	gaps := h.todayGaps(todayStr)
+	// 权威重建完成 → 发布概览级已提交快照（提交成功后才发布的读侧对应面）。
+	if h.deps.TodayCache != nil {
+		h.deps.TodayCache.PublishSnapshot(collector.UsageSnapshot{
+			Revision:        rev,
+			Day:             todayStr,
+			Today:           today,
+			Completeness:    summary.Completeness,
+			TodayGaps:       gaps,
+			FirstRecordedAt: summary.FirstRecordedAt,
+			AggregatesOK:    statsOK,
+			PublishedAtMS:   time.Now().UnixMilli(),
+		})
+	}
+	h.writeOverview(w, today, summary.Completeness, gaps, summary.FirstRecordedAt, statsOK)
+}
+
+// writeOverview 组装 overview 响应体（快照命中与权威重建共用；hub 状态
+// 为纯内存读取，两路径同价）。
+func (h *Handler) writeOverview(w http.ResponseWriter, today model.TodayStats, completeness string,
+	gaps []model.UsageGap, firstRecordedAt int64, aggregatesOK bool) {
 	// hub_state：采集器状态读取合计（含采集器锁等待——慢时另有
 	// scope=collector 的 collector_lock 条目精确归因）。
 	tHub := time.Now()
 	engine := h.deps.Hub.EngineStatus()
 	live := h.deps.Hub.LiveState()
-	rec.Record(slowScopeOverview, SlowPhaseHubState, time.Since(tHub), 0)
+	h.deps.SlowLog.Record(slowScopeOverview, SlowPhaseHubState, time.Since(tHub), 0)
 	resp := overviewResponse{
 		DemoMode:          h.demoMode(),
 		Engine:            engine,
 		Today:             today,
 		Live:              live,
-		UsageStartedAt:    summary.FirstRecordedAt,
-		UsageCompleteness: summary.Completeness,
-		AggregatesOK:      aggregatesOKPtr(statsOK),
-	}
-	// 今日缺口明细(「统计不完整」浮层用);无缺口→空数组而非 null。
-	timer := beginDBPhase(rec, slowScopeOverview, SlowPhaseDBGapsForDay, h.activeDB())
-	if gaps, gerr := h.activeDB().GapsForDay(todayStr); gerr == nil {
-		resp.TodayGaps = gaps
-		timer.end(int64(len(gaps)))
-	} else {
-		timer.end(0)
+		UsageStartedAt:    firstRecordedAt,
+		UsageCompleteness: completeness,
+		AggregatesOK:      aggregatesOKPtr(aggregatesOK),
+		TodayGaps:         gaps,
 	}
 	if resp.TodayGaps == nil {
 		resp.TodayGaps = []model.UsageGap{}
@@ -196,7 +233,49 @@ func (h *Handler) overview(w http.ResponseWriter, _ *http.Request) {
 	if resp.Engine.Name == "" { // collector not started yet (tests)
 		resp.Engine.Name = "Basalt"
 	}
-	writeJSONMeasured(w, http.StatusOK, resp, rec, slowScopeOverview)
+	writeJSONMeasured(w, http.StatusOK, resp, h.deps.SlowLog, slowScopeOverview)
+}
+
+// todayGaps 读取今日缺口明细（查询失败 → 空数组：缺口明细是装饰面，
+// 不让瞬时 DB 故障打挂 overview 主体；权威数字的失败语义由 aggregates_ok 承载）。
+func (h *Handler) todayGaps(todayStr string) []model.UsageGap {
+	rec := h.deps.SlowLog
+	timer := beginDBPhase(rec, slowScopeOverview, SlowPhaseDBGapsForDay, h.activeDB())
+	gaps, gerr := h.activeDB().GapsForDay(todayStr)
+	if gerr != nil {
+		timer.end(0)
+		return []model.UsageGap{}
+	}
+	timer.end(int64(len(gaps)))
+	if gaps == nil {
+		gaps = []model.UsageGap{}
+	}
+	return gaps
+}
+
+// publishedTodaySnapshot 报告 overview 的已提交快照是否命中（v1.0.6 §2
+// 同 revision 契约）：完整发布（PublishSnapshot 后无新提交作废）+ 日键
+// 相符 + 快照 revision 与当前 usage revision 一致。
+func (h *Handler) publishedTodaySnapshot(now time.Time) (collector.UsageSnapshot, bool) {
+	if h.deps.TodayCache == nil {
+		return collector.UsageSnapshot{}, false
+	}
+	snap, ok := h.deps.TodayCache.GetPublishedSnapshot(now)
+	if !ok {
+		return snap, false
+	}
+	return snap, snap.Revision == h.currentUsageRevision()
+}
+
+// currentUsageRevision 返回当前 usage revision（快照命中判定；
+// UsageNotifier 未实现 RevisionProvider 或为 nil → 0：无事件流的接线
+// （单元测试/旧接线）下完整发布恒视为命中，快照新鲜度由 Adopt/Invalidate
+// 作废机制维持）。
+func (h *Handler) currentUsageRevision() int64 {
+	if p, ok := h.deps.UsageNotifier.(RevisionProvider); ok {
+		return p.CurrentRevision()
+	}
+	return 0
 }
 
 func (h *Handler) engineStatus(w http.ResponseWriter, _ *http.Request) {
@@ -374,16 +453,8 @@ func (h *Handler) buildSummary(scope string, ur usageRange, fms, tme int64) (mod
 	summary := model.UsageSummary{Range: ur.Kind, From: ur.From, To: ur.To}
 	ok := true
 
-	// 通道B聚合:Token 兜底与兜底路径指标;失败不再静默按空处理(§7.3)。
-	timer := beginDBPhase(rec, scope, SlowPhaseDBAggregate, db)
-	agg, aggErr := db.Aggregate(fms, tme)
-	timer.end(agg.RequestCount)
-	if aggErr != nil {
-		log.Printf("usage/summary 通道B聚合失败: %v", aggErr)
-	}
-
 	// 平均生成速率:持久聚合(usage_hourly/decode_ms)唯一权威来源(§7.3)。
-	timer = beginDBPhase(rec, scope, SlowPhaseDBHourlyAgg, db)
+	timer := beginDBPhase(rec, scope, SlowPhaseDBHourlyAgg, db)
 	hAgg, hErr := db.UsageHourlyAgg(ur.From, ur.To)
 	timer.end(hAgg.Rows)
 	switch {
@@ -403,6 +474,20 @@ func (h *Handler) buildSummary(scope string, ur usageRange, fms, tme int64) (mod
 	timer.end(dailyRows)
 	if aErr != nil {
 		log.Printf("usage/summary 通道A日行查询失败: %v", aErr)
+	}
+	// 通道B聚合(v1.0.6 §2 聚合下推):request_log 扫描仅作 Token 兜底——
+	// 窗口内通道A已有日行时数字全部来自 A,聚合跳过(1M 库全年扫描实测
+	// ~4s,今日 ~1.6s,均为纯浪费);仅在 A 失败或无日行(需要 B 兜底)时
+	// 执行;§7.3 语义不变(ok 仅双权威来源全灭才 false)。
+	var agg storage.AggTotals
+	var aggErr error
+	if aErr != nil || a.rows == 0 {
+		timer = beginDBPhase(rec, scope, SlowPhaseDBAggregate, db)
+		agg, aggErr = db.Aggregate(fms, tme)
+		timer.end(agg.RequestCount)
+		if aggErr != nil {
+			log.Printf("usage/summary 通道B聚合失败: %v", aggErr)
+		}
 	}
 	switch {
 	case aErr == nil && a.rows > 0:
@@ -517,9 +602,17 @@ type channelAWindow struct {
 // dailyWindowSum reads every daily_usage row in [from,to]. One page of ≤400
 // covers the maximal 366-day window (DailyPage has no storage-side cap).
 func dailyWindowSum(db *storage.DB, from, to string, wantDays int) (*channelAWindow, error) {
+	w, _, err := dailyWindowItems(db, from, to, wantDays)
+	return w, err
+}
+
+// dailyWindowItems 是 dailyWindowSum 的明细变体:除窗口聚合外同时返回
+// 日行 DTO 列表(usage/status 的按日缺口汇总 gap_count/completeness 消费,
+// 避免二次读取)。
+func dailyWindowItems(db *storage.DB, from, to string, wantDays int) (*channelAWindow, []model.DailyStat, error) {
 	paged, err := db.DailyPage(from, to, 1, 400, "date", "asc")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	w := &channelAWindow{rows: int(paged.Total), wantRows: wantDays}
 	for _, s := range paged.Items {
@@ -542,7 +635,7 @@ func dailyWindowSum(db *storage.DB, from, to string, wantDays int) (*channelAWin
 			w.anyEstimated = true
 		}
 	}
-	return w, nil
+	return w, paged.Items, nil
 }
 
 // windowCompleteness derives window completeness from 通道A row states
@@ -705,9 +798,11 @@ func (h *Handler) usageRequests(w http.ResponseWriter, r *http.Request) {
 	//「已记录 N / 可确认 M」。recorded = 窗口内通道B明细计数
 	// (不受 model/status 过滤影响);confirmable = 同窗口通道A确认请求数,
 	// 仅当窗口按本地日对齐且通道A覆盖全部日行时给出,否则 null(前端隐藏)。
+	// v1.0.6 §2:RequestsReconciliation 轻量版(覆盖索引 COUNT 替代全量
+	// 聚合,1M 库 7d 窗口 ~3s → ~16ms)——本端点只消费请求计数。
 	fms, tme, ferr := rangeBounds(usageRange{Kind: "custom", From: from, To: to})
 	if ferr == nil {
-		if rec := reconForWindow(h.activeDB(), fms, tme); rec != nil {
+		if rec, rerr := h.activeDB().RequestsReconciliation(fms, tme); rerr == nil && rec != nil {
 			resp.Recorded = model.I64(rec.ChannelBRequests)
 			if rec.Aligned && rec.ChannelARequests > 0 {
 				resp.Confirmable = model.I64(rec.ChannelARequests)
@@ -738,18 +833,118 @@ var continuityGapKinds = map[string]bool{
 	"monitor_restart": true,
 }
 
-// usageStatus serves GET /api/v1/usage/status (freeze doc §6.2): data-dir /
-// DB paths, schema version, collector state, first-recorded anchor, retention
-// config, recent gaps, and the engine-cumulative block (null when no engine
-// instance is observed — demo mode, or the engine never reported totals).
+// usageStatus serves GET /api/v1/usage/status — 公开脱敏面（v1.0.6 契约 §3）：
+// completeness、按日缺口（first_recorded→今日）、今日缺口明细、保留天数、
+// 计数类、采集器公开子集。不含绝对路径/schema/通道内部/引擎内部——
+// 所有调用方（含局域网）可读，不再 403。
 //
-// Permission (contract R3 §6, release default): loopback-only. The response
-// carries database-internal info (data_dir/monitor_db/mock_db paths, schema
-// version, collector/channel state) that only this machine needs; remote
-// callers get 403 forbidden_remote. The remote UI's only consumer (usage
-// page gap details) degrades to the same placeholder as a 404 — charts come
-// from summary/trend and are unaffected.
-func (h *Handler) usageStatus(w http.ResponseWriter, r *http.Request) {
+// 内部详细信息（路径/schema/通道A·B 内部/引擎累计/对账覆盖率）在
+// GET /api/v1/usage/diagnostics（loopback-only）。
+func (h *Handler) usageStatus(w http.ResponseWriter, _ *http.Request) {
+	db := h.activeDB()
+	s := h.deps.Cfg.Get()
+
+	// 内部查询错误进日志,用户文案统一为可理解的加载失败提示(不透传 SQL)。
+	firstRecordedAt, err := db.FirstRecordedAt()
+	if err != nil {
+		log.Printf("usage/status 查询首次记录时间失败: %v", err)
+		WriteError(w, http.StatusInternalServerError, CodeInternal, "统计数据加载失败,请稍后重试")
+		return
+	}
+	recentGaps, err := db.RecentGaps(recentGapsLimit)
+	if err != nil {
+		log.Printf("usage/status 查询缺口记录失败: %v", err)
+		WriteError(w, http.StatusInternalServerError, CodeInternal, "统计数据加载失败,请稍后重试")
+		return
+	}
+	if recentGaps == nil {
+		recentGaps = []model.UsageGap{}
+	}
+	todayGaps := h.todayGaps(time.Now().Format(dateLayout))
+
+	demo := h.demoMode()
+	mode := "real"
+	if demo {
+		mode = "demo"
+	}
+	collectorPub := model.CollectorStatusInfo{
+		Mode:              mode,
+		MetricsIntervalMS: s.Collection.EngineIntervalMS,
+		SlotsIntervalMS:   s.Collection.SlotsIntervalMS,
+	}
+	// 采集器连接/轮询公开子集（engine_url/last_error 属内部面，在 diagnostics）。
+	if st, ok := h.deps.Hub.AccountingStatus(); ok {
+		collectorPub.Connected = st.Connected
+		collectorPub.LastPollAt = st.LastPollAt
+		collectorPub.LastMetricsAt = st.LastMetricsAt
+	} else {
+		collectorPub.Connected = demo
+	}
+
+	// 总体完整性/按日缺口汇总/计数：[首条记录日, 今日] 全量日行窗口
+	// （一次 DailyPage 读取，≤366 行；公开面不触发 request_log 聚合）。
+	nowT := time.Now()
+	toStr := nowT.Format(dateLayout)
+	fromStr := toStr
+	if firstRecordedAt > 0 {
+		fromStr = time.UnixMilli(firstRecordedAt).In(time.Local).Format(dateLayout)
+	}
+	completeness := "empty"
+	var dailyGaps []DailyGapSummary
+	var counts UsageCounts
+	fT, err1 := time.ParseInLocation(dateLayout, fromStr, time.Local)
+	tT, err2 := time.ParseInLocation(dateLayout, toStr, time.Local)
+	if err1 == nil && err2 == nil {
+		days := int(tT.Sub(fT).Hours()/24) + 1
+		a, items, aErr := dailyWindowItems(db, fromStr, toStr, days)
+		switch {
+		case aErr == nil && a.rows > 0:
+			completeness = windowCompleteness(a)
+			counts.RequestsConfirmed = a.requests
+			counts.DailyRows = int64(a.rows)
+			for _, it := range items {
+				if it.GapCount > 0 || it.Completeness != "complete" {
+					dailyGaps = append(dailyGaps, DailyGapSummary{
+						Date: it.Date, GapCount: it.GapCount, Completeness: it.Completeness,
+					})
+				}
+			}
+		case firstRecordedAt > 0:
+			completeness = "unknown" // 通道B有记录、通道A无日行:无法背书
+		}
+	}
+	if n, cerr := db.CountUsageGaps(); cerr == nil {
+		counts.GapsRecorded = n
+	}
+	if dailyGaps == nil {
+		dailyGaps = []DailyGapSummary{}
+	}
+
+	WriteJSON(w, http.StatusOK, UsageStatusPublicResponse{
+		DemoMode:        demo,
+		Completeness:    completeness,
+		FirstRecordedAt: firstRecordedAt,
+		Retention: model.UsageRetentionInfo{
+			RequestDays: s.Collection.RequestRetentionDays,
+			HistoryDays: s.Collection.HistoryRetentionDays,
+		},
+		TodayGaps:  todayGaps,
+		RecentGaps: recentGaps,
+		DailyGaps:  dailyGaps,
+		Counts:     counts,
+		Collector:  collectorPub,
+	})
+}
+
+// usageDiagnostics serves GET /api/v1/usage/diagnostics — loopback-only
+// （v1.0.6 契约 §3）：data-dir / DB 路径、schema 版本、采集器全量状态、
+// first_recorded、保留配置、最近缺口、引擎累计块与通道A/B 内部状态、
+// 总体完整性与对账覆盖率。远程调用方 403 forbidden_remote（与拆分前
+// usage/status 的远程行为一致）——局域网 UI 不再请求本端点。
+//
+// 响应形状 = 拆分前 /api/v1/usage/status 的完整 UsageStatusResponse
+// （向后兼容：本机前端诊断区块直接渲染旧形状字段）。
+func (h *Handler) usageDiagnostics(w http.ResponseWriter, r *http.Request) {
 	if !isLoopback(r) {
 		WriteError(w, http.StatusForbidden, CodeForbiddenRemote, "仅允许从本机(127.0.0.1)访问统计数据内部信息")
 		return
@@ -760,19 +955,19 @@ func (h *Handler) usageStatus(w http.ResponseWriter, r *http.Request) {
 	// 内部查询错误进日志,用户文案统一为可理解的加载失败提示(不透传 SQL)。
 	schemaVersion, err := db.SchemaVersion()
 	if err != nil {
-		log.Printf("usage/status 查询 schema 版本失败: %v", err)
+		log.Printf("usage/diagnostics 查询 schema 版本失败: %v", err)
 		WriteError(w, http.StatusInternalServerError, CodeInternal, "统计数据加载失败,请稍后重试")
 		return
 	}
 	firstRecordedAt, err := db.FirstRecordedAt()
 	if err != nil {
-		log.Printf("usage/status 查询首次记录时间失败: %v", err)
+		log.Printf("usage/diagnostics 查询首次记录时间失败: %v", err)
 		WriteError(w, http.StatusInternalServerError, CodeInternal, "统计数据加载失败,请稍后重试")
 		return
 	}
 	gaps, err := db.RecentGaps(recentGapsLimit)
 	if err != nil {
-		log.Printf("usage/status 查询缺口记录失败: %v", err)
+		log.Printf("usage/diagnostics 查询缺口记录失败: %v", err)
 		WriteError(w, http.StatusInternalServerError, CodeInternal, "统计数据加载失败,请稍后重试")
 		return
 	}
@@ -819,14 +1014,15 @@ func (h *Handler) usageStatus(w http.ResponseWriter, r *http.Request) {
 	// Collector-side connection/poll state (optional interface). The mock and
 	// Basalt collectors both implement it; a bare test collector does not, in
 	// which case demo mode is reported connected (the mock has no engine) and
-	// real mode unknown (false).
-	if st, ok := h.deps.Hub.AccountingStatus(); ok {
-		resp.Collector.Connected = st.Connected
-		resp.Collector.LastPollAt = st.LastPollAt
-		resp.Collector.LastMetricsAt = st.LastMetricsAt
-		resp.Collector.LastError = st.LastError
-		if st.EngineURL != "" {
-			resp.Collector.EngineURL = st.EngineURL
+	// real mode unknown (false). 读取一次,下方通道B fallback 复用(accSt/accOK)。
+	accSt, accOK := h.deps.Hub.AccountingStatus()
+	if accOK {
+		resp.Collector.Connected = accSt.Connected
+		resp.Collector.LastPollAt = accSt.LastPollAt
+		resp.Collector.LastMetricsAt = accSt.LastMetricsAt
+		resp.Collector.LastError = accSt.LastError
+		if accSt.EngineURL != "" {
+			resp.Collector.EngineURL = accSt.EngineURL
 		}
 	} else {
 		resp.Collector.Connected = demo
@@ -848,13 +1044,13 @@ func (h *Handler) usageStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// —— 通道A/B状态 + 总体完整性 + 对账覆盖率 ——
-	// 通道状态:采集器 hub 若实现可选 provider 接口(B/C 落盘后)以其权威
-	// 状态优先;否则由存储推导(demo=mock 驱动聚合;真实模式=检查点行存在)。
-	accOK, connected, lastPollAt := false, false, int64(0)
-	if st, ok := h.deps.Hub.AccountingStatus(); ok {
-		accOK, connected, lastPollAt = true, st.Connected, st.LastPollAt
-	}
 	// 通道状态：采集器 hub 的权威上报优先；hub 不上报（测试桩等）时由存储推导。
+	// accSt/accOK 复用上方采集器连接状态的同一次读取（不重复调用）。
+	var connected bool
+	var lastPollAt int64
+	if accOK {
+		connected, lastPollAt = accSt.Connected, accSt.LastPollAt
+	}
 	if st, ok := h.deps.Hub.ChannelAStatus(); ok {
 		resp.ChannelA = st
 	} else {
@@ -1070,597 +1266,6 @@ func (h *Handler) systemReinit(w http.ResponseWriter, _ *http.Request) {
 		ok = false
 	}
 	WriteJSON(w, http.StatusOK, systemReinitResponse{DemoMode: false, OK: ok, Status: h.deps.Hub.SystemStatus()})
-}
-
-// ---------------------------------------------------------------------------
-// Settings endpoints
-// ---------------------------------------------------------------------------
-
-// netManualWait bounds the synchronous wait of the manual
-// GET /api/v1/settings/network?refresh=1 enumeration/probe
-// (手动刷新;冷枚举 ~733ms,给足余量但绝不允许无限挂起请求)。
-const netManualWait = 3 * time.Second
-
-// getSettings serves GET /api/v1/settings: ordinary config
-// comes from the cheap Cfg.Get() — the request path NEVER enumerates OS
-// adapters (the old cold endpoint cost ~733ms). NIC-address fields are
-// overlaid from the background-maintained cache; a missing/stale snapshot
-// triggers an async refresh. The settings page renders ordinary config
-// immediately; addresses and latency arrive via GET /api/v1/settings/network.
-func (h *Handler) getSettings(w http.ResponseWriter, _ *http.Request) {
-	s := h.deps.Cfg.Get()
-	s = h.net.overlay(s)
-	h.net.ensureFresh(h.deps.Cfg)
-	WriteJSON(w, http.StatusOK, settingsResponse{Settings: s})
-}
-
-// settingsNetwork serves GET /api/v1/settings/network: the
-// async NIC-address block.
-//
-//   - 默认(无参数):新鲜缓存直接返回;过期/缺失→后台刷新(refreshing=true),
-//     同时返回现有快照(可能为过期值,UI 标注"更新中")。
-//   - ?refresh=1:手动刷新——单次飞行地等待一次全新枚举(上限 netManualWait),
-//     超时则回退 stale 快照并置 refreshing=true。
-func (h *Handler) settingsNetwork(w http.ResponseWriter, r *http.Request) {
-	refresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
-	var (
-		snap     *netSnap
-		fresh    bool
-		timedOut bool
-	)
-	if refresh {
-		snap, fresh, timedOut = h.net.refreshNow(h.deps.Cfg, netManualWait)
-	} else {
-		s, f := h.net.snapshot()
-		snap, fresh = s, f
-		if !fresh {
-			h.net.ensureFresh(h.deps.Cfg)
-		}
-	}
-	resp := settingsNetworkResponse{
-		DemoMode:   h.demoMode(),
-		Refreshing: timedOut || (!fresh && h.net.isRefreshing()),
-	}
-	if snap != nil {
-		resp.Network = snap.net
-		resp.FetchedAt = snap.fetchedAt
-	}
-	WriteJSON(w, http.StatusOK, resp)
-}
-
-func (h *Handler) putSettings(w http.ResponseWriter, r *http.Request) {
-	var patch model.SettingsPatch
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(&patch); err != nil {
-		WriteError(w, http.StatusBadRequest, CodeBadRequest, "请求体不是合法 JSON")
-		return
-	}
-	// Permission (contract §1 PUT /settings, enforced server-side): loopback
-	// clients may write everything; remote clients may only change
-	// appearance.theme(desktop 等其余字段一律 403,桌面行为仅本机有意义)。
-	if !isLoopback(r) {
-		themeOnly := patch.Appearance != nil && patch.Appearance.Theme != nil &&
-			patch.Engine == nil && patch.Collection == nil && patch.Network == nil &&
-			patch.DemoMode == nil && patch.Desktop == nil
-		if !themeOnly {
-			WriteError(w, http.StatusForbidden, CodeForbiddenRemote, "仅允许从本机(127.0.0.1)修改除外观主题外的设置")
-			return
-		}
-	}
-	// Capture the pre-patch listen identity BEFORE ApplyPatch mutates+persists
-	// the config, so a failed hot re-listen can roll the persisted network
-	// block back to the address that is STILL being served (config == listener
-	// invariant). Get() is the cheap read (no NIC enumeration).
-	prev := h.deps.Cfg.Get()
-	settings, restart, err := h.deps.Cfg.ApplyPatch(patch)
-	if err != nil {
-		var ve *config.ValidationError
-		if errors.As(err, &ve) {
-			WriteError(w, http.StatusBadRequest, CodeConfigInvalid, ve.Field+": "+ve.Message)
-			return
-		}
-		// 非校验类失败(配置序列化/写盘等):细节进日志,不透传内部错误。
-		log.Printf("保存设置失败: %v", err)
-		WriteError(w, http.StatusInternalServerError, CodeInternal, "设置保存失败,请重试")
-		return
-	}
-	// Safe hot re-listen for network.port / network.bind_address.
-	// ApplyPatch's restart flag is true exactly when the effective listen
-	// address changed. Flow: config validated+persisted by ApplyPatch →
-	// bind the NEW listener → swap → SSE relisten frame + desktop-proxy
-	// hook → drain the old generation. On ANY failure the old listener
-	// keeps serving and the config rolls back: a busy port never tears the
-	// process down.
-	hotAddr := ""
-	if restart && patch.Network != nil && h.deps.Relisten != nil &&
-		(patch.Network.Port != nil || patch.Network.BindAddress != nil) {
-		newAddr := net.JoinHostPort(settings.Network.BindAddress, strconv.Itoa(settings.Network.Port))
-		cur := ""
-		if h.deps.CurrentAddr != nil {
-			cur = h.deps.CurrentAddr()
-		}
-		switch {
-		case cur == "":
-			// No listener identity (unit-test env / not serving yet):
-			// keep the phase-4 restart_required semantics.
-		case cur == newAddr:
-			restart = false // already listening there (concurrent identical patch)
-		default:
-			if rerr := h.deps.Relisten(newAddr); rerr != nil {
-				h.rollbackListenConfig(prev)
-				var pierr *PortInUseError
-				if errors.As(rerr, &pierr) {
-					WriteError(w, http.StatusConflict, CodePortInUse,
-						"监听地址 "+newAddr+" 已被占用,已保留原监听地址 "+cur)
-					return
-				}
-				log.Printf("监听切换失败(%s): %v", newAddr, rerr)
-				WriteError(w, http.StatusInternalServerError, CodeInternal,
-					"监听地址切换失败,已保留原监听地址 "+cur)
-				return
-			}
-			restart = false
-			hotAddr = newAddr
-		}
-	}
-	// Keep the NIC-address cache consistent — seed it with the freshly
-	// enumerated block ApplyPatch just computed (no second enumeration);
-	// unrelated patches leave the cached snapshot valid (ensureFresh is a
-	// no-op while fresh).
-	if patch.Network != nil {
-		h.net.seed(settings.Network)
-	} else {
-		h.net.ensureFresh(h.deps.Cfg)
-	}
-	if h.deps.SSE != nil {
-		h.deps.SSE.NotifySettingsChanged(settings)
-	}
-	// Data-source / engine-connection changes rebuild the collector.
-	// Interval changes need no rebuild — the hub re-reads them every loop.
-	// Slots interval is the exception: the Basalt collector binds it at build
-	// time (C's Options), so a real-mode slots change also triggers a rebuild;
-	// the mock collector ignores it (no rebuild needed in demo mode).
-	connChanged := patch.DemoMode != nil ||
-		(patch.Engine != nil && (patch.Engine.BaseURL != nil || patch.Engine.APIKey != nil)) ||
-		(patch.Collection != nil && patch.Collection.SlotsIntervalMS != nil && !h.demoMode())
-	if connChanged && h.deps.ReloadCollector != nil {
-		h.deps.ReloadCollector()
-	}
-	note := ""
-	if hotAddr != "" {
-		note = "监听地址已热更新: http://" + hotAddr
-	} else if restart {
-		note = "监听端口/地址将在下次启动时生效"
-	}
-	if connChanged {
-		if note != "" {
-			note += ";"
-		}
-		note += "采集设置已生效"
-	}
-	WriteJSON(w, http.StatusOK, settingsPutResponse{Settings: settings, RestartRequired: restart, Note: note})
-}
-
-// rollbackListenConfig restores the pre-patch listen address after a failed
-// hot re-listen (「原配置保持有效」— the persisted config must keep describing
-// the listener that is still serving). The compensating
-// patch carries values that were valid moments ago, so validation cannot
-// fail; a persistence error here is logged, not surfaced (the response
-// already explains the re-listen failure).
-func (h *Handler) rollbackListenConfig(prev model.Settings) {
-	port, bind := prev.Network.Port, prev.Network.BindAddress
-	if _, _, err := h.deps.Cfg.ApplyPatch(model.SettingsPatch{
-		Network: &model.PatchNetwork{Port: &port, BindAddress: &bind},
-	}); err != nil {
-		log.Printf("回滚监听配置失败(新配置保留,重启后生效): %v", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Engine test (connectivity probe only, never an inference request)
-// ---------------------------------------------------------------------------
-
-// probeTimeout bounds each individual probe endpoint (§6: 3s each).
-const probeTimeout = 3 * time.Second
-
-// maxProbeBody caps how much of a probe response is read (1 MiB).
-const maxProbeBody = 1 << 20
-
-// probeEndpoints are the read-only GET probes, in order (§6). "health" is the
-// gate (ok/reachable); the remaining endpoints identify capabilities.
-var probeEndpoints = []struct{ name, path string }{
-	{"health", "/health"},
-	{"models", "/v1/models"},
-	{"metrics", "/metrics"},
-	{"slots", "/slots"},
-	{"status", "/v1/status"},
-	{"props", "/props"},
-}
-
-// capLabel maps capability names to the Chinese feature labels used in the
-// partial-capability message (§5: state which features are unavailable).
-var capLabel = map[string]string{
-	"models":  "模型列表",
-	"metrics": "实时指标",
-	"slots":   "推理槽位",
-	"status":  "服务状态",
-	"props":   "引擎参数",
-}
-
-// probeOutcome is the result of one probe.
-type probeOutcome struct {
-	name string
-	ok   bool   // 2xx + JSON + expected shape
-	kind string // "" when ok; else "net"|"timeout"|"auth"|"incompatible"|"http"
-	code int
-	body []byte // raw body when the response was 2xx (≤ maxProbeBody)
-}
-
-func (h *Handler) engineTest(w http.ResponseWriter, r *http.Request) {
-	var req engineTestRequest
-	if r.Body != nil && r.ContentLength != 0 {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			WriteError(w, http.StatusBadRequest, CodeBadRequest, "请求体不是合法 JSON")
-			return
-		}
-	}
-	baseURL := strings.TrimSpace(req.BaseURL)
-	if baseURL == "" {
-		baseURL = h.deps.Cfg.Get().Engine.BaseURL
-	}
-	if err := config.ValidateBaseURL(baseURL); err != nil {
-		WriteError(w, http.StatusBadRequest, CodeConfigInvalid, "base_url: "+err.Error())
-		return
-	}
-	if h.demoMode() {
-		h.engineTestDemo(w, r, baseURL)
-		return
-	}
-	h.engineTestReal(w, r, baseURL)
-}
-
-// engineTestDemo keeps the phase-1 behaviour for demo_mode=true (§6: demo
-// mode keeps existing behaviour — probe /health only, demo notice).
-func (h *Handler) engineTestDemo(w http.ResponseWriter, r *http.Request, baseURL string) {
-	result := model.TestResult{DemoMode: true}
-	target := strings.TrimRight(baseURL, "/") + "/health"
-	client := &http.Client{Timeout: probeTimeout}
-	httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, CodeConfigInvalid, "base_url 无效: "+err.Error())
-		return
-	}
-	resp, err := client.Do(httpReq)
-	if err != nil {
-		result.OK = false
-		result.Reachable = model.B(false)
-		result.Message = "无法连接该地址。当前为演示模式,监控数据并非来自该引擎。"
-		WriteJSON(w, http.StatusOK, result)
-		return
-	}
-	defer resp.Body.Close()
-	result.OK = resp.StatusCode == http.StatusOK
-	result.Reachable = model.B(true)
-	if resp.StatusCode == http.StatusOK {
-		result.Message = "引擎地址可达(/health 返回 ok)。当前为演示模式,监控数据并非来自该引擎。"
-		var body struct {
-			Status  string `json:"status"`
-			Model   string `json:"model"`
-			Version string `json:"version"`
-		}
-		if json.NewDecoder(resp.Body).Decode(&body) == nil {
-			result.Detail = &model.TestDetail{Status: body.Status, Model: body.Model, Version: body.Version}
-		}
-	} else {
-		result.Message = "引擎地址有响应(HTTP " + strconv.Itoa(resp.StatusCode) + ")。当前为演示模式。"
-	}
-	WriteJSON(w, http.StatusOK, result)
-}
-
-// engineTestReal runs the full probe sequence (§6). /health gates ok and
-// reachable; the other endpoints identify capabilities. Failures are
-// classified per contract §5: 网络不可达 / 超时 / 认证失败 / 接口不兼容.
-func (h *Handler) engineTestReal(w http.ResponseWriter, r *http.Request, baseURL string) {
-	baseURL = strings.TrimRight(baseURL, "/")
-	apiKey := strings.TrimSpace(h.deps.Cfg.APIKey())
-	client := &http.Client{Timeout: probeTimeout}
-
-	outcomes := make([]probeOutcome, 0, len(probeEndpoints))
-	byName := make(map[string]probeOutcome, len(probeEndpoints))
-	for _, ep := range probeEndpoints {
-		o := probeEngine(r.Context(), client, baseURL, ep.name, ep.path, apiKey)
-		outcomes = append(outcomes, o)
-		byName[o.name] = o
-	}
-
-	result := model.TestResult{DemoMode: false}
-	hl := byName["health"]
-
-	// --- health gate -------------------------------------------------------
-	switch hl.kind {
-	case "net":
-		result.OK, result.Reachable = false, model.B(false)
-		result.Message = "网络不可达:无法连接 " + baseURL + "。请检查引擎地址,并确认引擎已启动。"
-		WriteJSON(w, http.StatusOK, result)
-		return
-	case "timeout":
-		result.OK, result.Reachable = false, model.B(false)
-		result.Message = "超时:引擎未在 " + probeTimeout.String() + " 内响应。引擎可能正在加载模型,请稍后重试。"
-		WriteJSON(w, http.StatusOK, result)
-		return
-	case "incompatible":
-		result.OK, result.Reachable = false, model.B(true)
-		result.Message = "接口不兼容:" + baseURL + " 的 /health 响应不是 Basalt 监控接口的 JSON 结构。"
-		WriteJSON(w, http.StatusOK, result)
-		return
-	case "auth":
-		result.OK, result.Reachable = false, model.B(true)
-		result.Message = "认证失败:引擎拒绝了探测请求(401/403)。若引擎配置了 API Key,请在设置中核对。"
-		WriteJSON(w, http.StatusOK, result)
-		return
-	case "http":
-		result.OK, result.Reachable = false, model.B(true)
-		if hl.code == http.StatusServiceUnavailable {
-			result.Message = "服务尚未就绪(HTTP 503):引擎可能正在加载模型,请稍后重试。"
-		} else {
-			result.Message = "引擎有响应(HTTP " + strconv.Itoa(hl.code) + "),但 /health 未返回 status=ok。"
-		}
-		WriteJSON(w, http.StatusOK, result)
-		return
-	}
-	// /health ok → ok=true, reachable=true (§6).
-	result.OK = true
-	result.Reachable = model.B(true)
-
-	// --- capabilities ------------------------------------------------------
-	detail := &model.TestDetail{Status: "ok", Capabilities: []string{"health"}}
-	var missing []string
-	authFailed := false
-	for _, o := range outcomes[1:] { // everything after health
-		if o.ok {
-			detail.Capabilities = append(detail.Capabilities, o.name)
-			continue
-		}
-		if o.kind == "auth" {
-			authFailed = true
-			continue
-		}
-		if label, known := capLabel[o.name]; known {
-			missing = append(missing, label)
-		}
-	}
-
-	// --- detail fields -----------------------------------------------------
-	if hb := probeJSONObject(hl.body); hb != nil {
-		if s, _ := hb["model"].(string); s != "" {
-			detail.Model = s
-		}
-		if v, _ := hb["version"].(string); v != "" {
-			detail.Version = v
-		}
-	}
-	if detail.Model == "" {
-		if mo := byName["models"]; mo.ok {
-			detail.Model = firstModelID(mo.body)
-		}
-	}
-	// §9.7 version priority: /props basalt.version → /metrics engine.version
-	// → engine.lapilli.
-	if p := byName["props"]; p.ok {
-		if v := nestedString(p.body, "basalt", "version"); v != "" {
-			detail.Version = v
-		}
-	}
-	if detail.Version == "" {
-		if me := byName["metrics"]; me.ok {
-			detail.Version = firstNonEmpty(
-				nestedString(me.body, "engine", "version"),
-				nestedString(me.body, "engine", "lapilli"),
-			)
-		}
-	}
-
-	// --- message (§5/§6) ---------------------------------------------------
-	parts := []string{"连接成功 · Basalt"}
-	if detail.Model != "" {
-		parts = append(parts, detail.Model)
-	}
-	switch {
-	case authFailed:
-		parts = append(parts, "认证失败:部分接口返回 401/403,请在设置中核对 API Key")
-	case len(missing) == 0:
-		parts = append(parts, "已识别实时指标和推理槽位")
-	default:
-		parts = append(parts, "部分功能不可用:"+strings.Join(missing, "、"))
-	}
-	result.Message = strings.Join(parts, " · ")
-	result.Detail = detail
-	WriteJSON(w, http.StatusOK, result)
-}
-
-// probeEngine issues one read-only GET probe and classifies the outcome.
-func probeEngine(ctx context.Context, client *http.Client, baseURL, name, path, apiKey string) probeOutcome {
-	o := probeOutcome{name: name}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
-	if err != nil {
-		o.kind = "net"
-		return o
-	}
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		o.kind = classifyProbeError(err)
-		return o
-	}
-	defer resp.Body.Close()
-	o.code = resp.StatusCode
-
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		o.kind = "auth"
-		return o
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		o.kind = "http"
-		return o
-	}
-	// 2xx: require JSON, then verify the endpoint's expected shape.
-	if ct := resp.Header.Get("Content-Type"); ct != "" && !strings.Contains(ct, "application/json") {
-		o.kind = "incompatible"
-		return o
-	}
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProbeBody))
-	if readErr != nil {
-		o.kind = "net"
-		return o
-	}
-	o.body = body
-	if !json.Valid(body) {
-		o.kind = "incompatible"
-		return o
-	}
-	if name == "health" {
-		// Shape ok iff it carries a status string; ok requires status=="ok".
-		var hb struct {
-			Status string `json:"status"`
-		}
-		if json.Unmarshal(body, &hb) != nil || hb.Status == "" {
-			o.kind = "incompatible"
-			return o
-		}
-		o.ok = hb.Status == "ok"
-		if !o.ok {
-			o.kind = "http" // 2xx but status != ok
-		}
-		return o
-	}
-	o.ok = probeShapeOK(name, body)
-	if !o.ok {
-		o.kind = "incompatible"
-	}
-	return o
-}
-
-// probeShapeOK checks the per-endpoint JSON shape (§6 capability detection).
-func probeShapeOK(name string, body []byte) bool {
-	switch name {
-	case "models":
-		var m map[string]json.RawMessage
-		if json.Unmarshal(body, &m) != nil {
-			return false
-		}
-		if m["data"] != nil {
-			var data []json.RawMessage
-			return json.Unmarshal(m["data"], &data) == nil
-		}
-		if m["models"] != nil {
-			var models []json.RawMessage
-			return json.Unmarshal(m["models"], &models) == nil
-		}
-		return false
-	case "metrics":
-		// Expect the Basalt metrics document: an "engine" section plus
-		// either "totals" or "live".
-		var m map[string]json.RawMessage
-		if json.Unmarshal(body, &m) != nil {
-			return false
-		}
-		_, hasEngine := m["engine"]
-		_, hasTotals := m["totals"]
-		_, hasLive := m["live"]
-		return hasEngine && (hasTotals || hasLive)
-	case "slots":
-		var arr []json.RawMessage
-		if json.Unmarshal(body, &arr) == nil {
-			return true
-		}
-		var m map[string]json.RawMessage
-		if json.Unmarshal(body, &m) == nil && m["slots"] != nil {
-			var inner []json.RawMessage
-			return json.Unmarshal(m["slots"], &inner) == nil
-		}
-		return false
-	case "status", "props":
-		var m map[string]json.RawMessage
-		return json.Unmarshal(body, &m) == nil
-	}
-	return false
-}
-
-// classifyProbeError maps a transport error onto a probe failure kind.
-func classifyProbeError(err error) string {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		err = urlErr.Err
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return "timeout"
-	}
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return "timeout"
-	}
-	return "net"
-}
-
-// probeJSONObject decodes a probe body as a JSON object (nil when impossible).
-func probeJSONObject(body []byte) map[string]any {
-	var m map[string]any
-	if json.Unmarshal(body, &m) != nil {
-		return nil
-	}
-	return m
-}
-
-// nestedString walks map→map by key chain and returns the string at the leaf.
-func nestedString(body []byte, keys ...string) string {
-	m := probeJSONObject(body)
-	if m == nil {
-		return ""
-	}
-	var cur any = m
-	for _, k := range keys {
-		cm, ok := cur.(map[string]any)
-		if !ok {
-			return ""
-		}
-		cur = cm[k]
-	}
-	s, _ := cur.(string)
-	return s
-}
-
-// firstModelID extracts the first model id from a /v1/models body
-// ({"data":[{"id":...}]} or {"models":[{"id":...}]}).
-func firstModelID(body []byte) string {
-	var m map[string]any
-	if json.Unmarshal(body, &m) != nil {
-		return ""
-	}
-	for _, key := range []string{"data", "models"} {
-		arr, ok := m[key].([]any)
-		if !ok || len(arr) == 0 {
-			continue
-		}
-		if first, ok := arr[0].(map[string]any); ok {
-			if id, _ := first["id"].(string); id != "" {
-				return id
-			}
-		}
-	}
-	return ""
-}
-
-// firstNonEmpty returns the first non-empty string.
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 // ---------------------------------------------------------------------------

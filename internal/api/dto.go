@@ -260,6 +260,60 @@ type UsageNotifier interface {
 	NotifyUsageUpdated(UsageUpdateFields) int64
 }
 
+// RevisionProvider 是 UsageNotifier 的可选扩展（v1.0.6 §2 同 revision 契约）：
+// 当前已发布的最大 revision。overview 的已提交快照命中判定依赖它——
+// internal/usageevent.Notifier 实现；测试桩可不实现（handler 按 0 处理，
+// 快照恒走权威重建路径）。
+type RevisionProvider interface {
+	CurrentRevision() int64
+}
+
+// ---------------------------------------------------------------------------
+// status 拆分（v1.0.6 契约 §3）：/usage/status 公开脱敏面 + /usage/diagnostics
+// loopback-only 面。公开面不含绝对路径/schema/通道内部/引擎内部。
+// ---------------------------------------------------------------------------
+
+// UsageStatusPublicResponse 是 GET /api/v1/usage/status 的响应体
+// （v1.0.6 契约 §3 公开脱敏面：所有调用方可读，远程不再 403）。
+type UsageStatusPublicResponse struct {
+	DemoMode bool `json:"demo_mode"`
+	// Completeness 受监控时段（first_recorded→今日）总体完整性：
+	// complete | partial | estimated_time | empty | unknown。
+	Completeness string `json:"completeness"`
+	// FirstRecordedAt 统计开始时间（unix ms；0 = 暂无记录）。
+	// 与 overview.usage_started_at 同值（优先复用 overview 字段）。
+	FirstRecordedAt int64                    `json:"first_recorded_at"`
+	Retention       model.UsageRetentionInfo `json:"retention"`
+	// TodayGaps 今日缺口明细（与 overview.today_gaps 同源同形状；无缺口=空数组）。
+	TodayGaps []model.UsageGap `json:"today_gaps"`
+	// RecentGaps 最近 50 条缺口明细（兼容字段：UsageDailyTable 现行消费）。
+	RecentGaps []model.UsageGap `json:"recent_gaps"`
+	// DailyGaps 按日缺口汇总（first_recorded→今日；仅 gap_count>0 或
+	// completeness≠complete 的日子；供每日表缺口标记，前端按 date 匹配）。
+	DailyGaps []DailyGapSummary `json:"daily_gaps"`
+	// Counts 计数类（公开安全：不含路径/schema/内部标识）。
+	Counts UsageCounts `json:"counts"`
+	// Collector 采集器公开子集（engine_url/last_error 等内部字段在 diagnostics）。
+	Collector model.CollectorStatusInfo `json:"collector"`
+}
+
+// DailyGapSummary 是一个有缺口的统计日的缺口汇总（/usage/status daily_gaps）。
+type DailyGapSummary struct {
+	Date         string `json:"date"`
+	GapCount     int64  `json:"gap_count"`
+	Completeness string `json:"completeness"`
+}
+
+// UsageCounts 是公开计数面（/usage/status counts）。
+type UsageCounts struct {
+	// RequestsConfirmed 通道A确认请求数 = Σdaily_usage.requests（快：PK 范围扫描）。
+	RequestsConfirmed int64 `json:"requests_confirmed"`
+	// DailyRows daily_usage 行数（= 有聚合记录的统计日数）。
+	DailyRows int64 `json:"daily_rows"`
+	// GapsRecorded usage_gaps 行数（小表 COUNT）。
+	GapsRecorded int64 `json:"gaps_recorded"`
+}
+
 // cleanupPreviewResponse 是 GET /api/v1/usage/cleanup/preview 的响应体
 // （契约 §3，字段逐一对应）。
 type cleanupPreviewResponse struct {

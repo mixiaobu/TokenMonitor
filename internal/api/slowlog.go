@@ -68,6 +68,9 @@ const (
 	SlowPhaseDBFirstRecord  = "db.first_recorded"
 	SlowPhaseDBGapsForDay   = "db.gaps_for_day"
 	SlowPhaseDBCompleteness = "db.completeness_range"
+	// SlowPhaseSnapshotHit 是 overview 已提交快照命中（v1.0.6 §2）：
+	// 命中时 DB 阶段全部缺席（纯内存），以本阶段标记命中事实。
+	SlowPhaseSnapshotHit = "snapshot_hit"
 )
 
 // SlowLogEntry 是一条阶段计时记录（隐私安全：见文件头）。
@@ -97,6 +100,18 @@ type SlowLogRecorder struct {
 // NewSlowLogRecorder 创建空 recorder（app 层接线一次）。
 func NewSlowLogRecorder() *SlowLogRecorder { return &SlowLogRecorder{} }
 
+// Reset 清空环形缓冲（测试分段测量用；生产路径不调用——slowlog 是
+// 持续滚动的诊断面，不做周期清空）。
+func (r *SlowLogRecorder) Reset() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.head = 0
+	r.count = 0
+	r.mu.Unlock()
+}
+
 // Record 追加一条阶段计时。d 为耗时，rows 为受影响行数（0 = 不适用）。
 func (r *SlowLogRecorder) Record(scope, phase string, d time.Duration, rows int64) {
 	if r == nil {
@@ -116,6 +131,34 @@ func (r *SlowLogRecorder) Record(scope, phase string, d time.Duration, rows int6
 		r.count++
 	}
 	r.mu.Unlock()
+}
+
+// SlowScopeStorage 是存储操作级诊断的 scope（契约 §1：诊断阶段命名由存储
+// 层定、slowlog 消费）。scope 固定 "storage"——DB 不感知请求 scope，
+// 总耗时由各端点的 db.<name> 条目承载（带 scope），分段经 at_ms 关联。
+const SlowScopeStorage = "storage"
+
+// StorageDiagnostics 返回 storage 操作级分段计时的 slowlog 消费钩子
+// （契约 §1；经 storage.DB.SetDiagnostics 注册，app 层接线）：每个被
+// instrumented 的操作产生至多三条记录——<op>_connwait（单请求精确池等待，
+// ≥ slowLogWaitThreshold 才记录，与 <phase>_poolwait 同阈值口径）/
+// <op>_exec（语句执行）/ <op>_scan（行扫描，携带行数）。未 instrumented
+// 的操作不产生记录（不伪造 0 值）。
+func (r *SlowLogRecorder) StorageDiagnostics() storage.DiagnosticsFunc {
+	return func(t storage.StorageOpTiming) {
+		if r == nil {
+			return
+		}
+		if t.ConnWait >= slowLogWaitThreshold {
+			r.Record(SlowScopeStorage, t.Op+"_connwait", t.ConnWait, 0)
+		}
+		if t.StmtExec > 0 {
+			r.Record(SlowScopeStorage, t.Op+"_exec", t.StmtExec, 0)
+		}
+		if t.RowsScan > 0 || t.Rows > 0 {
+			r.Record(SlowScopeStorage, t.Op+"_scan", t.RowsScan, t.Rows)
+		}
+	}
 }
 
 // Entries 返回环形缓冲内的记录（时间升序，最旧在前；有界）。

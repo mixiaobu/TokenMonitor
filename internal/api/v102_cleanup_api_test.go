@@ -416,8 +416,10 @@ func TestCleanupAPISnapshotSourcesReflectCleanedState(t *testing.T) {
 	if st["completeness"] != "empty" {
 		t.Errorf("status.completeness = %v, want empty", st["completeness"])
 	}
-	if st["reconciliation"] != nil {
-		t.Errorf("status.reconciliation 应为 null（无首条记录）: %v", st["reconciliation"])
+	// reconciliation 在 diagnostics（v1.0.6 §3 拆分）：无首条记录 → null。
+	dg := env.get(t, "/api/v1/usage/diagnostics")
+	if dg["reconciliation"] != nil {
+		t.Errorf("diagnostics.reconciliation 应为 null（无首条记录）: %v", dg["reconciliation"])
 	}
 	if gaps := st["recent_gaps"].([]any); len(gaps) != 0 {
 		t.Errorf("status.recent_gaps 应为空: %v", gaps)

@@ -194,26 +194,35 @@ func TestUsageRequestsRecordedConfirmable(t *testing.T) {
 	})
 }
 
-// TestUsageStatusPhase35 checks §七 status additions: channel_a/channel_b
-// blocks always present, completeness vocabulary, reconciliation for the
-// monitored span (aligned seeded data → coverage ≈ 1.0, never fabricated).
+// TestUsageStatusPhase35 checks §七 status additions under the v1.0.6 §3
+// split: completeness vocabulary on the PUBLIC status face; channel_a/
+// channel_b blocks + reconciliation for the monitored span (aligned seeded
+// data → coverage ≈ 1.0, never fabricated) on the loopback DIAGNOSTICS face.
 func TestUsageStatusPhase35(t *testing.T) {
 	env := newTestEnv(t)
+	// 公开面：completeness 词表。
 	w := env.do(t, http.MethodGet, "/api/v1/usage/status", "127.0.0.1:1", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("status → %d (%s)", w.Code, w.Body.String())
 	}
 	m := keysOf(t, w.Body.Bytes())
-	hasKeys(t, m, "channel_a", "channel_b", "completeness", "reconciliation")
+	hasKeys(t, m, "completeness", "daily_gaps", "counts")
 	comp, _ := m["completeness"].(string)
 	switch comp {
 	case "complete", "partial", "estimated_time", "empty", "unknown":
 	default:
 		t.Errorf("completeness = %q, want §二 vocabulary member", comp)
 	}
-	rec, ok := m["reconciliation"].(map[string]any)
+	// 诊断面：通道块 + 对账覆盖率。
+	dw := env.do(t, http.MethodGet, "/api/v1/usage/diagnostics", "127.0.0.1:1", "")
+	if dw.Code != http.StatusOK {
+		t.Fatalf("diagnostics → %d (%s)", dw.Code, dw.Body.String())
+	}
+	dm := keysOf(t, dw.Body.Bytes())
+	hasKeys(t, dm, "channel_a", "channel_b", "completeness", "reconciliation")
+	rec, ok := dm["reconciliation"].(map[string]any)
 	if !ok {
-		t.Fatalf("reconciliation = %T, want object (seeded mock has first_recorded_at)", m["reconciliation"])
+		t.Fatalf("reconciliation = %T, want object (seeded mock has first_recorded_at)", dm["reconciliation"])
 	}
 	hasKeys(t, rec, "aligned", "channel_a_requests", "channel_b_requests", "requests_coverage")
 	aligned, _ := rec["aligned"].(bool)
@@ -225,9 +234,9 @@ func TestUsageStatusPhase35(t *testing.T) {
 	}
 	// channel blocks: struct values, always serialized.
 	for _, k := range []string{"channel_a", "channel_b"} {
-		blk, ok := m[k].(map[string]any)
+		blk, ok := dm[k].(map[string]any)
 		if !ok {
-			t.Fatalf("%s = %T, want object", k, m[k])
+			t.Fatalf("%s = %T, want object", k, dm[k])
 		}
 		if _, ok := blk["enabled"].(bool); !ok {
 			t.Errorf("%s.enabled missing/non-bool: %v", k, blk["enabled"])

@@ -377,23 +377,31 @@ func TestPhase5LANAccessMatrix(t *testing.T) {
 	}
 }
 
-// TestLANUsageStatusGated 契约 R3 §6(发布默认):usage/status 携带数据库
-// 内部信息(路径/schema/通道),与 /api/v1/debug/* 同做 loopback 门禁——
-// 回环 200,远程 403 forbidden_remote。远程 UI 唯一消费方(用量页缺口
-// 明细)按占位降级,图表来自 summary/trend 不受影响。
+// TestLANUsageStatusGated status 拆分(v1.0.6 契约 §3):usage/status 公开
+// 脱敏面(完整性/按日缺口/保留天数/计数)——回环与 LAN 均 200;
+// usage/diagnostics 内部面(路径/schema/通道/引擎/对账)——回环 200,
+// 远程 403 forbidden_remote(与 /api/v1/debug/* 同门禁)。
 func TestLANUsageStatusGated(t *testing.T) {
 	e := newRelistenEnv(t)
-	w := e.do(t, http.MethodGet, "/api/v1/usage/status", loopback, "")
-	if w.Code != http.StatusOK {
-		t.Errorf("loopback GET usage/status → %d (%s)", w.Code, w.Body.String())
+	// 公开面:回环与 LAN 均 200。
+	for _, addr := range []string{loopback, lanAddr} {
+		w := e.do(t, http.MethodGet, "/api/v1/usage/status", addr, "")
+		if w.Code != http.StatusOK {
+			t.Errorf("GET usage/status (%s) → %d (%s)", addr, w.Code, w.Body.String())
+		}
 	}
-	w = e.do(t, http.MethodGet, "/api/v1/usage/status", lanAddr, "")
+	// 诊断面:回环 200,远程 403。
+	w := e.do(t, http.MethodGet, "/api/v1/usage/diagnostics", loopback, "")
+	if w.Code != http.StatusOK {
+		t.Errorf("loopback GET usage/diagnostics → %d (%s)", w.Code, w.Body.String())
+	}
+	w = e.do(t, http.MethodGet, "/api/v1/usage/diagnostics", lanAddr, "")
 	if w.Code != http.StatusForbidden {
-		t.Fatalf("LAN GET usage/status → %d, want 403", w.Code)
+		t.Fatalf("LAN GET usage/diagnostics → %d, want 403", w.Code)
 	}
 	errObj := keysOf(t, w.Body.Bytes())["error"].(map[string]any)
 	if errObj["code"] != CodeForbiddenRemote {
-		t.Errorf("LAN usage/status code = %v, want %q", errObj["code"], CodeForbiddenRemote)
+		t.Errorf("LAN usage/diagnostics code = %v, want %q", errObj["code"], CodeForbiddenRemote)
 	}
 }
 
@@ -493,8 +501,9 @@ func TestPhase5NoLocalPathsInErrors(t *testing.T) {
 	bad("409 port-in-use", w.Body.String())
 	w = e.do(t, http.MethodGet, "/api/v1/nope", loopback, "")
 	bad("404 unknown api", w.Body.String())
-	// usage/status DOES expose data_dir/monitor_db/mock_db by contract —
-	// those are designed fields, not error leaks; everything else stays clean.
+	// usage/diagnostics DOES expose data_dir/monitor_db/mock_db by contract
+	// (v1.0.6 §3, loopback-only) — those are designed fields, not error leaks;
+	// everything else stays clean. 公开面(usage/status 等)不含路径字段。
 }
 
 // ---------------------------------------------------------------------------

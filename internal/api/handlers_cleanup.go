@@ -95,6 +95,12 @@ func (h *Handler) usageCleanup(w http.ResponseWriter, r *http.Request) {
 	if h.deps.UsageNotifier != nil {
 		revision = h.deps.UsageNotifier.NotifyUsageUpdated(h.cleanupUpdateFields(req.Type, res))
 	}
+	// 已提交统计快照作废（v1.0.6 §2 失效触发点：清理）：删除改动
+	// first_recorded/缺口汇总/聚合行——发布点采纳的 today 之外不得残留
+	// 旧快照；overview 下次请求惰性重建。
+	if h.deps.TodayCache != nil {
+		h.deps.TodayCache.Invalidate()
+	}
 	WriteJSON(w, http.StatusOK, cleanupResultResponse{
 		OK:              true,
 		Deleted:         res.Deleted,
