@@ -103,7 +103,7 @@ func Default() model.Settings {
 			DataDir: DataDir(),
 		},
 	}
-	RefreshNetwork(&s, "")
+	RefreshNetwork(&s)
 	return s
 }
 
@@ -186,7 +186,7 @@ func (s *Store) Load() (model.Settings, error) {
 		return model.Settings{}, fmt.Errorf("读取配置文件失败: %w", err)
 	}
 
-	RefreshNetwork(&s.set, s.apiKey)
+	RefreshNetwork(&s.set)
 	return s.masked(), nil
 }
 
@@ -198,7 +198,7 @@ func (s *Store) Reset() model.Settings {
 	s.set = Default()
 	s.set.About.DataDir = s.dir
 	s.apiKey = ""
-	RefreshNetwork(&s.set, "")
+	RefreshNetwork(&s.set)
 	return s.masked()
 }
 
@@ -259,9 +259,8 @@ func (s *Store) Get() model.Settings {
 func (s *Store) GetWithNetwork() model.Settings {
 	s.mu.RLock()
 	out := s.masked()
-	key := s.apiKey // copy under the lock: applyPatchExLocked writes s.apiKey
-	s.mu.RUnlock()  // unlocked, and a lock-free read here raced the PUT path
-	RefreshNetwork(&out, key)
+	s.mu.RUnlock() // unlocked, and a lock-free read here raced the PUT path
+	RefreshNetwork(&out)
 	return out
 }
 
@@ -451,9 +450,8 @@ func (s *Store) ApplyPatchEx(p model.SettingsPatch) (model.Settings, PatchEffect
 	// (2) Unlocked enumeration: copy out, release, enumerate.
 	s.mu.RLock()
 	out := s.masked()
-	key := s.apiKey
 	s.mu.RUnlock()
-	RefreshNetwork(&out, key)
+	RefreshNetwork(&out)
 	// (3) Write the computed fields back under a short lock (no I/O here).
 	s.mu.Lock()
 	s.set.Network = out.Network
@@ -462,11 +460,12 @@ func (s *Store) ApplyPatchEx(p model.SettingsPatch) (model.Settings, PatchEffect
 }
 
 // ApplyPatch validates and persists a settings patch (contract §1
-// PUT /api/v1/settings). It returns the updated settings (masked) and
-// whether a restart is required. Deprecated in favour of ApplyPatchEx, which
-// additionally classifies hot-reload effects; the restart flag here keeps the
-// historical semantics: RestartRequired || RListen (a listen-address change
-// used to require a restart before hot re-listen existed).
+// PUT /api/v1/settings; the production entry used by the API putSettings
+// handler). It returns the updated settings (masked) and a restart flag with
+// the historical semantics: RestartRequired || RListen (a listen-address
+// change used to require a restart before hot re-listen existed).
+// ApplyPatchEx is the full-fidelity variant that also classifies hot-reload
+// effects (PatchEffect) for callers that act on RListen/Rebuild/NetEnum.
 func (s *Store) ApplyPatch(p model.SettingsPatch) (model.Settings, bool, error) {
 	out, eff, err := s.ApplyPatchEx(p)
 	if err != nil {
@@ -905,8 +904,8 @@ func PickRecommended(addrs []model.NetAddress, routeIP string) *model.NetAddress
 }
 
 // RefreshNetwork recomputes local_urls / lan_urls / interfaces / addresses /
-// recommended for s. bindHint is the currently configured bind address.
-func RefreshNetwork(s *model.Settings, _ string) {
+// recommended for s from its current port/bind/lan settings.
+func RefreshNetwork(s *model.Settings) {
 	ifaces := EnumInterfaces()
 	s.Network.Interfaces = ifaces
 
