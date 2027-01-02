@@ -318,6 +318,69 @@ func TestTrendUnifiedDayGranularity(t *testing.T) {
 	}
 }
 
+// TestTrendUnifiedLazyRequestLogLoad 钉住 v1.0.6 惰性 request_log 加载（B 审计）：
+// 持久行全覆盖时趋势零 request_log 读取（语句数 = 覆盖边界 1 + 权威日 1 +
+// 存储行 1 = 3）；存在兜底桶时按连续段读取（删日行后：9:00 仍有 hourly 行
+// 走规则①，其余 23 个覆盖内桶分 [0..8] 与 [10..23] 两个连续段 → +2 = 5）。
+func TestTrendUnifiedLazyRequestLogLoad(t *testing.T) {
+	db := openTestDB(t)
+	day := tuAt(0, 0, 0)
+	tuRegister(t, db, day)
+
+	// 通道A：首观测 + 一轮增量 → daily 行 + 9:00 hourly 行（权威日）。
+	tuApply(t, db, day, ChannelATotals{Requests: 10, Prompt: 1000, Cached: 400, Written: 200})
+	tuApply(t, db, tuAt(0, 9, 5), ChannelATotals{Requests: 12, Prompt: 1400, Cached: 500, Written: 300})
+
+	// 通道B：14:00 明细行（被读取时会体现在语句计数与桶值上）。
+	rows := []RequestLogRow{{
+		ID: "lz1", EngineInstanceID: "inst-tu", Model: "m", StartedAt: tuAt(0, 14, 0).UnixMilli(),
+		Status: "completed", InputTokens: 300, OutputTokens: 120, CachedTokens: 60, TotalTokens: 420, DurationMs: 1000,
+	}}
+	if _, err := db.UpsertRequestLog(rows); err != nil {
+		t.Fatalf("UpsertRequestLog: %v", err)
+	}
+
+	from, to, err := dayRangeMS("2026-12-20")
+	if err != nil {
+		t.Fatalf("dayRangeMS: %v", err)
+	}
+
+	// ① 健康：权威日全覆盖 → 零 request_log 读取。
+	db.ResetQueryCount()
+	pts, err := db.TrendBucketsUnified(from, to, "hour")
+	if err != nil {
+		t.Fatalf("TrendBucketsUnified: %v", err)
+	}
+	if n := db.QueryCount(); n != 3 {
+		t.Errorf("健康趋势语句数 = %d, want 3（覆盖边界1+权威日1+存储行1；request_log 零读取）", n)
+	}
+	// 值仍为通道A质量：14:00 = 权威日空桶 0（B 行未被读取）。
+	if p14 := tuFind(pts, tuAt(0, 14, 0).UnixMilli()); p14 == nil || p14.Requests != 0 || p14.TotalTokens != 0 {
+		t.Errorf("14:00 桶 = %+v, want 权威日空桶 0（B 行未读）", p14)
+	}
+
+	// ② 兜底：删 daily 行（通道A不再覆盖该日）→ 覆盖内桶除 9:00（hourly 行
+	// 仍权威）外均为规则③ → 两个连续段各一次查询（3+2=5），值为 B 质量。
+	if _, err := db.db.Exec(`DELETE FROM daily_usage WHERE date = '2026-12-20'`); err != nil {
+		t.Fatalf("delete daily: %v", err)
+	}
+	db.ResetQueryCount()
+	pts2, err := db.TrendBucketsUnified(from, to, "hour")
+	if err != nil {
+		t.Fatalf("TrendBucketsUnified(fallback): %v", err)
+	}
+	if n := db.QueryCount(); n != 5 {
+		t.Errorf("兜底趋势语句数 = %d, want 5（存储3 + 连续段2：[0..8] 与 [10..23]）", n)
+	}
+	if p14 := tuFind(pts2, tuAt(0, 14, 0).UnixMilli()); p14 == nil || p14.Requests != 1 || p14.TotalTokens != 420 {
+		t.Errorf("14:00 桶（兜底）= %+v, want B 行质量 (req1 total420)", p14)
+	}
+	// 9:00 桶：hourly 行仍在 → 规则① 优先于兜底（通道A质量 req2）。
+	if p9 := tuFind(pts2, tuAt(0, 9, 0).UnixMilli()); p9 == nil || p9.Requests != 2 || p9.InputTokens != 400 {
+		t.Errorf("9:00 桶（兜底）= %+v, want 通道A质量 (req2 in400，hourly 行仍权威)", p9)
+	}
+}
+
 // TestTrendUnifiedPreCoverageDayOmitted 钉住「覆盖边界前的日（无日行）省略」：
 // 边界在第 1 天中午，第 0 天有 B 行但无日行 → 第 0 天桶省略（回填日不作真实柱）。
 func TestTrendUnifiedPreCoverageDayOmitted(t *testing.T) {

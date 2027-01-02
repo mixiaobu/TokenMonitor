@@ -368,14 +368,14 @@ func TestChannelAFirstObservationAndReplay(t *testing.T) {
 		t.Errorf("baseline = %+v, want the first sample totals", cp)
 	}
 	// Channel B's anchor must survive the baseline write.
-	if err := db.UpsertCheckpoint(Checkpoint{
+	if err := db.SetCheckpoint(Checkpoint{
 		InstanceID: "inst-1", LastRequestIDSeq: 7,
 		TotalsRequestsAtCheckpoint: 100, TotalsPromptAtCheckpoint: 1000,
 		TotalsCachedAtCheckpoint: 400, TotalsWrittenAtCheckpoint: 200,
 		TotalsPromptMSAtCheckpoint: 5000, TotalsDecodeMSAtCheckpoint: 3000,
 		UpdatedAt: at1,
 	}); err != nil {
-		t.Fatalf("UpsertCheckpoint: %v", err)
+		t.Fatalf("SetCheckpoint: %v", err)
 	}
 
 	// Second sample: applied exactly once.

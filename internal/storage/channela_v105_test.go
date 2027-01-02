@@ -393,7 +393,7 @@ func TestV105StaleDuringCleanup(t *testing.T) {
 		t.Fatalf("基线: %v", err)
 	}
 	// 引擎继续走到 150（尚未采样），11:00 执行 type=all 清理重基。
-	if err := db.UpsertCheckpoint(Checkpoint{
+	if err := db.SetCheckpoint(Checkpoint{
 		InstanceID:                 "inst-1",
 		TotalsRequestsAtCheckpoint: 150,
 		TotalsPromptAtCheckpoint:   1500,

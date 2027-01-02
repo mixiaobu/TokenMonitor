@@ -8,10 +8,14 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,39 +26,97 @@ import (
 
 // DB wraps a SQLite database file.
 type DB struct {
-	db   *sql.DB
+	// db 是写池：MaxOpenConns(1)，SQLite 单写约束下唯一写连接。所有
+	// Exec/事务/批量写经此池；包内历史代码引用的 d.db 即写池句柄。
+	db *sql.DB
+	// rd 是读池：MaxOpenConns(defaultReadPoolSize)，连接级 query_only，
+	// 走 WAL 快照读——采集写入不再阻塞并发读取（v1.0.6 契约 §1 双池）。
+	rd   *sql.DB
 	path string
 	// queryCount 统计本库执行的 SQL 语句次数（QueryCount/ResetQueryCount，
 	// 供 E2E 基准度量；原子计数，未读取时近零开销）。
 	queryCount *atomic.Int64
+	// diag 操作级诊断钩子（默认 nil = 关闭；见 diagnostics.go）。
+	diag atomic.Pointer[DiagnosticsFunc]
+	// cleanupMu 清理互斥：retention 清理与手动清理（CleanupUsage）共享，
+	// 重复触发串行化（契约 §1 批量清理「重复任务互斥」）。
+	cleanupMu sync.Mutex
 }
+
+// 连接池与 PRAGMA 常量（v1.0.6 契约 §1）。
+const (
+	// defaultReadPoolSize 读池默认连接数。1M 行自测（v106_bench_test.go）：
+	// 2/4/8 读连接下并发读延迟差异在噪声范围内，4 为契约默认值且留足
+	// overview/summary/trend 串行多段查询的并发余量。
+	defaultReadPoolSize = 4
+	// busyTimeoutMS 写锁等待上限（沿用 v1.0.5 值；连接级生效）。
+	busyTimeoutMS = 5000
+	// synchronousMode 持久性裁定（v1.0.6 契约 §1，实测 v106_bench_test.go
+	// TestSynchronousModeComparison，三次复现稳定）：WAL 下 500 次单行提交
+	// 事务 FULL≈1.58s vs NORMAL≈0.24s，NORMAL 收益 ~85%（远超 5% 阈值）
+	// → 选 NORMAL。
+	// 掉电窗口（契约要求注明）：NORMAL 下提交不立即 fsync WAL（仅 checkpoint
+	// 时同步）——进程崩溃不丢数据（OS 页缓存仍在），仅操作系统/主机掉电会丢
+	// 最后若干次提交的 WAL 帧。监控应用可接受：丢失的是最近数秒采集增量，
+	// 引擎累计 totals 基线在重连后自愈（通道A 差值语义），不产生统计漂移。
+	synchronousMode = "NORMAL"
+)
 
 // Open opens (creating if needed) the SQLite database at path and ensures the
 // schema exists.
 func Open(path string) (*DB, error) {
+	return openDB(path, defaultReadPoolSize, nil)
+}
+
+// openDB 是 Open 的内部实现：readConns 控制读池大小（测试用不同读池规模
+// 做基线对比），commitHook 为提交失败注入钩子（测试用，生产 nil）。
+func openDB(path string, readConns int, commitHook *commitHook) (*DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("创建数据库目录失败: %w", err)
 	}
 	var counter atomic.Int64
-	db := sql.OpenDB(&countingConnector{dsn: path, counter: &counter})
-	// Pure-Go driver: one writer at a time keeps things simple and safe.
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(0)
+	// 连接级 PRAGMA 逐连接生效（池级 Exec 只能配置到一条连接）：
+	// busy_timeout/foreign_keys/synchronous 双池同配；读池另加 query_only
+	// （写语句在读连接上直接报错，把路由错误挡在数据库层）。
+	// 选型依据（契约 §1「核实 modernc DSN _pragma 能力；不可行则自包 driver
+	// 在 Connect 时应用——记录选型依据」）：modernc v1.64.0 已核实支持 DSN
+	// _pragma 多值与 _query_only/_busy_timeout/_synchronous/_foreign_keys 简写
+	// （Connect 时逐连接执行）；本库选 Connect 时程序化应用而非 DSN 拼接——
+	// countingConnector 本就包装每条连接（语句计数），同一处完成 PRAGMA 避免
+	// Windows 路径转 file: URI 的编码边界，且注入钩子/计数/pragma 单一代码路径。
+	basePragmas := []string{
+		`PRAGMA busy_timeout=` + strconv.Itoa(busyTimeoutMS),
+		`PRAGMA foreign_keys=ON`,
+		`PRAGMA synchronous=` + synchronousMode,
+	}
+	writerPragmas := append([]string(nil), basePragmas...)
+	readerPragmas := append(append([]string(nil), basePragmas...), `PRAGMA query_only=ON`)
 
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
-		db.Close()
+	// 写池：Pure-Go driver 单写连接（SQLite 写锁天然单写者）。
+	writer := sql.OpenDB(&countingConnector{dsn: path, counter: &counter, pragmas: writerPragmas, commitHook: commitHook})
+	writer.SetMaxOpenConns(1)
+	writer.SetMaxIdleConns(1)
+	writer.SetConnMaxLifetime(0)
+
+	// 读池：WAL 快照读，多连接并发不互斥。
+	reader := sql.OpenDB(&countingConnector{dsn: path, counter: &counter, pragmas: readerPragmas})
+	reader.SetMaxOpenConns(readConns)
+	reader.SetMaxIdleConns(readConns)
+	reader.SetConnMaxLifetime(0)
+
+	// journal_mode=WAL 是文件级持久设置：Open 时设置一次，后续所有连接
+	// （含未来新开的读连接）自动继承，无需逐连接配置。
+	if _, err := writer.Exec(`PRAGMA journal_mode=WAL`); err != nil {
+		_ = writer.Close()
+		_ = reader.Close()
 		return nil, fmt.Errorf("PRAGMA journal_mode: %w", err)
 	}
-	if _, err := db.Exec(`PRAGMA busy_timeout=5000`); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("PRAGMA busy_timeout: %w", err)
-	}
-	if err := createSchema(db, path); err != nil {
-		db.Close()
+	if err := createSchema(writer, path); err != nil {
+		_ = writer.Close()
+		_ = reader.Close()
 		return nil, err
 	}
-	return &DB{db: db, path: path, queryCount: &counter}, nil
+	return &DB{db: writer, rd: reader, path: path, queryCount: &counter}, nil
 }
 
 // Path returns the database file path.
@@ -69,15 +131,35 @@ func (d *DB) QueryCount() int64 { return d.queryCount.Load() }
 // interval so the reading reflects only that interval).
 func (d *DB) ResetQueryCount() { d.queryCount.Store(0) }
 
-// Stats 报告底层连接池统计（database/sql 原样）。slowlog 用 WaitDuration
-// 前后差值归因「DB 池争用」：该计数器是**池全局累计**（所有 goroutine 的
-// 等待之和），差值只能读作窗口内池争用总量，不是单请求等待（v1.0.5R3 §6）。
-// 本库为单连接池（SetMaxOpenConns(1)），争用即其他操作（采集写入/其他
-// 读取）占住唯一连接（v1.0.5R2 §4 卡顿归因）。
-func (d *DB) Stats() sql.DBStats { return d.db.Stats() }
+// Stats 报告双池（写池+读池）合并统计（database/sql 各字段求和）。
+// slowlog 用 WaitDuration 前后差值归因「DB 池争用」：该计数器是**池全局
+// 累计**（所有 goroutine 的等待之和），差值只能读作窗口内池争用总量，不是
+// 单请求等待（v1.0.5R3 §6）。双池后读争用大幅下降（读走 WAL 快照互不阻塞），
+// 剩余 WaitCount 主要来自写池排队与读池占满；单请求精确等待用
+// SetDiagnostics 的 <op>_connwait（diagnostics.go）。
+func (d *DB) Stats() sql.DBStats {
+	w, r := d.db.Stats(), d.rd.Stats()
+	return sql.DBStats{
+		MaxOpenConnections: w.MaxOpenConnections + r.MaxOpenConnections,
+		InUse:              w.InUse + r.InUse,
+		Idle:               w.Idle + r.Idle,
+		WaitCount:          w.WaitCount + r.WaitCount,
+		WaitDuration:       w.WaitDuration + r.WaitDuration,
+		MaxIdleClosed:      w.MaxIdleClosed + r.MaxIdleClosed,
+		MaxIdleTimeClosed:  w.MaxIdleTimeClosed + r.MaxIdleTimeClosed,
+		MaxLifetimeClosed:  w.MaxLifetimeClosed + r.MaxLifetimeClosed,
+	}
+}
 
 // Close closes the database.
-func (d *DB) Close() error { return d.db.Close() }
+func (d *DB) Close() error {
+	errW := d.db.Close()
+	errR := d.rd.Close()
+	if errW != nil {
+		return errW
+	}
+	return errR
+}
 
 const schema = `
 CREATE TABLE IF NOT EXISTS daily_usage (
@@ -181,6 +263,10 @@ func createSchema(db *sql.DB, dbPath string) error {
 	if err := migrate(db, dbPath); err != nil {
 		return err
 	}
+	// v1.0.6 索引注册表（B 提案落 DDL，indexes.go）：幂等，旧库自动补齐。
+	if err := applyIndexDDL(db); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -223,6 +309,7 @@ type DailyUsageRow struct {
 }
 
 // InsertRequests batch-inserts (or replaces) request log rows in one transaction.
+// 单事务薄包装:语句体与 CommitRequests 共用 insertRequestLogTx(单一实现)。
 func (d *DB) InsertRequests(rows []RequestLogRow) error {
 	if len(rows) == 0 {
 		return nil
@@ -232,36 +319,30 @@ func (d *DB) InsertRequests(rows []RequestLogRow) error {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // rollback after commit is a no-op
-	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO request_log
-		(id, engine_instance_id, model, started_at, ended_at, status,
-		 input_tokens, output_tokens, cached_tokens, prefill_tokens, total_tokens,
-		 duration_ms, decode_tok_s, finish_reason, ttft_ms)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-	if err != nil {
+	if err := insertRequestLogTx(tx, rows); err != nil {
 		return err
-	}
-	defer stmt.Close()
-	for _, r := range rows {
-		_, err := stmt.Exec(r.ID, r.EngineInstanceID, r.Model, r.StartedAt, r.EndedAt, r.Status,
-			r.InputTokens, r.OutputTokens, r.CachedTokens, r.PrefillTokens, r.TotalTokens,
-			r.DurationMs, r.DecodeTokS, r.FinishReason, r.TTFTMs)
-		if err != nil {
-			return fmt.Errorf("insert request %s: %w", r.ID, err)
-		}
 	}
 	return tx.Commit()
 }
 
-// UpsertDailyUsage inserts or replaces one daily_usage row.
-func (d *DB) UpsertDailyUsage(row DailyUsageRow) error {
+// upsertDailyUsageSQL 是 daily_usage 单行 upsert 的唯一语句体
+// (UpsertDailyUsage 与 upsertDailyUsageTx 共用,避免双份列清单漂移)。
+const upsertDailyUsageSQL = `INSERT OR REPLACE INTO daily_usage
+	(date, input_tokens, output_tokens, cached_tokens, total_tokens, requests, avg_decode_tok_s, completeness, gap_count, prefill_tokens)
+	VALUES (?,?,?,?,?,?,?,?,?,?)`
+
+// dailyUsageArgs 返回 upsertDailyUsageSQL 的参数列表(completeness 缺省补 complete)。
+func dailyUsageArgs(row DailyUsageRow) []any {
 	if row.Completeness == "" {
 		row.Completeness = "complete"
 	}
-	_, err := d.db.Exec(`INSERT OR REPLACE INTO daily_usage
-		(date, input_tokens, output_tokens, cached_tokens, total_tokens, requests, avg_decode_tok_s, completeness, gap_count, prefill_tokens)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`,
-		row.Date, row.InputTokens, row.OutputTokens, row.CachedTokens,
-		row.TotalTokens, row.Requests, row.AvgDecodeTokS, row.Completeness, row.GapCount, row.PrefillTokens)
+	return []any{row.Date, row.InputTokens, row.OutputTokens, row.CachedTokens,
+		row.TotalTokens, row.Requests, row.AvgDecodeTokS, row.Completeness, row.GapCount, row.PrefillTokens}
+}
+
+// UpsertDailyUsage inserts or replaces one daily_usage row.
+func (d *DB) UpsertDailyUsage(row DailyUsageRow) error {
+	_, err := d.db.Exec(upsertDailyUsageSQL, dailyUsageArgs(row)...)
 	return err
 }
 
@@ -279,7 +360,7 @@ func dailyUsageFromAgg(date string, agg AggTotals) DailyUsageRow {
 	return DailyUsageRow{
 		Date: date, InputTokens: agg.InputTokens, OutputTokens: agg.OutputTokens,
 		CachedTokens: agg.CachedTokens, TotalTokens: agg.TotalTokens,
-		Requests: agg.RequestCount, AvgDecodeTokS: derefF64Or0(agg.WeightedAvgDecodeTokS()),
+		Requests: agg.RequestCount, AvgDecodeTokS: model.DerefF64(agg.WeightedAvgDecodeTokS()),
 		PrefillTokens: &prefill,
 	}
 }
@@ -308,14 +389,7 @@ func insertRequestLogTx(tx *sql.Tx, rows []RequestLogRow) error {
 }
 
 func upsertDailyUsageTx(tx *sql.Tx, row DailyUsageRow) error {
-	if row.Completeness == "" {
-		row.Completeness = "complete"
-	}
-	_, err := tx.Exec(`INSERT OR REPLACE INTO daily_usage
-		(date, input_tokens, output_tokens, cached_tokens, total_tokens, requests, avg_decode_tok_s, completeness, gap_count, prefill_tokens)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`,
-		row.Date, row.InputTokens, row.OutputTokens, row.CachedTokens,
-		row.TotalTokens, row.Requests, row.AvgDecodeTokS, row.Completeness, row.GapCount, row.PrefillTokens)
+	_, err := tx.Exec(upsertDailyUsageSQL, dailyUsageArgs(row)...)
 	return err
 }
 
@@ -496,7 +570,7 @@ func (a AggTotals) WeightedAvgDecodeTokS() *float64 {
 
 // AvgDecodeTokS is the dereferenced weighted average (0 when no samples);
 // kept for storage columns that are NOT NULL REAL.
-func (a AggTotals) AvgDecodeTokS() float64 { return derefF64Or0(a.WeightedAvgDecodeTokS()) }
+func (a AggTotals) AvgDecodeTokS() float64 { return model.DerefF64(a.WeightedAvgDecodeTokS()) }
 
 // DecodeSampleCount is the number of rows contributing to the weighted average.
 func (a AggTotals) DecodeSampleCount() int64 { return a.decodeSamples }
@@ -514,17 +588,11 @@ func (a AggTotals) CacheHitRate() *float64 {
 	return &v
 }
 
-func derefF64Or0(v *float64) float64 {
-	if v == nil {
-		return 0
-	}
-	return *v
-}
-
 // Round1 rounds to one decimal place (half away from zero). 统计口径中所有
-// 「保留一位小数」的平均值（日均 Token、加权解码速度）共用此实现。
+// 「保留一位小数」的平均值（日均 Token、加权解码速度）共用此实现；
+// NaN/Inf 归 0（防御性:上游比值除零等病态输入不产生未定义整型转换）。
 func Round1(v float64) float64 {
-	if v == 0 {
+	if v == 0 || math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0
 	}
 	return float64(int64(v*10+sign(v)*0.5)) / 10
@@ -547,7 +615,7 @@ type execer interface {
 
 // rowsBetween fetches request_log rows with started_at in [fromMS, toMS).
 func (d *DB) rowsBetween(fromMS, toMS int64) ([]RequestLogRow, error) {
-	return rowsBetweenOn(d.db, fromMS, toMS)
+	return rowsBetweenOn(d.rd, fromMS, toMS)
 }
 
 func rowsBetweenOn(q execer, fromMS, toMS int64) ([]RequestLogRow, error) {
@@ -575,30 +643,61 @@ func rowsBetweenOn(q execer, fromMS, toMS int64) ([]RequestLogRow, error) {
 // Aggregate sums request_log rows in [fromMS, toMS). This is the single
 // aggregation function used by usage/summary, usage/trend and overview.today
 // (contract §3.2, §3.4 — same source, same values).
-//
+const aggregateRequestLogSQL = `SELECT
+	COUNT(*),
+	COALESCE(SUM(input_tokens), 0),
+	COALESCE(SUM(output_tokens), 0),
+	COALESCE(SUM(cached_tokens), 0),
+	COALESCE(SUM(total_tokens), 0),
+	COALESCE(SUM(CASE WHEN decode_tok_s IS NOT NULL AND decode_tok_s > 0 AND output_tokens > 0
+		THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN decode_tok_s IS NOT NULL AND decode_tok_s > 0 AND output_tokens > 0
+		THEN output_tokens ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN decode_tok_s IS NOT NULL AND decode_tok_s > 0 AND output_tokens > 0
+		THEN CAST(output_tokens AS REAL) / decode_tok_s * 1000 ELSE 0 END), 0)
+	FROM request_log WHERE started_at >= ? AND started_at < ?`
+
 // v1.0.5 契约 §6 性能裁定:聚合在 SQL 端完成(旧实现把窗口内全部行读进内存
 // 再 Go 侧求和——10 万条记录时托盘/概览路径每采集周期全量扫两遍)。扫描范围
 // 由 idx_request_log_started(started_at) 收敛。结果与 sumRows 逐字段等价:
 // 整数列为精确和;加权平均三件套(decode_samples/decode_output_sum/
 // decode_sum_ms)用与 sumRows 相同的过滤条件与公式。浮点求和顺序不同只影响
 // 最低位,WeightedAvgDecodeTokS 的 Round1 下不可观测。
+//
+// 诊断（v1.0.6）：钩子启用时走读池显式取连接路径，分段上报
+// aggregate_connwait/_exec/_scan；默认关闭时走最简路径（一次原子 Load）。
 func (d *DB) Aggregate(fromMS, toMS int64) (AggTotals, error) {
 	var agg AggTotals
-	err := d.db.QueryRow(`SELECT
-		COUNT(*),
-		COALESCE(SUM(input_tokens), 0),
-		COALESCE(SUM(output_tokens), 0),
-		COALESCE(SUM(cached_tokens), 0),
-		COALESCE(SUM(total_tokens), 0),
-		COALESCE(SUM(CASE WHEN decode_tok_s IS NOT NULL AND decode_tok_s > 0 AND output_tokens > 0
-			THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN decode_tok_s IS NOT NULL AND decode_tok_s > 0 AND output_tokens > 0
-			THEN output_tokens ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN decode_tok_s IS NOT NULL AND decode_tok_s > 0 AND output_tokens > 0
-			THEN CAST(output_tokens AS REAL) / decode_tok_s * 1000 ELSE 0 END), 0)
-		FROM request_log WHERE started_at >= ? AND started_at < ?`, fromMS, toMS).
-		Scan(&agg.RequestCount, &agg.InputTokens, &agg.OutputTokens, &agg.CachedTokens,
+	if d.diag.Load() == nil {
+		err := d.rd.QueryRow(aggregateRequestLogSQL, fromMS, toMS).
+			Scan(&agg.RequestCount, &agg.InputTokens, &agg.OutputTokens, &agg.CachedTokens,
+				&agg.TotalTokens, &agg.decodeSamples, &agg.decodeOutputSum, &agg.decodeSumMS)
+		if err != nil {
+			return AggTotals{}, err
+		}
+		return agg, nil
+	}
+	ctx := context.Background()
+	conn, connWait, err := d.readConnAcquire(ctx)
+	if err != nil {
+		return AggTotals{}, err
+	}
+	defer conn.Close()
+	t0 := time.Now()
+	rows, err := conn.QueryContext(ctx, aggregateRequestLogSQL, fromMS, toMS)
+	execDur := time.Since(t0)
+	if err != nil {
+		d.reportDiag(StorageOpTiming{Op: "aggregate", ConnWait: connWait, StmtExec: execDur})
+		return AggTotals{}, err
+	}
+	defer rows.Close()
+	var scanDur time.Duration
+	var n int64
+	err = scanRows(rows, &scanDur, &n, func() error {
+		return rows.Scan(&agg.RequestCount, &agg.InputTokens, &agg.OutputTokens, &agg.CachedTokens,
 			&agg.TotalTokens, &agg.decodeSamples, &agg.decodeOutputSum, &agg.decodeSumMS)
+	})
+	d.reportDiag(StorageOpTiming{Op: "aggregate", ConnWait: connWait, StmtExec: execDur, RowsScan: scanDur, Rows: n})
 	if err != nil {
 		return AggTotals{}, err
 	}
@@ -641,7 +740,7 @@ func (d *DB) DailyAggregate(date string) (AggTotals, error) {
 // Returns sql.ErrNoRows when the date has no row.
 func (d *DB) DailyRow(date string) (DailyUsageRow, error) {
 	var r DailyUsageRow
-	err := d.db.QueryRow(`SELECT date, input_tokens, output_tokens, cached_tokens,
+	err := d.rd.QueryRow(`SELECT date, input_tokens, output_tokens, cached_tokens,
 		total_tokens, requests, avg_decode_tok_s, completeness, gap_count, prefill_tokens
 		FROM daily_usage WHERE date = ?`, date).
 		Scan(&r.Date, &r.InputTokens, &r.OutputTokens, &r.CachedTokens,
@@ -775,10 +874,6 @@ func alignBucketStart(fromMS int64, granularity string) time.Time {
 // 保持；本函数的桶和 == summary 同范围总量（通道A行存在时精确相等）。
 func (d *DB) TrendBucketsUnified(fromMS, toMS int64, granularity string) ([]model.TrendPoint, error) {
 	gran := hourOrDay(granularity)
-	rkBuckets, err := d.requestLogBucketsOn(fromMS, toMS, gran)
-	if err != nil {
-		return nil, err
-	}
 
 	// 覆盖边界：监控首次观测引擎实例的时刻（无注册 → 0 = 全范围覆盖）。
 	coverageStart, err := d.monitorCoverageStartMS()
@@ -793,13 +888,46 @@ func (d *DB) TrendBucketsUnified(fromMS, toMS int64, granularity string) ([]mode
 		return nil, err
 	}
 
+	// 惰性 request_log 兜底（v1.0.6，B 的 EXPLAIN 实测）：requestLogBucketsOn
+	// 把窗口全行读入内存（1M 库 7d 窗口 ~1.7s），但只服务「通道A未覆盖日」
+	// 的兜底桶——存储行全覆盖时纯浪费。第一遍收集兜底桶（规则③），随后按
+	// 连续段查询：健康实例（持久行全覆盖）零 request_log 读取；散点兜底日
+	// 只读自身的明细行；全范围兜底（通道A缺失）退化为一次全窗查询（同旧）。
 	step := trendBucketStep(gran)
+	stepMS := step.Milliseconds()
 	cur := alignBucketStart(fromMS, gran)
 	end := time.UnixMilli(toMS).In(time.Local)
+	var fbTS []int64
+	for ; cur.Before(end); cur = cur.Add(step) {
+		ts := cur.UnixMilli()
+		if stored[ts] != nil || ts < coverageStart || coveredDays[localDateKey(ts)] {
+			continue
+		}
+		fbTS = append(fbTS, ts)
+	}
+	rkBuckets := map[int64]*trendBucket{}
+	for i := 0; i < len(fbTS); {
+		j := i + 1
+		for j < len(fbTS) && fbTS[j] == fbTS[j-1]+stepMS {
+			j++
+		}
+		// [fbTS[i], fbTS[j-1]+step) 连续段一次查询——段内桶的明细行 started_at
+		// 恰落段内（桶键 = started_at 所在桶起点），无越界读取。
+		rb, rerr := d.requestLogBucketsOn(fbTS[i], fbTS[j-1]+stepMS, gran)
+		if rerr != nil {
+			return nil, rerr
+		}
+		for k, v := range rb {
+			rkBuckets[k] = v
+		}
+		i = j
+	}
+
+	cur = alignBucketStart(fromMS, gran)
 	var pts []model.TrendPoint
 	for cur.Before(end) {
 		ts := cur.UnixMilli()
-		dayKey := cur.Format("2006-01-02")
+		dayKey := localDateKey(ts)
 		switch {
 		case stored[ts] != nil:
 			// ① 存储聚合行（通道A权威）。
@@ -820,12 +948,18 @@ func (d *DB) TrendBucketsUnified(fromMS, toMS int64, granularity string) ([]mode
 	return pts, nil
 }
 
+// localDateKey 把桶起点 unix ms 转本地自然日键（YYYY-MM-DD），与
+// storedTrendRowsOn 的 coveredDays 键同一基准。
+func localDateKey(ts int64) string {
+	return time.UnixMilli(ts).In(time.Local).Format("2006-01-02")
+}
+
 // monitorCoverageStartMS 返回监控覆盖边界 = MIN(engine_instances.first_seen_at)
 // （监控首次观测任一引擎实例的时刻；实例注册先于通道A首观测同 tick 发生）。
 // 无实例注册（demo 模式/引擎从未观测）→ 0 = 全范围视为已覆盖。
 func (d *DB) monitorCoverageStartMS() (int64, error) {
 	var ms sql.NullInt64
-	if err := d.db.QueryRow(`SELECT MIN(first_seen_at) FROM engine_instances`).Scan(&ms); err != nil {
+	if err := d.rd.QueryRow(`SELECT MIN(first_seen_at) FROM engine_instances`).Scan(&ms); err != nil {
 		return 0, err
 	}
 	return ms.Int64, nil // NULL → 0（无注册 = 全范围覆盖）
@@ -851,7 +985,7 @@ func (d *DB) storedTrendRowsOn(fromDay, toDay, gran string) (map[int64]*trendBuc
 	coveredDays := map[string]bool{}
 
 	// 权威日集合（日行存在 = 通道A覆盖该日）。
-	rows, err := d.db.Query(`SELECT date FROM daily_usage WHERE date >= ? AND date <= ?`, fromDay, toDay)
+	rows, err := d.rd.Query(`SELECT date FROM daily_usage WHERE date >= ? AND date <= ?`, fromDay, toDay)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -869,7 +1003,7 @@ func (d *DB) storedTrendRowsOn(fromDay, toDay, gran string) (map[int64]*trendBuc
 	}
 
 	if gran == "day" {
-		drows, err := d.db.Query(`SELECT date, input_tokens, output_tokens, cached_tokens, requests
+		drows, err := d.rd.Query(`SELECT date, input_tokens, output_tokens, cached_tokens, requests
 			FROM daily_usage WHERE date >= ? AND date <= ?`, fromDay, toDay)
 		if err != nil {
 			return nil, nil, err
@@ -890,7 +1024,7 @@ func (d *DB) storedTrendRowsOn(fromDay, toDay, gran string) (map[int64]*trendBuc
 		return stored, coveredDays, drows.Err()
 	}
 
-	hrows, err := d.db.Query(`SELECT day, hour, input_tokens, output_tokens, cached_tokens, requests
+	hrows, err := d.rd.Query(`SELECT day, hour, input_tokens, output_tokens, cached_tokens, requests
 		FROM usage_hourly WHERE day >= ? AND day <= ?`, fromDay, toDay)
 	if err != nil {
 		return nil, nil, err
@@ -936,7 +1070,7 @@ func (d *DB) DailyPage(from, to string, page, pageSize int, sort, order string) 
 	}
 
 	var total int64
-	if err := d.db.QueryRow("SELECT COUNT(*) FROM daily_usage "+where, args...).Scan(&total); err != nil {
+	if err := d.rd.QueryRow("SELECT COUNT(*) FROM daily_usage "+where, args...).Scan(&total); err != nil {
 		return paged, err
 	}
 	paged.Total = total
@@ -947,7 +1081,7 @@ func (d *DB) DailyPage(from, to string, page, pageSize int, sort, order string) 
 	q := fmt.Sprintf(`SELECT date, input_tokens, output_tokens, cached_tokens, total_tokens, requests, avg_decode_tok_s, completeness, gap_count, prefill_tokens
 		FROM daily_usage %s ORDER BY %s %s LIMIT ? OFFSET ?`, where, sort, order)
 	args = append(args, pageSize, (page-1)*pageSize)
-	rows, err := d.db.Query(q, args...)
+	rows, err := d.rd.Query(q, args...)
 	if err != nil {
 		return paged, err
 	}
@@ -1034,7 +1168,7 @@ func (d *DB) RequestLogPage(from, to string, page, pageSize int, sort, order, mo
 	}
 
 	var total int64
-	if err := d.db.QueryRow("SELECT COUNT(*) FROM request_log "+where, args...).Scan(&total); err != nil {
+	if err := d.rd.QueryRow("SELECT COUNT(*) FROM request_log "+where, args...).Scan(&total); err != nil {
 		return paged, err
 	}
 	paged.Total = total
@@ -1046,7 +1180,7 @@ func (d *DB) RequestLogPage(from, to string, page, pageSize int, sort, order, mo
 		cached_tokens, prefill_tokens, total_tokens, duration_ms, decode_tok_s, ttft_ms
 		FROM request_log %s ORDER BY %s %s LIMIT ? OFFSET ?`, where, sort, order)
 	args = append(args, pageSize, (page-1)*pageSize)
-	rows, err := d.db.Query(q, args...)
+	rows, err := d.rd.Query(q, args...)
 	if err != nil {
 		return paged, err
 	}
@@ -1114,7 +1248,7 @@ func TodayBounds(now time.Time) (int64, int64) {
 // MaxDailyDate returns the latest date present in daily_usage ("" when empty).
 func (d *DB) MaxDailyDate() (string, error) {
 	var date string
-	err := d.db.QueryRow(`SELECT MAX(date) FROM daily_usage`).Scan(&date)
+	err := d.rd.QueryRow(`SELECT MAX(date) FROM daily_usage`).Scan(&date)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
@@ -1124,6 +1258,6 @@ func (d *DB) MaxDailyDate() (string, error) {
 // DailyUsageCount counts daily_usage rows for one date (seed idempotency).
 func (d *DB) DailyUsageCount(date string) (int64, error) {
 	var n int64
-	err := d.db.QueryRow(`SELECT COUNT(*) FROM daily_usage WHERE date = ?`, date).Scan(&n)
+	err := d.rd.QueryRow(`SELECT COUNT(*) FROM daily_usage WHERE date = ?`, date).Scan(&n)
 	return n, err
 }

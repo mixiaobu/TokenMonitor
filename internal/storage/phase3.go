@@ -9,13 +9,15 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	sqlitedrv "modernc.org/sqlite"
 
 	"tokenmonitor/internal/model"
 )
@@ -69,34 +71,52 @@ func migrate(db *sql.DB, dbPath string) error {
 	// 迁移前一致性备份 (contract §2): snapshot before any v3 change. Skipped
 	// for databases this build just created (no version row AND no data).
 	if cur < schemaVersionCurrent && (cur > 0 || legacyHasData(db)) {
-		if err := backupPrePhase35(db, dbPath); err != nil {
+		if err := backupPrePhase35(dbPath); err != nil {
 			return err
 		}
 	}
 
+	// 升级步骤在单事务内执行（契约 §7 迁移事务安全 + 失败回滚）：任一步失败
+	// 整体回滚——库保持旧版本/旧结构，修复后重开即幂等重跑。迁移前备份已在
+	// 事务之前完成，不受回滚影响。SQLite 的 ALTER/CREATE 均事务安全。
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // 提交后的回滚是 no-op
+	if err := applySchemaUpgrades(tx, cur); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// applySchemaUpgrades 在事务内执行全部幂等升级步骤（v1→v3 + 不升版本的
+// 加列 healing）。步骤顺序固定：先结构（列/表）后版本戳——版本戳是迁移
+// 完成的唯一标志，它落库即代表此前全部步骤已提交。
+func applySchemaUpgrades(tx *sql.Tx, cur int) error {
 	// daily_usage: completeness + gap_count (freeze doc §5.2).
-	has, err := columnNames(db, "daily_usage")
+	has, err := columnNames(tx, "daily_usage")
 	if err != nil {
 		return err
 	}
 	if !has["completeness"] {
-		if _, err := db.Exec(`ALTER TABLE daily_usage ADD COLUMN completeness TEXT NOT NULL DEFAULT 'complete'`); err != nil {
+		if _, err := tx.Exec(`ALTER TABLE daily_usage ADD COLUMN completeness TEXT NOT NULL DEFAULT 'complete'`); err != nil {
 			return fmt.Errorf("daily_usage.completeness 迁移: %w", err)
 		}
 	}
 	if !has["gap_count"] {
-		if _, err := db.Exec(`ALTER TABLE daily_usage ADD COLUMN gap_count INTEGER NOT NULL DEFAULT 0`); err != nil {
+		if _, err := tx.Exec(`ALTER TABLE daily_usage ADD COLUMN gap_count INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return fmt.Errorf("daily_usage.gap_count 迁移: %w", err)
 		}
 	}
 
 	// request_log: ttft_ms (nullable; NULL = engine did not report).
-	has, err = columnNames(db, "request_log")
+	has, err = columnNames(tx, "request_log")
 	if err != nil {
 		return err
 	}
 	if !has["ttft_ms"] {
-		if _, err := db.Exec(`ALTER TABLE request_log ADD COLUMN ttft_ms REAL`); err != nil {
+		if _, err := tx.Exec(`ALTER TABLE request_log ADD COLUMN ttft_ms REAL`); err != nil {
 			return fmt.Errorf("request_log.ttft_ms 迁移: %w", err)
 		}
 	}
@@ -104,7 +124,7 @@ func migrate(db *sql.DB, dbPath string) error {
 	// ---- v3: collector_checkpoints channel-A baseline + generation (§2.1).
 	// Nullable INTEGER (0/NULL = "not tracked before 3.5"); generation is
 	// NOT NULL DEFAULT 0 per contract.
-	has, err = columnNames(db, "collector_checkpoints")
+	has, err = columnNames(tx, "collector_checkpoints")
 	if err != nil {
 		return err
 	}
@@ -117,7 +137,7 @@ func migrate(db *sql.DB, dbPath string) error {
 	}
 	for _, c := range cpCols {
 		if !has[c.name] {
-			if _, err := db.Exec(c.ddl); err != nil {
+			if _, err := tx.Exec(c.ddl); err != nil {
 				return fmt.Errorf("collector_checkpoints.%s 迁移: %w", c.name, err)
 			}
 		}
@@ -126,12 +146,12 @@ func migrate(db *sql.DB, dbPath string) error {
 	// 待确认基线标记（手动清理「全部」且引擎离线时置位；重连后首轮通道A提交
 	// 清零）。幂等加列，不升 schema 版本——v3 库原地兼容，新库经建表+本迁移
 	// 同样获得该列。
-	has, err = columnNames(db, "collector_checkpoints")
+	has, err = columnNames(tx, "collector_checkpoints")
 	if err != nil {
 		return err
 	}
 	if !has["baseline_pending_confirm"] {
-		if _, err := db.Exec(`ALTER TABLE collector_checkpoints ADD COLUMN baseline_pending_confirm INTEGER NOT NULL DEFAULT 0`); err != nil {
+		if _, err := tx.Exec(`ALTER TABLE collector_checkpoints ADD COLUMN baseline_pending_confirm INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return fmt.Errorf("collector_checkpoints.baseline_pending_confirm 迁移: %w", err)
 		}
 	}
@@ -140,12 +160,12 @@ func migrate(db *sql.DB, dbPath string) error {
 	// Nullable: NULL = "not tracked before 3.5" — legacy aggregate rows keep
 	// their confirmed values, the new column stays honest.
 	for _, table := range []string{"daily_usage", "usage_hourly"} {
-		has, err := columnNames(db, table)
+		has, err := columnNames(tx, table)
 		if err != nil {
 			return err
 		}
 		if !has["prefill_tokens"] {
-			if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN prefill_tokens INTEGER`); err != nil {
+			if _, err := tx.Exec(`ALTER TABLE ` + table + ` ADD COLUMN prefill_tokens INTEGER`); err != nil {
 				return fmt.Errorf("%s.prefill_tokens 迁移: %w", table, err)
 			}
 		}
@@ -153,16 +173,20 @@ func migrate(db *sql.DB, dbPath string) error {
 
 	// ---- v3: request_content side table (§2.4). Created here as well as in
 	// the schema constant so migrate alone is self-sufficient.
-	if _, err := db.Exec(requestContentDDL); err != nil {
+	if _, err := tx.Exec(requestContentDDL); err != nil {
 		return fmt.Errorf("request_content 建表: %w", err)
 	}
 
+	// ---- v1.0.6 版本位（预留）：B 后续提案若含结构变更（新表/新列），在
+	// 此处追加 v4 步骤并把 schemaVersionCurrent 升 4——事务框架已就位。
+	// 纯索引新增走 indexes.go 注册表（幂等，不升版本）。
+
 	if cur == 0 {
-		_, err = db.Exec(`INSERT INTO schema_version (id, version) VALUES (1, ?)`, schemaVersionCurrent)
+		_, err := tx.Exec(`INSERT INTO schema_version (id, version) VALUES (1, ?)`, schemaVersionCurrent)
 		return err
 	}
 	if cur < schemaVersionCurrent {
-		_, err = db.Exec(`UPDATE schema_version SET version = ? WHERE id = 1`, schemaVersionCurrent)
+		_, err := tx.Exec(`UPDATE schema_version SET version = ? WHERE id = 1`, schemaVersionCurrent)
 		return err
 	}
 	return nil
@@ -194,13 +218,16 @@ func legacyHasData(db *sql.DB) bool {
 	return false
 }
 
-// backupPrePhase35 copies the database file to
-// <dir>/backups/<name>-pre-phase3.5.db (contract §2 迁移前一致性备份).
-// The WAL is checkpointed (TRUNCATE) first so the plain file copy is a
-// consistent snapshot even after an unclean shutdown. An existing backup is
-// NEVER overwritten — the snapshot must stay the original pre-migration
-// state even if a later migration attempt runs again.
-func backupPrePhase35(db *sql.DB, dbPath string) error {
+// backupPrePhase35 用 SQLite 在线备份 API（sqlite3_backup_*）把数据库快照到
+// <dir>/backups/<name>-pre-phase3.5.db（契约 §2 迁移前一致性备份，§7「DB 副本
+// 用 SQLite 备份 API，禁止仅复制 db 文件忽略 WAL」）。
+//
+// 选型依据：旧实现先 wal_checkpoint(TRUNCATE) 再复制文件——checkpoint 被并发
+// 读事务阻塞时返回 busy，而错误被忽略，WAL 帧未折入主文件，副本可能不完整。
+// 备份 API 由 SQLite 引擎自己保证页级一致（WAL-aware），且可在源库正常读写
+// 时在线执行。源连接独立于连接池（NewBackup 需要 driver 级 conn）。
+// 已存在的备份永不覆盖——快照必须保持迁移前的原始状态，即使后续迁移重跑。
+func backupPrePhase35(dbPath string) error {
 	dir := filepath.Join(filepath.Dir(dbPath), "backups")
 	base := strings.TrimSuffix(filepath.Base(dbPath), filepath.Ext(dbPath))
 	dst := filepath.Join(dir, base+prePhase35BackupSuffix)
@@ -209,38 +236,38 @@ func backupPrePhase35(db *sql.DB, dbPath string) error {
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("检查备份 %s: %w", dst, err)
 	}
-	// Fold WAL frames into the main file so the copy below is complete.
-	var busy, walPages, ckptPages int
-	_ = db.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &walPages, &ckptPages)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("创建备份目录: %w", err)
 	}
-	src, err := os.Open(dbPath)
+	srcConn, err := (&sqlitedrv.Driver{}).Open(dbPath)
 	if err != nil {
 		return fmt.Errorf("打开待备份数据库 %s: %w", dbPath, err)
 	}
-	defer src.Close()
-	tmp := dst + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	defer srcConn.Close()
+	bk, ok := srcConn.(interface {
+		NewBackup(dstUri string) (*sqlitedrv.Backup, error)
+	})
+	if !ok {
+		return fmt.Errorf("驱动不支持备份 API: %T", srcConn)
+	}
+	backup, err := bk.NewBackup(dst)
 	if err != nil {
-		return fmt.Errorf("创建备份 %s: %w", tmp, err)
+		return fmt.Errorf("初始化备份 %s: %w", dst, err)
 	}
-	if _, err := io.Copy(out, src); err != nil {
-		_ = out.Close()
-		return fmt.Errorf("写入备份: %w", err)
+	// Step(-1) = 一次拷完全部剩余页；完成时返回 SQLITE_DONE（more=false）。
+	if _, err := backup.Step(-1); err != nil {
+		_ = backup.Finish()
+		return fmt.Errorf("拷贝备份 %s: %w", dst, err)
 	}
-	if err := out.Close(); err != nil {
-		return fmt.Errorf("关闭备份: %w", err)
-	}
-	if err := os.Rename(tmp, dst); err != nil {
+	if err := backup.Finish(); err != nil {
 		return fmt.Errorf("完成备份 %s: %w", dst, err)
 	}
 	return nil
 }
 
 // columnNames returns the set of column names of a table.
-func columnNames(db *sql.DB, table string) (map[string]bool, error) {
-	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+func columnNames(q execer, table string) (map[string]bool, error) {
+	rows, err := q.Query(`PRAGMA table_info(` + table + `)`)
 	if err != nil {
 		return nil, fmt.Errorf("PRAGMA table_info(%s): %w", table, err)
 	}
@@ -263,18 +290,48 @@ func columnNames(db *sql.DB, table string) (map[string]bool, error) {
 // SchemaVersion returns the stored schema version.
 func (d *DB) SchemaVersion() (int, error) {
 	var v int
-	err := d.db.QueryRow(`SELECT version FROM schema_version WHERE id = 1`).Scan(&v)
+	err := d.rd.QueryRow(`SELECT version FROM schema_version WHERE id = 1`).Scan(&v)
 	if err == sql.ErrNoRows {
 		return 0, nil
 	}
 	return v, err
 }
 
+// firstRecordedSQL 是 first_recorded 锚点查询（MIN 走 idx_request_log_started
+// 最左叶即可，无全表扫描）。抽常量供诊断路径复用。
+const firstRecordedSQL = `SELECT MIN(started_at) FROM request_log`
+
 // FirstRecordedAt returns the unix-ms of the earliest request_log row — the
 // "usage recorded since" anchor (freeze doc §5.2). 0 when nothing recorded.
+// 诊断（v1.0.6）：钩子启用时走读池显式取连接路径，分段上报
+// first_recorded_connwait/_exec/_scan。
 func (d *DB) FirstRecordedAt() (int64, error) {
 	var ms sql.NullInt64
-	if err := d.db.QueryRow(`SELECT MIN(started_at) FROM request_log`).Scan(&ms); err != nil {
+	if d.diag.Load() == nil {
+		if err := d.rd.QueryRow(firstRecordedSQL).Scan(&ms); err != nil {
+			return 0, err
+		}
+		return ms.Int64, nil
+	}
+	ctx := context.Background()
+	conn, connWait, err := d.readConnAcquire(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	t0 := time.Now()
+	rows, err := conn.QueryContext(ctx, firstRecordedSQL)
+	execDur := time.Since(t0)
+	if err != nil {
+		d.reportDiag(StorageOpTiming{Op: "first_recorded", ConnWait: connWait, StmtExec: execDur})
+		return 0, err
+	}
+	defer rows.Close()
+	var scanDur time.Duration
+	var n int64
+	err = scanRows(rows, &scanDur, &n, func() error { return rows.Scan(&ms) })
+	d.reportDiag(StorageOpTiming{Op: "first_recorded", ConnWait: connWait, StmtExec: execDur, RowsScan: scanDur, Rows: n})
+	if err != nil {
 		return 0, err
 	}
 	return ms.Int64, nil
@@ -300,7 +357,7 @@ func (d *DB) RecordGap(kind, instanceID, day string, startTS, endTS, affected in
 
 // RecentGaps returns the most recently recorded gaps, newest first.
 func (d *DB) RecentGaps(limit int) ([]model.UsageGap, error) {
-	rows, err := d.db.Query(`SELECT id, kind, instance_id, day, start_ts, end_ts,
+	rows, err := d.rd.Query(`SELECT id, kind, instance_id, day, start_ts, end_ts,
 		affected_estimate, note, recorded_at FROM usage_gaps
 		ORDER BY recorded_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
@@ -321,7 +378,7 @@ func (d *DB) RecentGaps(limit int) ([]model.UsageGap, error) {
 
 // GapsForDay returns the gaps recorded for one local date.
 func (d *DB) GapsForDay(date string) ([]model.UsageGap, error) {
-	rows, err := d.db.Query(`SELECT id, kind, instance_id, day, start_ts, end_ts,
+	rows, err := d.rd.Query(`SELECT id, kind, instance_id, day, start_ts, end_ts,
 		affected_estimate, note, recorded_at FROM usage_gaps
 		WHERE day = ? ORDER BY start_ts`, date)
 	if err != nil {
@@ -354,14 +411,14 @@ func gapCountForDayOn(q execer, date string) (int64, error) {
 // "complete" otherwise.
 func (d *DB) CompletenessForRange(fromDate, toDate string) (string, error) {
 	var rows int64
-	err := d.db.QueryRow(`SELECT COUNT(*) FROM daily_usage WHERE date >= ? AND date <= ?`,
+	err := d.rd.QueryRow(`SELECT COUNT(*) FROM daily_usage WHERE date >= ? AND date <= ?`,
 		fromDate, toDate).Scan(&rows)
 	if err != nil {
 		return "", err
 	}
 	if rows == 0 {
 		var gaps int64
-		if err := d.db.QueryRow(`SELECT COUNT(*) FROM usage_gaps WHERE day >= ? AND day <= ?`,
+		if err := d.rd.QueryRow(`SELECT COUNT(*) FROM usage_gaps WHERE day >= ? AND day <= ?`,
 			fromDate, toDate).Scan(&gaps); err != nil {
 			return "", err
 		}
@@ -371,7 +428,7 @@ func (d *DB) CompletenessForRange(fromDate, toDate string) (string, error) {
 		return "empty", nil
 	}
 	var partial int64
-	err = d.db.QueryRow(`SELECT COUNT(*) FROM daily_usage
+	err = d.rd.QueryRow(`SELECT COUNT(*) FROM daily_usage
 		WHERE date >= ? AND date <= ? AND completeness = 'partial'`, fromDate, toDate).Scan(&partial)
 	if err != nil {
 		return "", err
@@ -380,7 +437,7 @@ func (d *DB) CompletenessForRange(fromDate, toDate string) (string, error) {
 		return "partial", nil
 	}
 	var gaps int64
-	if err := d.db.QueryRow(`SELECT COUNT(*) FROM usage_gaps WHERE day >= ? AND day <= ?`,
+	if err := d.rd.QueryRow(`SELECT COUNT(*) FROM usage_gaps WHERE day >= ? AND day <= ?`,
 		fromDate, toDate).Scan(&gaps); err != nil {
 		return "", err
 	}
@@ -397,7 +454,7 @@ func (d *DB) CompletenessForRange(fromDate, toDate string) (string, error) {
 // UsageHourly returns the stored hourly buckets for one local date
 // (all 24 hours once the date has been refreshed; nil when never refreshed).
 func (d *DB) UsageHourly(day string) ([]model.HourlyBucket, error) {
-	rows, err := d.db.Query(`SELECT day, hour, input_tokens, output_tokens, cached_tokens,
+	rows, err := d.rd.Query(`SELECT day, hour, input_tokens, output_tokens, cached_tokens,
 		total_tokens, requests, decode_ms, prefill_tokens, completeness FROM usage_hourly
 		WHERE day = ? ORDER BY hour`, day)
 	if err != nil {
@@ -477,7 +534,7 @@ func (d *DB) UsageHourlyLive(day string) ([]model.HourlyBucket, error) {
 // recorded window for the engine-cumulative comparison).
 func (d *DB) CountRequestsByInstance(instanceID string) (int64, error) {
 	var n int64
-	err := d.db.QueryRow(`SELECT COUNT(*) FROM request_log WHERE engine_instance_id = ?`, instanceID).Scan(&n)
+	err := d.rd.QueryRow(`SELECT COUNT(*) FROM request_log WHERE engine_instance_id = ?`, instanceID).Scan(&n)
 	return n, err
 }
 
@@ -517,7 +574,7 @@ func (a HourlyRangeAgg) WeightedAvgDecodeTokS() *float64 {
 // 调用方据此标记「暂不可用」而非落零值）。
 func (d *DB) UsageHourlyAgg(fromDay, toDay string) (HourlyRangeAgg, error) {
 	var agg HourlyRangeAgg
-	err := d.db.QueryRow(`SELECT COALESCE(SUM(output_tokens), 0),
+	err := d.rd.QueryRow(`SELECT COALESCE(SUM(output_tokens), 0),
 		COALESCE(SUM(decode_ms), 0),
 		COALESCE(SUM(CASE WHEN decode_ms > 0 THEN 1 ELSE 0 END), 0),
 		COUNT(*)
@@ -553,7 +610,7 @@ func (d *DB) UpsertEngineInstance(info model.EngineInstanceInfo, now time.Time) 
 // GetEngineInstance returns one registry entry; sql.ErrNoRows when unknown.
 func (d *DB) GetEngineInstance(instanceID string) (model.EngineInstanceInfo, error) {
 	var info model.EngineInstanceInfo
-	err := d.db.QueryRow(`SELECT instance_id, engine_since, "commit", started, first_seen_at,
+	err := d.rd.QueryRow(`SELECT instance_id, engine_since, "commit", started, first_seen_at,
 		last_seen_at, totals_requests_at_first_seen, restart_count
 		FROM engine_instances WHERE instance_id = ?`, instanceID).
 		Scan(&info.InstanceID, &info.EngineSince, &info.Commit, &info.Started,
@@ -601,7 +658,7 @@ type Checkpoint struct {
 // the collector has not checkpointed yet. The v3 baseline columns are
 // nullable (legacy rows) — they scan as 0.
 func (d *DB) GetCheckpoint(instanceID string) (Checkpoint, error) {
-	return getCheckpointOn(d.db, instanceID)
+	return getCheckpointOn(d.rd, instanceID)
 }
 
 // getCheckpointOn reads one checkpoint through any execer (so the channel-A
@@ -623,29 +680,19 @@ func getCheckpointOn(q execer, instanceID string) (Checkpoint, error) {
 	return cp, err
 }
 
-// SetCheckpoint upserts the collector checkpoint for one instance. It writes
-// ALL columns (full-row replace): channel-B collectors that only carry the
-// phase-2 fields must preserve the baseline they last read (GetCheckpoint →
-// modify → SetCheckpoint) or use UpsertCheckpoint with an explicit baseline.
+// SetCheckpoint upserts the collector checkpoint for one instance: the
+// channel-A reconciliation baseline (engine totals requests/prompt/cached/
+// written/prompt_ms/decode_ms), the counter generation, and updated_at.
+// Full-row replace — callers that only hold a partial baseline must
+// GetCheckpoint first and carry the rest forward. Channel A normally advances
+// the checkpoint through ApplyChannelADelta, which does delta application +
+// baseline advance in ONE transaction.
 func (d *DB) SetCheckpoint(cp Checkpoint) error {
 	return upsertCheckpoint(d.db, cp)
 }
 
-// UpsertCheckpoint persists (or replaces) the channel-A reconciliation
-// baseline for one instance: the engine totals observed at the checkpoint
-// (requests/prompt/cached/written/prompt_ms/decode_ms), the counter
-// generation, and updated_at. Full-row replace — callers that only hold a
-// partial baseline must GetCheckpoint first and carry the rest forward.
-// Channel A normally advances the checkpoint through ApplyChannelADelta,
-// which does delta application + baseline advance in ONE transaction.
-func (d *DB) UpsertCheckpoint(cp Checkpoint) error {
-	return upsertCheckpoint(d.db, cp)
-}
-
-// upsertCheckpoint is the shared implementation of SetCheckpoint /
-// UpsertCheckpoint. Generation is never downgraded: a writer that carries an
-// older generation keeps the stored (newer) one — counter generations only
-// move forward per instance.
+// upsertCheckpoint 的执行体。Generation 永不降级:携带更旧 generation 的
+// 写入方保留已存(更新)值——计数器代际只按实例前进。
 func upsertCheckpoint(ex execer, cp Checkpoint) error {
 	_, err := ex.Exec(`INSERT INTO collector_checkpoints
 			(instance_id, last_request_id_seq, totals_requests_at_checkpoint,

@@ -214,7 +214,7 @@ func TestV105CoreNilProtectsEstablishedBaseline(t *testing.T) {
 	// 预置上一会话的检查点基线（instanceID 由 fixture 锚决定：
 	// started == fixtureEpoch，fixtures_test.go 的锚构造）。
 	fixtureInst := instanceID(fixtureEpoch, fixtureCommit, fixtureEpoch)
-	if err := db.UpsertCheckpoint(storage.Checkpoint{
+	if err := db.SetCheckpoint(storage.Checkpoint{
 		InstanceID:                 fixtureInst,
 		TotalsRequestsAtCheckpoint: 10,
 		TotalsPromptAtCheckpoint:   1000,

@@ -123,11 +123,6 @@ type Options struct {
 	MonitorListEnabled string
 }
 
-// Config is the constructor-config alias used by the collector-level test
-// harness (internal/collector/basalt/harness_test.go wires
-// NewBasaltCollector(db, Config{...})); identical field set to Options.
-type Config = Options
-
 // New builds a BasaltCollector around an injected engine-metrics seam. eng is
 // required (metrics.NewEngine() at integration; a stub in tests) — nil panics
 // with a clear message. db may be nil for stateless use (Today → zero stats;
@@ -157,18 +152,19 @@ func New(db *storage.DB, eng engineMetrics, opts Options) *BasaltCollector {
 	return c
 }
 
-// NewBasaltCollector is the factory-shape constructor for the collector test
-// harness and standalone wiring: it builds the metrics Engine itself and
-// validates the configured engine URL up front (a bad URL fails at wiring
-// time, not silently at fetch time).
-func NewBasaltCollector(db *storage.DB, cfg Config) (collector.Collector, error) {
-	if cfg.BaseURL == "" {
+// NewBasaltCollector is the factory-shape constructor for standalone wiring
+// (tests / 独立 harness): it builds the metrics Engine itself and validates
+// the configured engine URL up front (a bad URL fails at wiring time, not
+// silently at fetch time). Production wiring uses New with an injected
+// engine (app.go).
+func NewBasaltCollector(db *storage.DB, opts Options) (collector.Collector, error) {
+	if opts.BaseURL == "" {
 		return nil, errNoBaseURL
 	}
-	if u, err := url.Parse(cfg.BaseURL); err != nil || u.Host == "" {
-		return nil, fmt.Errorf("basalt: 引擎地址无效 %q: %w", cfg.BaseURL, err)
+	if u, err := url.Parse(opts.BaseURL); err != nil || u.Host == "" {
+		return nil, fmt.Errorf("basalt: 引擎地址无效 %q: %w", opts.BaseURL, err)
 	}
-	return New(db, metrics.NewEngine(), cfg), nil
+	return New(db, metrics.NewEngine(), opts), nil
 }
 
 // applyOptions seeds cadence fields from opts (<=0 → config defaults).
@@ -600,6 +596,12 @@ func (c *BasaltCollector) Today() model.TodayStats {
 // 全部成功 → true；任一失败 → false 且 stats 为降级/零值——调用方据此保留
 // 最后有效值，禁止错误覆盖已确认历史。DailyRow 的 sql.ErrNoRows 是正常
 // 「无日行」（走通道B兜底），不算失败。
+// 聚合下推（v1.0.6 契约 §2）：通道A日行存在时 Token 字段全部来自 A，
+// 通道B request_log 聚合按需执行——旧实现无条件扫描（1M 库今日范围
+// ~1.6s/次，本函数每采集 tick 执行两次：drainUsageEmissions + hub 快照
+// 缓存），下推后稳态路径零 request_log 扫描。ok 语义随之下推：未执行的
+// 查询不参与失败判定（日行在场时通道B聚合失败不再拖垮 ok——它本来就没
+// 被使用）；兜底路径执行时语义与旧版一致。
 func aggregateToday(db *storage.DB) (model.TodayStats, bool) {
 	if db == nil {
 		return model.TodayStats{}, false
@@ -607,14 +609,6 @@ func aggregateToday(db *storage.DB) (model.TodayStats, bool) {
 	now := time.Now()
 	today := now.Format("2006-01-02")
 	ok := true
-
-	// 通道B聚合：Token 兜底路径专用；失败不再静默按空处理（§7.3）。
-	from, to := storage.TodayBounds(now)
-	agg, aggErr := db.Aggregate(from, to)
-	if aggErr != nil {
-		log.Printf("basalt: today 通道B聚合失败: %v", aggErr)
-		ok = false
-	}
 
 	// 平均生成速率：持久聚合（usage_hourly/decode_ms）唯一权威来源（§7.3）。
 	stats := model.TodayStats{}
@@ -642,7 +636,13 @@ func aggregateToday(db *storage.DB) (model.TodayStats, bool) {
 		ok = false
 	}
 	// 通道B fallback: no daily_usage row for today yet（或通道A查询失败）。
-	if aggErr == nil {
+	// 聚合按需执行（下推）；失败不再静默按空处理（§7.3）。
+	from, to := storage.TodayBounds(now)
+	agg, aggErr := db.Aggregate(from, to)
+	if aggErr != nil {
+		log.Printf("basalt: today 通道B聚合失败: %v", aggErr)
+		ok = false
+	} else {
 		stats.TotalTokens = agg.TotalTokens
 		stats.InputTokens = agg.InputTokens
 		stats.OutputTokens = agg.OutputTokens

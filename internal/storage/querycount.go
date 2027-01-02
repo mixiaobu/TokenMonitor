@@ -27,6 +27,7 @@ package storage
 import (
 	"context"
 	"database/sql/driver"
+	"fmt"
 	"sync/atomic"
 
 	sqlitedrv "modernc.org/sqlite"
@@ -37,6 +38,13 @@ import (
 type countingConnector struct {
 	dsn     string
 	counter *atomic.Int64
+	// pragmas 是连接级 PRAGMA 列表（busy_timeout/foreign_keys/synchronous/
+	// query_only 等），Connect 创建每个新连接时按序应用——database/sql 的池
+	// 化连接必须逐连接生效，池级 Exec 只能配置到其中一条连接。
+	pragmas []string
+	// commitHook 提交失败注入（测试用，nil = 不注入）：第 failAt 次事务
+	// Commit 返回错误，验证回滚路径。生产路径恒为 nil，零开销。
+	commitHook *commitHook
 }
 
 func (c *countingConnector) Connect(context.Context) (driver.Conn, error) {
@@ -44,7 +52,45 @@ func (c *countingConnector) Connect(context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &countingConn{Conn: conn, counter: c.counter}, nil
+	cc := &countingConn{Conn: conn, counter: c.counter, commitHook: c.commitHook}
+	if err := applyConnPragmas(conn, c.pragmas); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return cc, nil
+}
+
+// applyConnPragmas 在连接上按序执行 PRAGMA 语句。优先走 ExecerContext 快路径；
+// 底层不支持时回退 Prepare+Exec+Close（语义一致）。任一 PRAGMA 失败即整条
+// 连接创建失败——连接级配置不完整好过带病服役。
+func applyConnPragmas(conn driver.Conn, pragmas []string) error {
+	for _, p := range pragmas {
+		if xe, ok := conn.(driver.ExecerContext); ok {
+			if _, err := xe.ExecContext(context.Background(), p, nil); err != nil {
+				return fmt.Errorf("连接级 %s: %w", p, err)
+			}
+			continue
+		}
+		stmt, err := conn.Prepare(p)
+		if err != nil {
+			return fmt.Errorf("连接级 %s: %w", p, err)
+		}
+		if _, err := stmt.Exec([]driver.Value{}); err != nil {
+			_ = stmt.Close()
+			return fmt.Errorf("连接级 %s: %w", p, err)
+		}
+		if err := stmt.Close(); err != nil {
+			return fmt.Errorf("连接级 %s: %w", p, err)
+		}
+	}
+	return nil
+}
+
+// commitHook 是提交失败注入器：failAt 为目标提交序号（1 起），commitSeq 记录
+// 已发生的提交次数。测试构造后由 countingConnector 持有。
+type commitHook struct {
+	failAt    int64
+	commitSeq atomic.Int64
 }
 
 // Driver 返回包装驱动标识；Open 仅为接口完整性（连接一律经 Connect 创建）。
@@ -60,6 +106,8 @@ func (countingDriver) Open(name string) (driver.Conn, error) {
 type countingConn struct {
 	driver.Conn
 	counter *atomic.Int64
+	// commitHook 提交失败注入（测试用；nil = 事务直接透传，生产零包装）。
+	commitHook *commitHook
 }
 
 // QueryContext 实现 driver.QueryerContext 快路径：底层支持则在此计数并委托；
@@ -92,14 +140,44 @@ func (c *countingConn) Prepare(query string) (driver.Stmt, error) {
 	return &countingStmt{Stmt: stmt, counter: c.counter}, nil
 }
 
-// BeginTx 实现 driver.ConnBeginTx：直接透传底层事务（不包装——事务内语句经
-// conn.Prepare→countingStmt 计数，无需在此另设计数）。
+// BeginTx 实现 driver.ConnBeginTx：默认直接透传底层事务（不包装——事务内语句经
+// conn.Prepare→countingStmt 计数，无需在此另设计数）；仅当设置了提交失败注入
+// 钩子时才包装为 countingTx。
 func (c *countingConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	var tx driver.Tx
+	var err error
 	if bt, ok := c.Conn.(driver.ConnBeginTx); ok {
-		return bt.BeginTx(ctx, opts)
+		tx, err = bt.BeginTx(ctx, opts)
+	} else {
+		//lint:ignore SA1019 底层不实现 ConnBeginTx 时 Begin 是唯一回退（modernc 走上方分支）
+		tx, err = c.Conn.Begin()
 	}
-	//lint:ignore SA1019 底层不实现 ConnBeginTx 时 Begin 是唯一回退（modernc 走上方分支）
-	return c.Conn.Begin()
+	if err != nil {
+		return nil, err
+	}
+	if c.commitHook == nil {
+		return tx, nil
+	}
+	return &countingTx{Tx: tx, hook: c.commitHook}, nil
+}
+
+// countingTx 包装事务以支持提交失败注入：Commit 到达注入序号时返回错误，
+// 验证调用方的回滚路径（database/sql 语义：Commit 失败后事务失效）。
+type countingTx struct {
+	driver.Tx
+	hook *commitHook
+}
+
+func (t *countingTx) Commit() error {
+	n := t.hook.commitSeq.Add(1)
+	if n == t.hook.failAt {
+		// 注入失败：必须同时回滚驱动级事务——否则该事务留在连接上，
+		// 连接归还池后下一次 Begin 报 "cannot start a transaction within
+		// a transaction"（database/sql 不会替驱动收尾失败的 Commit）。
+		_ = t.Tx.Rollback()
+		return fmt.Errorf("注入的提交失败（第 %d 次提交）", n)
+	}
+	return t.Tx.Commit()
 }
 
 // countingStmt 在 prepared 语句执行时计数。

@@ -55,28 +55,12 @@ func (d *DB) ReconciliationCoverage(fromMS, toMS int64) (*model.ReconciliationCo
 	// (engine downtime means "unknown", not "zero") → Aligned=false.
 	// v1.0.5 §7.3 附带优化（F 基线 trend_30d 904ms/op）：逐日 N+1 查询改为
 	// 一次范围扫描——窗口日数 ≤366，单查询即可取回全部日行，语义不变。
-	sums := map[string][4]int64{} // date → {requests, input, output, cached}
-	first := time.UnixMilli(fromMS).In(time.Local)
-	last := time.UnixMilli(toMS - 1).In(time.Local) // toMS exclusive
-	rows, err := d.db.Query(`SELECT date, requests, input_tokens, output_tokens, cached_tokens
-		FROM daily_usage WHERE date >= ? AND date <= ?`,
-		first.Format("2006-01-02"), last.Format("2006-01-02"))
+	sums, err := d.dailyWindowSums(fromMS, toMS)
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
-		var date string
-		var s [4]int64
-		if err := rows.Scan(&date, &s[0], &s[1], &s[2], &s[3]); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		sums[date] = s
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
+	first := time.UnixMilli(fromMS).In(time.Local)
+	last := time.UnixMilli(toMS - 1).In(time.Local) // toMS exclusive
 	for day := time.Date(first.Year(), first.Month(), first.Day(), 0, 0, 0, 0, time.Local); !day.After(last); day = day.AddDate(0, 0, 1) {
 		s, ok := sums[day.Format("2006-01-02")]
 		if !ok {
@@ -98,6 +82,76 @@ func (d *DB) ReconciliationCoverage(fromMS, toMS int64) (*model.ReconciliationCo
 		out.CachedCoverage = coverageRatio(out.ChannelBCached, out.ChannelACached)
 	}
 	return out, nil
+}
+
+// RequestsReconciliation 是 ReconciliationCoverage 的轻量版（v1.0.6 §2
+// 聚合下推）：只填请求计数（通道B = request_log 覆盖索引 COUNT，通道A =
+// daily_usage 日行和）与对齐标记——GET /usage/requests 的 recorded/
+// confirmable 只消费请求数，Token 覆盖字段保持零值（调用方不序列化它们；
+// 需要完整覆盖率的消费方用 ReconciliationCoverage）。1M 库 7d 窗口从
+// 全量聚合 ~3s 降到覆盖索引 COUNT ~16ms。
+func (d *DB) RequestsReconciliation(fromMS, toMS int64) (*model.ReconciliationCoverage, error) {
+	out := &model.ReconciliationCoverage{FromMS: fromMS, ToMS: toMS}
+	if toMS <= fromMS {
+		return out, nil
+	}
+	var bCount int64
+	if err := d.rd.QueryRow(`SELECT COUNT(*) FROM request_log
+		WHERE started_at >= ? AND started_at < ?`, fromMS, toMS).Scan(&bCount); err != nil {
+		return nil, err
+	}
+	out.ChannelBRequests = bCount
+
+	aligned := fromMS == dayStartMSOf(fromMS) && toMS == dayStartMSOf(toMS)
+	sums, err := d.dailyWindowSums(fromMS, toMS)
+	if err != nil {
+		return nil, err
+	}
+	first := time.UnixMilli(fromMS).In(time.Local)
+	last := time.UnixMilli(toMS - 1).In(time.Local)
+	for day := time.Date(first.Year(), first.Month(), first.Day(), 0, 0, 0, 0, time.Local); !day.After(last); day = day.AddDate(0, 0, 1) {
+		s, ok := sums[day.Format("2006-01-02")]
+		if !ok {
+			aligned = false
+			continue
+		}
+		out.ChannelARequests += s[0]
+	}
+	out.Aligned = aligned
+	if aligned {
+		out.RequestsCoverage = coverageRatio(out.ChannelBRequests, out.ChannelARequests)
+	}
+	return out, nil
+}
+
+// dailyWindowSums 读取 [fromMS, toMS-1] 覆盖的本地日范围内的 daily_usage
+// 行，返回 date → {requests, input, output, cached}（ReconciliationCoverage
+// 与 RequestsReconciliation 共用的单查询原语——窗口日数 ≤366，一次范围
+// 扫描取回全部日行）。
+func (d *DB) dailyWindowSums(fromMS, toMS int64) (map[string][4]int64, error) {
+	sums := map[string][4]int64{}
+	first := time.UnixMilli(fromMS).In(time.Local)
+	last := time.UnixMilli(toMS - 1).In(time.Local)
+	rows, err := d.rd.Query(`SELECT date, requests, input_tokens, output_tokens, cached_tokens
+		FROM daily_usage WHERE date >= ? AND date <= ?`,
+		first.Format("2006-01-02"), last.Format("2006-01-02"))
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var date string
+		var s [4]int64
+		if err := rows.Scan(&date, &s[0], &s[1], &s[2], &s[3]); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		sums[date] = s
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return sums, nil
 }
 
 // coverageRatio = B/A, nil when the denominator is ≤0 (unreliable → "—").

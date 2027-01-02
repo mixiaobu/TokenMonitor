@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"math"
 	"math/rand"
 	"sync"
 	"time"
@@ -244,13 +243,6 @@ func newInstanceID(rnd *rand.Rand) string {
 	return fmt.Sprintf("inst-%x-%x", rnd.Uint32(), rnd.Uint32())
 }
 
-func round1(v float64) float64 {
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0
-	}
-	return math.Round(v*10) / 10
-}
-
 func clamp(v, lo, hi float64) float64 {
 	if v < lo {
 		return lo
@@ -261,7 +253,7 @@ func clamp(v, lo, hi float64) float64 {
 	return v
 }
 
-func f1(v float64) *float64 { x := round1(v); return &x }
+func f1(v float64) *float64 { x := storage.Round1(v); return &x }
 
 // ---------------------------------------------------------------------------
 // History seeding (contract §3.1, §3.5)
@@ -932,7 +924,7 @@ func (m *Mock) systemStatusLocked() *model.SystemStatus {
 		PowerW:     nil, // permanently unavailable
 	}
 	totalMB := 262144.0 // 256GB
-	used := round1(m.memUsed)
+	used := storage.Round1(m.memUsed)
 	return &model.SystemStatus{
 		GPUs: []model.GPUStatus{gpu0, gpu1},
 		CPU: model.CPUStatus{

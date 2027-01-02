@@ -33,10 +33,10 @@ package basalt
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"time"
 
 	"tokenmonitor/internal/model"
+	"tokenmonitor/internal/storage"
 )
 
 // recentDoneWindow mirrors the demo collector: completed requests stay in
@@ -48,11 +48,9 @@ const recentDoneWindow = 60 * time.Second
 // hardware mem/ram fields arrive as 字节 (bytes).
 const mib = 1024.0 * 1024.0
 
-// round1 rounds to one decimal place (display convention, same as mock f1).
-func round1(f float64) float64 { return math.Round(f*10) / 10 }
-
-// f1 rounds and boxes a float (nullable-preserving).
-func f1(f float64) *float64 { v := round1(f); return &v }
+// f1 rounds and boxes a float (nullable-preserving). 舍入权威实现 =
+// storage.Round1(与 mock 采集器同一显示约定;NaN/Inf → 0)。
+func f1(f float64) *float64 { v := storage.Round1(f); return &v }
 
 // bytesToMB converts engine byte counts to display MB (MiB); nil stays nil.
 func bytesToMB(b *float64) *float64 {

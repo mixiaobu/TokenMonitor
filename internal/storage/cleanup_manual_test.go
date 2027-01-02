@@ -547,7 +547,9 @@ func TestCleanupTwiceConsecutive(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 场景：事务失败回滚（注入错误）统计不变
+// 场景：范围清理中途失败（注入错误）——已提交批次保留，重试续删（v1.0.6
+// 契约 §1 批量清理：短事务 + 可恢复；all 路径的整事务回滚语义另由
+// TestCleanupAllRollbackOnInjectedFailure 钉住）。
 // ---------------------------------------------------------------------------
 
 func TestCleanupRollbackOnInjectedFailure(t *testing.T) {
@@ -560,8 +562,8 @@ func TestCleanupRollbackOnInjectedFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 在删除链最后一环（usage_gaps）注入失败：此前已删的明细/小时桶/日行
-	// 必须随事务回滚。
+	// 在删除链最后一环（usage_gaps）注入失败：范围清理是分批短事务，
+	// 此前已提交的明细/小时桶/日行删除保留（可恢复语义），缺口删除失败。
 	if _, err := d.db.Exec(`CREATE TRIGGER fail_gap_cleanup BEFORE DELETE ON usage_gaps
 		BEGIN SELECT RAISE(ABORT, '注入的清理失败'); END`); err != nil {
 		t.Fatal(err)
@@ -569,9 +571,9 @@ func TestCleanupRollbackOnInjectedFailure(t *testing.T) {
 	if _, err := d.CleanupUsage(CleanupTypeHistory, CleanupScope7d, time.Now(), CleanupOptions{}); err == nil {
 		t.Fatal("注入失败后 CleanupUsage 应报错")
 	}
-	if countTable(t, d, "request_log") != 1 || countTable(t, d, "daily_usage") != 1 ||
-		countTable(t, d, "usage_hourly") != 1 || countTable(t, d, "usage_gaps") != 1 {
-		t.Error("回滚后所有表应恢复原状")
+	if countTable(t, d, "request_log") != 0 || countTable(t, d, "daily_usage") != 0 ||
+		countTable(t, d, "usage_hourly") != 0 || countTable(t, d, "usage_gaps") != 1 {
+		t.Error("失败后状态 = 明细/聚合已删 + 缺口保留（已提交批次保留）")
 	}
 
 	// 移除注入 → 同一清理可成功（幂等重试）。
@@ -579,6 +581,44 @@ func TestCleanupRollbackOnInjectedFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := d.CleanupUsage(CleanupTypeHistory, CleanupScope7d, time.Now(), CleanupOptions{})
+	if err != nil {
+		t.Fatalf("重试清理: %v", err)
+	}
+	// 重试时明细/聚合已空，统计只反映本轮实际删除（计数校验语义，todo §6）。
+	if res.Deleted.Requests != 0 || res.Deleted.DailyRows != 0 || res.Deleted.Gaps != 1 {
+		t.Errorf("重试删除统计 = %+v", res.Deleted)
+	}
+}
+
+// TestCleanupAllRollbackOnInjectedFailure 钉住 all 路径的单写事务原子性
+// （契约 §1「清空全量原子性」）：注入失败 → 整事务回滚，所有表原状。
+func TestCleanupAllRollbackOnInjectedFailure(t *testing.T) {
+	d := openCleanupTestDB(t)
+	seedRequestRow(t, d, "r1", 10, 1, 100, 50, 0)
+	seedDailyRow(t, d, localDayStr(10), 300)
+	seedHourlyBucket(t, d, localDayStr(10), 1, 300)
+	if _, err := d.RecordGap("monitor_restart", "inst-1", localDayStr(10), 0, localDayMS(10, 2), 1, "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	// usage_gaps 删除位于明细/聚合之后、检查点重基之前——注入失败时
+	// all 路径的整个事务回滚。
+	if _, err := d.db.Exec(`CREATE TRIGGER fail_gap_cleanup BEFORE DELETE ON usage_gaps
+		BEGIN SELECT RAISE(ABORT, '注入的清理失败'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.CleanupUsage(CleanupTypeAll, CleanupScopeAll, time.Now(), CleanupOptions{}); err == nil {
+		t.Fatal("注入失败后 CleanupUsage(all) 应报错")
+	}
+	if countTable(t, d, "request_log") != 1 || countTable(t, d, "daily_usage") != 1 ||
+		countTable(t, d, "usage_hourly") != 1 || countTable(t, d, "usage_gaps") != 1 {
+		t.Error("all 路径回滚后所有表应恢复原状")
+	}
+
+	if _, err := d.db.Exec(`DROP TRIGGER fail_gap_cleanup`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := d.CleanupUsage(CleanupTypeAll, CleanupScopeAll, time.Now(), CleanupOptions{})
 	if err != nil {
 		t.Fatalf("重试清理: %v", err)
 	}

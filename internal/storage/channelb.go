@@ -164,7 +164,9 @@ func (d *DB) GetRequestContent(id string) (RequestContentRow, error) {
 	var r RequestContentRow
 	var model, out, reasoning, tools sql.NullString
 	var createdAt sql.NullInt64
-	err := d.db.QueryRow(`SELECT id, model, output_text, reasoning_text, tool_calls_json, created_at
+	// 纯读走读池(WAL 快照);UpsertRequestContent 为自动提交,读取方各自
+	// 开启新读事务,总能看到最近已提交的内容行(无事务内 read-your-writes 依赖)。
+	err := d.rd.QueryRow(`SELECT id, model, output_text, reasoning_text, tool_calls_json, created_at
 		FROM request_content WHERE id = ?`, id).
 		Scan(&r.ID, &model, &out, &reasoning, &tools, &createdAt)
 	r.Model = model.String
