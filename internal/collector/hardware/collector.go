@@ -70,7 +70,6 @@ type HardwareCollector struct {
 	initErr      string          // 最近一次 Init 失败原因(未就绪时供 lastErr 展示)
 	initAttempts int64           // Init 尝试次数(日志归因)
 	initLoggedAt int64           // 上次失败日志时刻(unix ms,节流用)
-	lastSlowLog  int64           // 上次慢 tick 日志时刻(unix ms,节流用)
 	runCtx       context.Context // Start 的采样上下文(init goroutine 随其退出)
 }
 

@@ -75,6 +75,7 @@ func applyConnPragmas(conn driver.Conn, pragmas []string) error {
 		if err != nil {
 			return fmt.Errorf("连接级 %s: %w", p, err)
 		}
+		//lint:ignore SA1019 传统 Stmt 路径：底层不实现 StmtExecContext 时 database/sql 才回退到这里
 		if _, err := stmt.Exec([]driver.Value{}); err != nil {
 			_ = stmt.Close()
 			return fmt.Errorf("连接级 %s: %w", p, err)
