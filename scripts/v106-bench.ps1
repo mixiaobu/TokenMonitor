@@ -31,6 +31,10 @@ param(
     # versions (same RNG seed + same anchor day/placement).
     [string]$Anchor = '',
 
+    # Minimum load window seconds for loaded runs (SSE heartbeats / write
+    # pressure need >= 15s; v1.0.6 cells finish in seconds without this).
+    [double]$MinWindow = 0,
+
     # Only run tags containing this substring (debug/quick reruns).
     [string]$Only = ''
 )
@@ -183,10 +187,13 @@ foreach ($entry in $Plan) {
     $RunDir = Join-Path $TmpDir "runs\$tag"
     $LogPath = Join-Path $RunsDir "$tag.log"
     Write-ProgressLine "[$tag] running (dir=$RunDir)"
-    $res = Invoke-Harness -Arguments @('-rows', "$rows", '-dist', $dist, '-load', $load,
+    $harnessArgs = @('-rows', "$rows", '-dist', $dist, '-load', $load,
         '-profile', $profile, '-anchor', $Anchor, '-pristine', $Pristine, '-dir', $RunDir,
-        '-tag', $tag, '-version', $VersionLabel, '-commit', $Commit, '-out', $OutJson) `
-        -LogPath $LogPath -OutJson $OutJson
+        '-tag', $tag, '-version', $VersionLabel, '-commit', $Commit, '-out', $OutJson)
+    if ($MinWindow -gt 0 -and $load -ne 'quiet') {
+        $harnessArgs += @('-min-window', "$MinWindow")
+    }
+    $res = Invoke-Harness -Arguments $harnessArgs -LogPath $LogPath -OutJson $OutJson
     if (-not $res.JsonOK) {
         Write-ProgressLine "[$tag] FAILED (exit=$($res.ExitCode), no json)"
         $Failed += $tag

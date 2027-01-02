@@ -67,6 +67,7 @@ func main() {
 	seedOnly := flag.Bool("seed-only", false, "只注入种子后退出")
 	skipCleanup := flag.Bool("skip-cleanup", false, "跳过清理副本阶段")
 	itersScale := flag.Float64("iters-scale", 1.0, "迭代次数全局缩放（<1 加速冒烟）")
+	minWindow := flag.Float64("min-window", 0, "带载运行的最小负载窗口秒数：测量单元跑完后若负载时长不足则继续维持负载（SSE 心跳/写入压力/争用统计需要足够窗口）")
 	flag.Parse()
 
 	if *rows <= 0 {
@@ -219,6 +220,14 @@ func main() {
 	// ---- SSE 送达统计（先停负载再汇总：停机阶段的帧/重连也计入；
 	// stop 幂等，defer 的二次 stop 为 no-op） ----
 	if lc != nil {
+		// 最小负载窗口：v1.0.6 单元跑得极快，窗口可能不足一个心跳周期
+		// （15s），SSE 送达/采集写入延迟统计意义不足。
+		if *minWindow > 0 {
+			if remain := time.Duration(*minWindow*float64(time.Second)) - time.Since(lc.startAt); remain > 0 {
+				fmt.Printf("min-window: 维持负载 %s 以补足统计窗口\n", remain.Round(time.Second))
+				time.Sleep(remain)
+			}
+		}
 		lc.stop()
 		report.SSE = lc.sseSummary()
 		report.WriteThroughput = lc.writeSummary()
